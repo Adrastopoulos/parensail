@@ -1,11 +1,14 @@
 (ns parensail.host
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.sandbox :as sandbox])
   (:import [java.io IOException InputStream]
            [java.lang ProcessHandle]
            [java.net URI]
            [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
+           [java.nio.file FileVisitOption Files Path]
+           [java.nio.file.attribute FileAttribute]
            [java.time Duration]
            [java.util.concurrent TimeUnit]))
 
@@ -21,16 +24,18 @@
             (str (String. bytes 0 limit StandardCharsets/UTF_8) "\n[output truncated]"))
         (String. bytes StandardCharsets/UTF_8)))))
 
-(defn- execute [workspace args]
-  (let [builder (doto (ProcessBuilder. ^java.util.List args)
-                  (.directory (io/file workspace))
-                  (.redirectErrorStream true))
+(defn- host-command [workspace args]
+  (let [builder (.directory (ProcessBuilder. ^java.util.List args) (io/file workspace))
         env (.environment builder)]
     (.clear env)
     (doseq [k ["HOME" "PATH" "TMPDIR" "JAVA_HOME" "LANG"]
             :let [v (System/getenv k)] :when v]
       (.put env k v))
-    (let [proc (.start builder)
+    builder))
+
+(defn- execute [^ProcessBuilder builder]
+  (try
+    (let [proc (.start (.redirectErrorStream builder true))
           output (future (read-output (.getInputStream proc)))]
       (.close (.getOutputStream proc))
       (try
@@ -41,14 +46,28 @@
           (with-open [children (.descendants proc)]
             (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children))))
           (.destroyForcibly proc)
-          (.close (.getInputStream proc)))))))
+          (.close (.getInputStream proc)))))
+    (catch IOException e (throw (ex-info "Unable to launch the command." {} e)))))
 
-(defn run [{:keys [workspace approve]} & args]
+(defn- arguments [args]
   (when-not (and (seq args) (every? string? args) (not (str/blank? (first args))))
     (throw (ex-info "Expected a command followed by string arguments." {})))
-  (approve! approve {:outside-sandbox (vec args) :cwd workspace})
-  (try (execute workspace (vec args))
-       (catch IOException e (throw (ex-info "Unable to launch the project command." {} e)))))
+  (vec args))
+
+(defn project [{:keys [workspace paths]} & args]
+  (let [argv (arguments args)
+        scratch (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))]
+    (try
+      (execute (sandbox/project-command workspace (when paths @paths) (.toFile scratch) argv))
+      (finally
+        ;; Project commands may leave symlinks here. Never walk through them.
+        (with-open [tree (Files/walk scratch (make-array FileVisitOption 0))]
+          (run! #(Files/deleteIfExists ^Path %) (reverse (iterator-seq (.iterator tree)))))))))
+
+(defn run [{:keys [workspace approve]} & args]
+  (let [argv (arguments args)]
+    (approve! approve {:outside-sandbox argv :cwd workspace})
+    (execute (host-command workspace argv))))
 
 (defn fetch [approve url]
   (let [uri (when (string? url) (try (URI/create url) (catch IllegalArgumentException _ nil)))]

@@ -35,7 +35,7 @@
                   "work" (do (event! {:type :status :text "Thinking"})
                              (event! {:type :delta :text "Working "})
                              (event! {:type :delta :text "λ\n"})
-                             (event! {:type :cell :id "a" :code "(project/run \"ls\")"})
+                             (event! {:type :cell :id "a" :code "(host/run \"ls\")"})
                              (when-not (approve action)
                                (throw (ex-info "Declined." {:declined true})))
                              (event! {:type :host :action action})
@@ -133,7 +133,7 @@
                     {:keys [toolCall options]} (:params (peek before))
                     result (last (updates after))]
                 (is (= ["Working " "λ\n"] (map (comp :text :content) [hello lambda])))
-                (is (= ["tool_call" "in_progress" {:code "(project/run \"ls\")"}]
+                (is (= ["tool_call" "in_progress" {:code "(host/run \"ls\")"}]
                        ((juxt :sessionUpdate :status :rawInput) cell)))
                 (is (= ["allow_once" "reject_once"] (map :kind options)))
                 (is (= ["ls" "```\u202e"] (get-in toolCall [:rawInput :outside-sandbox])))

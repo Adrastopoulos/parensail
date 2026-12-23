@@ -80,9 +80,11 @@
 
 (defn- turn! [{:keys [event! state settings operations paths] :as session} prompt persistent?]
   (let [{:keys [messages model effort restarted? helpers]} @state
+        policy (:policy session)
         params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars])
                       :model model :effort effort :operations operations :helpers helpers
                       :read-paths @paths :restarted? restarted?
+                      :unattended? (permissions/unattended? policy)
                       :turn-limit (when persistent? Long/MAX_VALUE)
                       :evaluate (partial evaluate-cell session)
                       :on-request #(event! {:type :status :text "Thinking"})
@@ -110,7 +112,8 @@
                          (.interrupt caller)
                          (catch InterruptedException _))))]
        (try
-         (turn! session prompt true)
+         (binding [permissions/*unattended* true]
+           (turn! session prompt true))
          (catch InterruptedException e
            (if @expired?
              (throw (ex-info "Time limit reached. Work stopped." {:cancelled true} e))
@@ -141,7 +144,7 @@
                                {:restarted? (boolean snapshot)}
                                (when model-override {:model model-override})
                                (when effort-override {:effort effort-override})))
-            broker (assoc settings :clients clients
+            broker (assoc settings :clients clients :paths paths
                           :approve (fn [action]
                                      ;; The prelude defines helpers. It has no host authority.
                                      (when (and @worker (not @denied?))

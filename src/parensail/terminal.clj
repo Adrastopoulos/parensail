@@ -85,7 +85,7 @@
   (let [home (str (System/getProperty "user.home") "/")
         dir (if (str/starts-with? workspace home) (str "~/" (subs workspace (count home))) workspace)
         info (str (if direct? "REPL" (display model))
-                  (case mode :read-only "  read-only" :ask "  ask" ""))
+                  (case mode :read-only "  read-only" :ask "  ask" :auto "  auto" ""))
         space (- (width ui) (count info) 14)]
     (reset! (:prompt ui) (style ui "1;32" (if direct? "clj › " "› ")))
     (.printAbove ^LineReader (:input ui)

@@ -12,7 +12,7 @@
     (with-open [worker (repl/start "." {:operations ops})]
       (let [cell #(repl/evaluate worker %)]
         (is (str/includes?
-             (cell "(def first-result (:out (project/run \"/usr/bin/printf\" \"ok\"))) (project/run \"/bin/pwd\")")
+             (cell "(def first-result (:out (host/run \"/usr/bin/printf\" \"ok\"))) (host/run \"/bin/pwd\")")
              "declined"))
         (is (= "\"ok\"" (cell "first-result")))
         (is (= "nil" (cell "(get (ns-aliases *ns*) 'web)")))))))

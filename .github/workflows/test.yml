@@ -40,3 +40,4 @@ jobs:
           fi
           test "$(cat answer)" = 42
           test "$(printf '(def n 41)\n(inc n)\n/exit\n' | "$cli" --repl | tail -1)" = 42
+          test "$("$cli" --auto --eval '(:exit (project/run "clojure" "-Sdescribe"))')" = 0
