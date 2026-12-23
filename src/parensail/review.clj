@@ -5,14 +5,15 @@
             [parensail.repl.host :as repl])
   (:import [java.util.concurrent ExecutionException]))
 
-(defn- review [connection workspace model task]
-  (with-open [worker (repl/start workspace {:read-only? true})]
+(defn- review [{:keys [connection workspace guidance guidance-ops]} model task]
+  (with-open [worker (repl/start workspace {:read-only? true :operations guidance-ops})]
     (let [session {:connection connection :workspace workspace :model model
+                   :guidance guidance :operations guidance-ops
                    :read-only? true :turn-limit 12 :emit (constantly nil)
-                   :evaluate (partial repl/evaluate worker)}]
+                   :evaluate (fn [code _] (repl/evaluate worker code))}]
       (:content (peek (agent/turn session (agent/initial-history session) task))))))
 
-(defn operations [{:keys [connection workspace approve event!]} jobs]
+(defn operations [{:keys [workspace approve event!] :as settings} jobs]
   {"agent/spawn"
    {:usage "(agent/spawn {:model \"model-id\" :task \"review ...\"}) starts a read-only reviewer; returns its id"
     :invoke (fn [{:strs [model task]}]
@@ -23,7 +24,7 @@
               (host/approve! approve {:read-only-review task :model model :workspace workspace})
               (let [id (str (random-uuid))]
                 (swap! jobs assoc id {:model model :task task
-                                      :job (future (review connection workspace model task))})
+                                      :job (future (review settings model task))})
                 (event! {:type :status :text (str "Reviewer started: " model)})
                 id))}
    "agent/await"

@@ -5,7 +5,7 @@
   (:import [java.io Closeable DataInputStream DataOutputStream EOFException]
            [java.lang ProcessHandle]))
 
-(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output operations]
+(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output operations event!]
   Closeable
   (close [_]
     (with-open [children (.descendants process)]
@@ -17,7 +17,7 @@
 (defn start [dir {:keys [operations] :as options}]
   (let [proc (sandbox/launch dir (select-keys options [:read-paths :read-only?]))
         input (DataOutputStream. (.getOutputStream proc))
-        worker (->Worker proc input (DataInputStream. (.getInputStream proc)) operations)]
+        worker (->Worker proc input (DataInputStream. (.getInputStream proc)) operations (:event! options))]
     (try
       (wire/send! input (update-vals (or operations {}) :usage))
       worker
@@ -42,13 +42,21 @@
     (catch clojure.lang.ArityException _
       (wire/send! input ["error" (str "Usage: " (get-in operations [op :usage]))]))))
 
-(defn- exchange [{:keys [input output operations]} kind code on-error]
+(defn- exchange [{:keys [input output operations event!]} kind code on-error]
   (wire/send! input [kind code])
   (loop []
     (let [[op payload] (receive output)]
       (case op
         "result" (if (string? payload) payload (throw (ex-info "Malformed REPL result." {})))
         "error" (on-error payload)
+        "edit" (do
+                 (when (and event! (map? payload))
+                   (let [{:strs [path line before after removed added]} payload]
+                     (when (and (string? path) (pos-int? line) (nat-int? removed) (nat-int? added)
+                                (vector? before) (vector? after) (every? string? (concat before after)))
+                       (event! {:type :edit :path path :line line :removed removed :added added
+                                :before before :after after}))))
+                 (recur))
         (do (respond input operations op payload) (recur))))))
 
 (defn evaluate [worker code]

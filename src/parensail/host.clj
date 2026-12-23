@@ -2,12 +2,12 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.sandbox :as sandbox])
-  (:import [java.io IOException InputStream]
+  (:import [java.io ByteArrayOutputStream IOException InputStream]
            [java.lang ProcessHandle]
            [java.net URI]
            [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
-           [java.nio.file FileVisitOption Files Path]
+           [java.nio.file Files LinkOption]
            [java.nio.file.attribute FileAttribute]
            [java.time Duration]
            [java.util.concurrent TimeUnit]))
@@ -15,14 +15,22 @@
 (defn approve! [approve action]
   (when-not (approve action) (throw (ex-info "Host request declined." {:declined true}))))
 
-(defn- read-output [^InputStream stream]
+(defn- read-output [^InputStream stream progress!]
   (with-open [in stream]
     (let [limit 262144
-          bytes (.readNBytes in (inc limit))]
-      (if (> (alength bytes) limit)
-        (do (.transferTo in (java.io.OutputStream/nullOutputStream))
-            (str (String. bytes 0 limit StandardCharsets/UTF_8) "\n[output truncated]"))
-        (String. bytes StandardCharsets/UTF_8)))))
+          buffer (byte-array 8192)
+          result (ByteArrayOutputStream.)]
+      (loop [total 0]
+        (let [n (.read in buffer)]
+          (if (neg? n)
+            (str (.toString result StandardCharsets/UTF_8) (when (> total limit) "\n[output truncated]"))
+            (do
+              (when (< total limit) (.write result buffer 0 (min n (- limit total))))
+              ;; Never wait for a newline or buffer a whole build log for the UI.
+              (when progress!
+                (let [size (min n 512)]
+                  (progress! (String. buffer (- n size) size StandardCharsets/UTF_8))))
+              (recur (+ total n)))))))))
 
 (defn- host-command [workspace args]
   (let [builder (.directory (ProcessBuilder. ^java.util.List args) (io/file workspace))
@@ -33,14 +41,16 @@
       (.put env k v))
     builder))
 
-(defn- execute [^ProcessBuilder builder]
+(defn- execute [^ProcessBuilder builder progress! timeout]
   (try
     (let [proc (.start (.redirectErrorStream builder true))
-          output (future (read-output (.getInputStream proc)))]
+          output (future (read-output (.getInputStream proc) progress!))]
       (.close (.getOutputStream proc))
       (try
-        (when-not (.waitFor proc 120 TimeUnit/SECONDS)
-          (throw (ex-info "Project command exceeded 120 seconds." {})))
+        (if timeout
+          (when-not (.waitFor proc (long timeout) TimeUnit/SECONDS)
+            (throw (ex-info (str "Command exceeded " timeout " seconds.") {})))
+          (.waitFor proc))
         {:exit (.exitValue proc) :out (deref output 3000 "[output pipe left open]")}
         (finally
           (with-open [children (.descendants proc)]
@@ -54,20 +64,20 @@
     (throw (ex-info "Expected a command followed by string arguments." {})))
   (vec args))
 
-(defn project [{:keys [workspace paths]} & args]
+(defn project [{:keys [workspace paths read-only? progress! command-timeout-seconds]} & args]
   (let [argv (arguments args)
-        scratch (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))]
+        ;; Resolve the path before the command runs. The command can replace it with a link.
+        scratch (str (.toRealPath (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))
+                                  (make-array LinkOption 0)))]
     (try
-      (execute (sandbox/project-command workspace (when paths @paths) (.toFile scratch) argv))
-      (finally
-        ;; Project commands may leave symlinks here. Never walk through them.
-        (with-open [tree (Files/walk scratch (make-array FileVisitOption 0))]
-          (run! #(Files/deleteIfExists ^Path %) (reverse (iterator-seq (.iterator tree)))))))))
+      (execute (sandbox/project-command workspace {:read-paths (when paths @paths) :read-only? read-only?}
+                                        scratch argv) progress! command-timeout-seconds)
+      (finally (execute (sandbox/cleanup-command workspace scratch) nil 30)))))
 
-(defn run [{:keys [workspace approve]} & args]
+(defn run [{:keys [workspace approve command-timeout-seconds]} & args]
   (let [argv (arguments args)]
     (approve! approve {:outside-sandbox argv :cwd workspace})
-    (execute (host-command workspace argv))))
+    (execute (host-command workspace argv) nil (or command-timeout-seconds 120))))
 
 (defn fetch [approve url]
   (let [uri (when (string? url) (try (URI/create url) (catch IllegalArgumentException _ nil)))]

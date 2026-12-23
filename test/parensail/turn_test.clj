@@ -1,0 +1,81 @@
+(ns parensail.turn-test
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [parensail.provider.http :as http]
+            [parensail.session :as session])
+  (:import [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
+
+(defn- tool [index code]
+  {:index index :id (str "op" index) :function {:name "repl" :arguments (json/write-str {:code code})}})
+
+(defn- response [& calls]
+  (http/sse {:choices [(if (seq calls)
+                         {:delta {:tool_calls calls} :finish_reason "tool_calls"}
+                         {:delta {:content "finished"} :finish_reason "stop"})]} "[DONE]"))
+
+(defn- run-task [responders settings f]
+  (let [root (.toFile (Files/createTempDirectory "turn" (make-array FileAttribute 0)))
+        ws (io/file root "checkout")]
+    (.mkdir ws)
+    (try
+      (http/with-provider :openai-chat responders
+        (fn [conn requests]
+          (let [s (session/open-session (merge {:workspace ws :connection conn :model "model"
+                                                :state-dir (io/file root "state") :save? true
+                                                :interactive? true :event! identity} settings))]
+            (try (f s ws requests) (finally ((:close! s)))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest tool-and-usage-events-never-publish-private-provider-reasoning
+  (let [events (atom [])
+        call (assoc-in (tool 0 "(+ 2 3)") [:function :arguments]
+                       (json/write-str {:title "Compute the sum" :code "(+ 2 3)"}))
+        first-turn (http/sse {:choices [{:delta {:reasoning_content "not public"}}]}
+                             {:choices [{:delta {:tool_calls [call]} :finish_reason "tool_calls"}]}
+                             "[DONE]")
+        done (http/sse {:choices [{:delta {:content "hello"} :finish_reason "stop"}]}
+                       {:choices [] :usage {:prompt_tokens 54 :completion_tokens 6}} "[DONE]")]
+    (run-task [first-turn done] {:event! #(swap! events conj %)}
+              (fn [s _ _]
+                (session/prompt! s "check 2 + 3")
+                (is (= {:input 54 :output 6} (:usage @(:state s))))
+                (is (= ["Compute the sum"] (vec (keep :title @events))))
+                (is (not (str/includes? (pr-str @events) "not public")))
+                (is (= ["hello"] (map :text (filter #(= :delta (:type %)) @events))))))))
+
+(deftest normal-work-continues-past-32-real-provider-rounds
+  (let [calls (for [n (range 40)]
+                (response (tool 0 (str "(spit \"log\" \"" n "\\n\" :append true)"))))]
+    (run-task (concat calls [(response)]) {:tool-history-chars 256}
+              (fn [s ws requests]
+                (session/prompt! s "Write a sequence, once each.")
+                (is (= (mapv str (range 40)) (str/split-lines (slurp (io/file ws "log")))))
+                (is (= "finished" (:content (peek (:messages @(:state s))))))
+                (is (false? (:interrupted? @(:state s))))
+                (is (= "Write a sequence, once each." (get-in (last @requests) [:body :messages 1 :content])))))))
+
+(deftest steering-between-cells-preserves-results-but-does-not-perform-a-superseded-write
+  (let [steer (atom nil)
+        events (fn [{:keys [type]}] (when (= :result type) (reset! steer "Don't write the second file.")))]
+    (run-task [(response (tool 0 "(spit \"a\" \"once\")") (tool 1 "(spit \"b\" \"never\")")) (response)]
+              {:steer! #(first (reset-vals! steer nil)) :event! events}
+              (fn [s ws requests]
+                (session/prompt! s "Write both files.")
+                (is (= "once" (slurp (io/file ws "a"))))
+                (is (not (.exists (io/file ws "b"))))
+                (let [messages (get-in (last @requests) [:body :messages])]
+                  (is (= ["op0" "op1"] (vec (keep :tool_call_id messages))))
+                  (is (= "nil" (:content (nth messages 3))))
+                  (is (= {:role "user" :content "Don't write the second file."} (last messages))))))))
+
+(deftest a-refused-cell-is-not-replayed-after-a-mid-turn-checkpoint
+  (run-task [(response (tool 0 "(spit \"file\" \"forbidden\")"))]
+            {:ask true :approve (constantly false)}
+            (fn [s ws _]
+              (is (thrown? clojure.lang.ExceptionInfo (session/prompt! s "Make a file")))
+              (is (not (.exists (io/file ws "file"))))
+              (is (nil? (:pending @(:state s))))
+              (is (= "op0" (:tool_call_id (last (:messages @(:state s)))))))))

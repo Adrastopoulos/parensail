@@ -3,6 +3,7 @@
             [clojure.java.shell]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [parensail.repl.files :as files]
             [parensail.repl.wire :as wire])
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]))
@@ -52,6 +53,7 @@
 (defn -main [& _]
   (let [in (DataInputStream. System/in)
         out (DataOutputStream. System/out)
+        owner (Thread/currentThread)
         sink (PrintStream. (OutputStream/nullOutputStream))
         initialized (Object.)
         buffer (StringBuilder.)
@@ -61,7 +63,10 @@
     (System/setOut sink)
     (System/setErr sink)
     (binding [*ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
-              *print-length* 100 *print-level* 12]
+              *print-length* 100 *print-level* 12
+              files/*changed!* #(when (identical? owner (Thread/currentThread))
+                                  (wire/send! out ["edit" %]))]
+      (alias 'file 'parensail.repl.files)
       (refer 'clojure.java.shell :only '[sh])
       (install! in out (wire/receive! in))
       (main/repl :prompt (constantly nil)

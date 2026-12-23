@@ -44,10 +44,23 @@
       (refuse "it is too broad. Name a file or directory that does not contain your home or the workspace."))
     (str real)))
 
-(defn- git-bin []
-  ;; /usr/bin/git needs a developer service unavailable to the sandbox.
+(defn- developer-tools
+  "The platform's Git and Python. Their /usr/bin stubs need a developer service
+  unavailable to the sandbox."
+  []
   (let [{:keys [exit out]} (sh "/usr/bin/xcode-select" "-p")]
-    (when (zero? exit) (canonical (io/file (str/trim out) "usr" "bin")))))
+    (when (zero? exit)
+      (let [root (str/trim out)
+            python (io/file root "Library/Frameworks/Python3.framework/Versions/Current")]
+        {:bin (canonical (io/file root "usr/bin"))
+         :readable (cond-> [(canonical (io/file root "usr/bin/git"))]
+                     (.isDirectory python) (conj (canonical python)))}))))
+
+(defn- prepared-dependencies
+  "The directory where the installer keeps libraries for offline Clojure commands."
+  []
+  (when-let [dir (System/getProperty "parensail.deps")]
+    (when (.isDirectory (io/file dir)) (canonical dir))))
 
 (defn- pointer
   "The canonical file named by a one-line Git metadata file, relative to its directory."
@@ -88,16 +101,17 @@
 
 (def ^:private jdk (canonical (System/getProperty "java.home")))
 (def ^:private classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":")))
-(def ^:private git (delay (git-bin)))
+(def ^:private developer (delay (developer-tools)))
 (def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
 
 (defn- builder [root {:keys [read-paths read-only?]} scratch argv]
-  ;; Only the launcher chooses the Clojure distribution. A project or tool
-  ;; request must never be able to nominate a directory for an implicit grant.
+  ;; Only the launcher chooses the Clojure distribution and prepared libraries. A
+  ;; project or tool request must never nominate a directory for an implicit grant.
   (let [cli (System/getProperty "parensail.clojure")
         private (pointer (io/file root) ".git" "gitdir: ")
         readable (concat classpath
-                         (when @git [(canonical (io/file @git "git"))])
+                         (:readable @developer)
+                         (some-> (prepared-dependencies) list)
                          (when cli
                            (map #(io/file cli %) ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
                          (linked-metadata (io/file root) private)
@@ -120,7 +134,7 @@
       (.put "HOME" (or scratch "/var/empty"))
       (.put "JAVA_HOME" jdk)
       (.put "PATH" (str jdk "/bin:" (when cli (str cli "/bin:"))
-                        (when @git (str @git ":")) "/usr/bin:/bin:/usr/sbin:/sbin"))
+                        (some-> (:bin @developer) (str ":")) "/usr/bin:/bin:/usr/sbin:/sbin"))
       (.put "GIT_CONFIG_NOSYSTEM" "1")
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
@@ -129,8 +143,32 @@
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
     builder))
 
-(defn project-command [dir read-paths scratch argv]
-  (builder (workspace dir) {:read-paths read-paths} (canonical scratch) argv))
+(defn- resolver-options!
+  "Options that make the Clojure CLI resolve libraries from the prepared directory.
+  They do not reach the program that the CLI starts."
+  [scratch deps]
+  ;; The CLI splits its variable at spaces, but Java also reads options from a file.
+  (let [file (io/file scratch "clojure.jvm")]
+    (spit file (str/join "\n" [(str "\"-Duser.home=" deps "\"")
+                               ;; Maven would write locks and a daily repository index there.
+                               "-Daether.syncContext.named.factory=noop"
+                               "-Daether.remoteRepositoryFilter.prefixes=false"]))
+    (str "@" file)))
+
+(defn project-command
+  "A command with a new, empty scratch directory for its home. The path must be canonical."
+  [dir access scratch argv]
+  (let [^ProcessBuilder command (builder (workspace dir) access scratch argv)]
+    (when-let [deps (prepared-dependencies)]
+      (.put (.environment command) "CLJ_JVM_OPTS" (resolver-options! scratch deps)))
+    command))
+
+(defn cleanup-command
+  "Removes a scratch directory after its command. A process that outlives the command
+  can replace a directory with a link at any time, so the host must not do this itself."
+  [dir scratch]
+  (builder (workspace dir) {:read-only? true} scratch
+           ["/bin/sh" "-c" "chmod -R u+rwx \"$HOME\"; rm -rf \"$HOME\""]))
 
 (defn launch
   "Starts a worker. The :read-paths come from read-path."

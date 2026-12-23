@@ -9,7 +9,7 @@
           menu (commands/completions direct? "/" {})]
       (is (<= (count (str/split-lines overview)) 8))
       (is (= (set (map first menu)) (set (re-seq #"/\w+" overview))))
-      (is (every? nil? (map second menu))))))
+      (is (every? (complement str/blank?) (map second menu))))))
 
 (deftest completion-matches-prefixes-but-help-matches-exact-names
   (let [choices (into {} (commands/completions false "/model" {}))

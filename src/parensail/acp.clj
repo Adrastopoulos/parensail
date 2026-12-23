@@ -163,7 +163,7 @@
     (when turn (deref (:done turn) 10000 nil))
     (close!)))
 
-(defn- replay [{:keys [role content tool_calls tool_call_id]}]
+(defn- replay [{:keys [role content tool_calls tool_call_id skipped?]}]
   (case role
     "user" [{:type :user :text content}]
     "assistant" (cond->> (for [{:keys [id function]} tool_calls
@@ -173,7 +173,7 @@
                            ;; History keeps a call with invalid arguments as the model wrote it.
                            {:type :cell :id id :code (if (string? code) code arguments)})
                   (seq content) (cons {:type :delta :text content}))
-    "tool" [{:type :result :id tool_call_id :text content}]))
+    "tool" [{:type :result :id tool_call_id :text content :error? skipped?}]))
 
 (defn- open! [{:keys [open-session sessions] :as connection} workspace resume]
   (let [session (atom nil)

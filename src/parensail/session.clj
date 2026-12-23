@@ -4,6 +4,7 @@
   (:require [clojure.string :as str]
             [parensail.agent :as agent]
             [parensail.capabilities :as capabilities]
+            [parensail.guidance :as guidance]
             [parensail.history :as history]
             [parensail.mcp :as mcp]
             [parensail.permissions :as permissions]
@@ -20,6 +21,9 @@
 (defn set-model! [session model]
   (checkpoint! session {:model model}))
 
+(defn set-effort! [session effort]
+  (checkpoint! session {:effort effort}))
+
 (defn- stop-worker! [worker]
   (when-let [^Closeable process (first (reset-vals! worker nil))]
     (.close process)))
@@ -27,7 +31,7 @@
 (defn- worker! [{:keys [settings worker operations state paths]}]
   (or @worker
       (let [{:keys [workspace read-only? init]} settings
-            process (repl/start workspace {:operations operations :read-paths @paths
+            process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
                                            :read-only? read-only?})]
         (try
           (when (and (not read-only?) init)
@@ -63,9 +67,9 @@
        (when (:reset-worker (ex-data e)) (stopped! session))
        (throw e)))))
 
-(defn- evaluate-cell [{:keys [event! authorize!] :as session} code]
+(defn- evaluate-cell [{:keys [event! authorize!] :as session} code title]
   (let [id (str (random-uuid))]
-    (event! {:type :cell :code code :id id})
+    (event! {:type :cell :code code :title title :id id})
     (try
       (when-not (authorize! {:cell code})
         (throw (ex-info (if (get-in session [:settings :interactive?]) "Cell declined."
@@ -78,16 +82,20 @@
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
 
-(defn- turn! [{:keys [event! state settings operations paths] :as session} prompt persistent?]
+(defn- turn! [{:keys [event! state settings operations paths] :as session} prompt]
   (let [{:keys [messages model effort restarted? helpers]} @state
         policy (:policy session)
-        params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars])
+        params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars :guidance :steer!])
                       :model model :effort effort :operations operations :helpers helpers
                       :read-paths @paths :restarted? restarted?
                       :unattended? (permissions/unattended? policy)
-                      :turn-limit (when persistent? Long/MAX_VALUE)
                       :evaluate (partial evaluate-cell session)
-                      :on-request #(event! {:type :status :text "Thinking"})
+                      :on-request #(do (swap! state dissoc :usage)
+                                       (event! {:type :status :text "Thinking"}))
+                      :observe (fn [event]
+                                 (if (= :usage (:type event))
+                                   (swap! state update :usage merge (dissoc event :type))
+                                   (event! event)))
                       :emit #(event! {:type :delta :text %})
                       :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil}))
         transcript (into (agent/initial-history params) messages)]
@@ -102,7 +110,7 @@
   ([session prompt ^Duration budget]
    (when (str/blank? prompt) (throw (ex-info "A prompt is required." {})))
    (if-not budget
-     (turn! session prompt false)
+     (turn! session prompt)
      (let [caller (Thread/currentThread)
            expired? (volatile! false)
            timer (Thread/startVirtualThread
@@ -113,7 +121,7 @@
                          (catch InterruptedException _))))]
        (try
          (binding [permissions/*unattended* true]
-           (turn! session prompt true))
+           (turn! session prompt))
          (catch InterruptedException e
            (if @expired?
              (throw (ex-info "Time limit reached. Work stopped." {:cancelled true} e))
@@ -124,6 +132,8 @@
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
            model-override effort-override] :as settings}]
   (let [settings (assoc settings :workspace (sandbox/workspace workspace))
+        guidance (when connection (guidance/discover settings))
+        settings (assoc settings :guidance (:instructions guidance))
         paths (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings)))
         policy (permissions/policy settings)
         authorize! (partial permissions/authorize! policy approve)
@@ -151,12 +161,14 @@
                                        (if (authorize! action)
                                          (do (event! {:type :host :action action}) true)
                                          (do (vreset! denied? true) false)))))
-            operations (when-not read-only?
-                         (cond-> (capabilities/operations broker)
-                           (and agents connection) (into (review/operations broker jobs))))
+            operations (cond-> (into (sorted-map) (:operations guidance))
+                         (not read-only?) (into (capabilities/operations broker))
+                         (and (not read-only?) agents connection)
+                         (into (review/operations (assoc broker :guidance-ops (:operations guidance)) jobs)))
             session {:id (or (:id store) (str (random-uuid))) :state state :store store
                      :settings settings :paths paths :policy policy :worker worker :jobs jobs
                      :operations operations :event! event! :authorize! authorize! :denied? denied?
+                     :sources (:sources guidance) :skills (:skills guidance)
                      :messages (:messages @state) :close! close!}]
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))

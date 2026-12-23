@@ -1,6 +1,9 @@
 (version 1)
 (deny default)
-(allow process-exec process-fork sysctl-read file-read-metadata)
+(allow process-exec process-fork sysctl-read)
+; A file that cannot be read must look missing. Otherwise the Clojure CLI trusts a
+; classpath that the host cached, although the sandbox cannot open its libraries.
+(allow file-read-metadata (require-not (vnode-type REGULAR-FILE)))
 ; dyld opens the root directory while locating its shared cache.
 (allow file-read-data (literal "/"))
 (allow signal (target self))
