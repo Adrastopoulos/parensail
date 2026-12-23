@@ -43,5 +43,7 @@
     (seq mcp) (into (mcp-operations session))
     web (assoc "web/read" {:usage "(web/read url) performs one GET; returns :status, :body and any :location"
                            :invoke (partial host/fetch approve)})
-    commands (assoc "project/run" {:usage "(project/run command & args) runs outside the sandbox in the workspace; returns :exit and :out"
+    commands (assoc "project/home" {:usage "(project/home) returns the host home path (not the worker's user.home)"
+                                    :invoke (fn [] (System/getProperty "user.home"))}
+                    "project/run" {:usage "(project/run command & args) runs on the host in this workspace; use only for commands unavailable to sh. Arguments are literal, not shell-expanded."
                                    :invoke (partial host/run session)})))

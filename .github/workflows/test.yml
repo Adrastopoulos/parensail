@@ -1,0 +1,42 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Clojure and installed CLI
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clojure
+      - name: Run tests with local endpoints
+        run: clojure -Srepro -M:test
+      - name: Install and exercise a separate project
+        run: |
+          ./install.sh
+          mkdir "$RUNNER_TEMP/example project"
+          cd "$RUNNER_TEMP/example project"
+          cli="$HOME/.local/bin/parensail"
+          "$cli" --help
+          test "$("$cli" --eval '(spit "answer" "42") (slurp "answer")')" = '"42"'
+          test "$(cat answer)" = 42
+          test "$("$cli" --read-only --eval '(slurp "answer")')" = '"42"'
+          if "$cli" --read-only --eval '(spit "answer" "changed")'; then
+            echo 'Read-only session wrote to the project' >&2
+            exit 1
+          fi
+          test "$(cat answer)" = 42
+          test "$(printf '(def n 41)\n(inc n)\n/exit\n' | "$cli" --repl | tail -1)" = 42

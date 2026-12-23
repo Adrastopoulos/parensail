@@ -4,48 +4,86 @@
             [clojure.string :as str]
             [parensail.provider :as provider]))
 
-(defn initial-history [{:keys [workspace operations read-only? helpers]}]
+(def ^:private instructions (slurp (io/resource "parensail/system.md")))
+
+(defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?]}]
   [{:role "system"
-    :content (str (slurp (io/resource "parensail/system.md"))
-                  "\nWorkspace: " (pr-str workspace) ". "
+    :content (str instructions
+                  "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
+                  ". Use that exact ID when asked; it may be an endpoint alias."
+                  "\nWorkspace: " (pr-str (str workspace)) ". "
                   (if read-only? "Read-only review; do not edit files."
                       "You can write within this workspace except .git.")
-                  " The sandbox has no direct network access."
+                  " The worker is sandboxed and offline. Its HOME is not the user's home."
+                  (when (seq read-paths)
+                    (str "\nAdditional read-only paths (use slurp or sh directly): " (pr-str read-paths)))
+                  (when restarted?
+                    "\nThis REPL was restarted. Prior definitions and jobs are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
                   (when (seq operations)
-                    (str "\nAvailable REPL functions (host actions require approval):\n"
+                    (str "\nAvailable REPL functions (host actions may need approval):\n"
                          (str/join "\n" (map :usage (vals operations)))))
                   (when (seq helpers) (str "\nUser-defined REPL functions:\n" helpers)))}])
 
 (defn- tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
         code (when (= name "repl")
-               (try (get (json/read-str arguments :extra-data-fn json/on-extra-throw) "code")
+               (try (get (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw) "code")
                     (catch Exception _ nil)))]
     {:role "tool" :tool_call_id id
      :content (if (and (string? code) (not (str/blank? code)))
                 (evaluate code)
                 "Invalid tool call. Use repl with a non-empty code string.")}))
 
-(defn- complete [{:keys [on-request on-model-error] :as session} messages]
-  (when on-request (on-request))
-  (try
-    (provider/complete session messages)
-    (catch InterruptedException e
-      (if-let [stop (:on-stop session)] (do (stop) nil) (throw e)))
-    (catch clojure.lang.ExceptionInfo e
-      (if on-model-error
-        (do (on-model-error (ex-message e)) nil)
-        (throw e)))))
+(defn- tools [{:keys [evaluate checkpoint!]} messages calls]
+  (loop [completed messages, [call & more :as pending] calls]
+    (if call
+      (let [result (try (tool-result evaluate call)
+                        (catch Exception e
+                          ;; Keep the wire transcript balanced even when one of several
+                          ;; calls fails. Never assume the interrupted operation was atomic.
+                          (when checkpoint!
+                            (checkpoint! (into completed
+                                               (map (fn [{:keys [id]}]
+                                                      {:role "tool" :tool_call_id id
+                                                       :content "Stopped. No result; inspect state before retrying."}))
+                                               pending)))
+                          (throw e)))]
+        (recur (conj completed result) more))
+      completed)))
 
-(defn turn [session history prompt]
-  (loop [messages (conj history {:role "user" :content prompt}), remaining (or (:turn-limit session) 32)]
+(defn- tool-message? [{:keys [role tool_calls]}]
+  (or (= role "tool") (seq tool_calls)))
+
+(defn- recent-context
+  "Keep the full conversation on disk. Bound the repeated cost of old evaluations
+  on the wire, not the size or number of user requests. Never split a tool round."
+  [messages budget]
+  (loop [i (dec (count messages)), remaining budget, keep-from nil]
+    (if (neg? i)
+      messages
+      (let [{:keys [content tool_calls] :as message} (nth messages i)]
+        (if-not (tool-message? message)
+          (recur (dec i) remaining keep-from)
+          (let [left (- remaining (count content)
+                        (reduce + 0 (map #(count (get-in % [:function :arguments])) tool_calls)))]
+            (if (and (neg? left) keep-from (seq tool_calls))
+              ;; Native reasoning is bound to the original preceding messages.
+              (let [prefix (remove tool-message? (subvec messages 0 keep-from))]
+                (into [(update (first prefix) :content str
+                               "\nOlder tool exchanges omitted. Check current files before acting.")]
+                      (map #(with-meta % nil)) (concat (rest prefix) (subvec messages keep-from))))
+              (recur (dec i) left (if (seq tool_calls) i keep-from)))))))))
+
+(defn turn [{:keys [on-request checkpoint! turn-limit] :as session} history prompt]
+  (loop [messages (conj history {:role "user" :content prompt}), remaining (or turn-limit 32)]
     (when (zero? remaining)
-      (throw (ex-info "Model call limit reached for this turn." {})))
-    (if-let [{:keys [tool_calls] :as reply} (complete session messages)]
-      (let [messages (conj messages reply)]
-        (if (seq tool_calls)
-          (recur (into messages (map (partial tool-result (:evaluate session))) tool_calls)
-                 (dec remaining))
-          messages))
-      ;; Only commit the prompt once a tool round has completed.
-      (if (= "tool" (:role (peek messages))) messages history))))
+      (throw (ex-info "Turn limit reached. Use /continue to keep working." {})))
+    (when on-request (on-request))
+    (let [context (recent-context messages (or (:tool-history-chars session) 131072))
+          {:keys [tool_calls] :as reply} (provider/complete session context)
+          messages (conj messages reply)]
+      (if (seq tool_calls)
+        (let [round (tools session messages tool_calls)]
+          (when checkpoint! (checkpoint! round))
+          (recur round (dec remaining)))
+        messages))))

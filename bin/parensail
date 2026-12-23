@@ -3,10 +3,27 @@ set -eu
 
 # Resolve the agent's dependencies, never the target project's deps.edn.
 workspace=$(pwd -P)
-cd "$(dirname "$(realpath "$0")")/.."
+app=$(dirname "$(realpath "$0")")/..
+cd "$app"
 cli=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail/clojure/bin
 if [ -x "$cli/clojure" ]; then
     PATH=$cli:$PATH
     export PATH
 fi
-exec clojure -Srepro "-J-Dparensail.workspace=$workspace" -M:run "$@"
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" -M:run "$@"
+fi
+
+# /reload exits the JVM first. Only a session ID crosses the restart; never eval code.
+restart=$(mktemp -d)
+trap 'rm -rf -- "$restart"' EXIT
+resume=
+while :; do
+    cd "$app"
+    code=0
+    clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.restart=$restart/id" \
+        "-J-Dparensail.resume=$resume" -M:run "$@" || code=$?
+    if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
+    resume=$(cat "$restart/id")
+    rm "$restart/id"
+done

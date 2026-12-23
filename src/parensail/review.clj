@@ -12,7 +12,7 @@
                    :evaluate (partial repl/evaluate worker)}]
       (:content (peek (agent/turn session (agent/initial-history session) task))))))
 
-(defn operations [{:keys [connection workspace approve]} jobs]
+(defn operations [{:keys [connection workspace approve event!]} jobs]
   {"agent/spawn"
    {:usage "(agent/spawn {:model \"model-id\" :task \"review ...\"}) starts a read-only reviewer; returns its id"
     :invoke (fn [{:strs [model task]}]
@@ -22,13 +22,16 @@
                 (throw (ex-info "Await a reviewer before starting another (limit 4)." {})))
               (host/approve! approve {:read-only-review task :model model :workspace workspace})
               (let [id (str (random-uuid))]
-                (swap! jobs assoc id (future (review connection workspace model task)))
+                (swap! jobs assoc id {:model model :task task
+                                      :job (future (review connection workspace model task))})
+                (event! {:type :status :text (str "Reviewer started: " model)})
                 id))}
    "agent/await"
    {:usage "(agent/await id) returns the review and releases the job"
     :invoke (fn [id]
-              (if-let [job (get @jobs id)]
-                (try @job
+              (if-let [{:keys [job model]} (get @jobs id)]
+                (try (event! {:type :status :text (str "Waiting for " model)})
+                     @job
                      (catch InterruptedException e
                        (future-cancel job)
                        (throw e))

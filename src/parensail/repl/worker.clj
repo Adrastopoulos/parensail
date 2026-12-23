@@ -45,9 +45,9 @@
 
 (defn- helpers []
   (str/join "\n" (for [[n v] (sort (ns-publics 'user))
-                      :let [{:keys [arglists doc]} (meta v)]
-                      :when arglists]
-                  (str n " " (pr-str arglists) (when doc (str " " doc))))))
+                       :let [{:keys [arglists doc]} (meta v)]
+                       :when arglists]
+                   (str n " " (pr-str arglists) (when doc (str " " doc))))))
 
 (defn -main [& _]
   (let [in (DataInputStream. System/in)

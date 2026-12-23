@@ -14,8 +14,8 @@
     (.close input)
     (.close output)))
 
-(defn start [dir {:keys [operations read-only?]}]
-  (let [proc (sandbox/launch dir read-only?)
+(defn start [dir {:keys [operations] :as options}]
+  (let [proc (sandbox/launch dir (select-keys options [:read-paths :read-only?]))
         input (DataOutputStream. (.getOutputStream proc))
         worker (->Worker proc input (DataInputStream. (.getInputStream proc)) operations)]
     (try
