@@ -1,0 +1,47 @@
+(ns parensail.capabilities
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
+            [parensail.host :as host]
+            [parensail.mcp :as mcp]))
+
+(defn- server-id [servers id]
+  (when-not (and (string? id) (contains? servers (keyword id)))
+    (throw (ex-info "Unknown MCP server. Use (mcp/servers)." {})))
+  (keyword id))
+
+(defn- public-result [{:keys [env token-env]} response]
+  ;; A server can echo a header or process environment in a successful result.
+  (let [values (->> (cond-> (vals env) token-env (conj token-env))
+                    (keep #(System/getenv %)) (remove str/blank?) (sort-by count >))]
+    (if (seq values)
+      (walk/postwalk (fn [x]
+                       (if (string? x)
+                         (reduce #(str/replace %1 %2 "[redacted]") x values)
+                         x)) response)
+      response)))
+
+(defn- mcp-operations [{:keys [mcp approve clients]}]
+  (let [servers (vec (sort (map name (keys mcp))))]
+    {"mcp/servers" {:usage (str "(mcp/servers) => " (pr-str servers))
+                    :invoke (fn [] servers)}
+     "mcp/tools" {:usage "(mcp/tools server) lists tool names, descriptions and input schemas"
+                  :invoke (fn [id]
+                            (let [server (server-id mcp id)]
+                              (host/approve! approve {:mcp server :request :list-tools})
+                              (public-result (mcp server) (mcp/tools clients server))))}
+     "mcp/call" {:usage "(mcp/call server \"tool_name\" {:arg value})"
+                 :invoke (fn [id tool args]
+                           (let [server (server-id mcp id)]
+                             (when-not (and (string? tool) (map? args))
+                               (throw (ex-info "Expected a tool name and an argument map." {})))
+                             (host/approve! approve {:mcp server :tool tool :arguments args})
+                             (public-result (mcp server) (mcp/call clients server tool args))))}}))
+
+(defn operations [{:keys [mcp web commands approve] :as session}]
+  ;; This table is both the host allow-list and the source of the worker's bindings.
+  (cond-> (sorted-map)
+    (seq mcp) (into (mcp-operations session))
+    web (assoc "web/read" {:usage "(web/read url) performs one GET; returns :status, :body and any :location"
+                           :invoke (partial host/fetch approve)})
+    commands (assoc "project/run" {:usage "(project/run command & args) runs outside the sandbox in the workspace; returns :exit and :out"
+                                   :invoke (partial host/run session)})))

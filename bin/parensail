@@ -4,4 +4,9 @@ set -eu
 # Resolve the agent's dependencies, never the target project's deps.edn.
 workspace=$(pwd -P)
 cd "$(dirname "$(realpath "$0")")/.."
+cli=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail/clojure/bin
+if [ -x "$cli/clojure" ]; then
+    PATH=$cli:$PATH
+    export PATH
+fi
 exec clojure -Srepro "-J-Dparensail.workspace=$workspace" -M:run "$@"
