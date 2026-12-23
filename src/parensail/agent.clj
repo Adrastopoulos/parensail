@@ -26,9 +26,12 @@
                 (evaluate code)
                 "Invalid tool call. Use repl with a non-empty code string.")}))
 
-(defn- complete [{:keys [on-model-error] :as session} messages]
+(defn- complete [{:keys [on-request on-model-error] :as session} messages]
+  (when on-request (on-request))
   (try
     (provider/complete session messages)
+    (catch InterruptedException e
+      (if-let [stop (:on-stop session)] (do (stop) nil) (throw e)))
     (catch clojure.lang.ExceptionInfo e
       (if on-model-error
         (do (on-model-error (ex-message e)) nil)

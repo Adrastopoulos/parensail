@@ -29,6 +29,9 @@
     :invoke (fn [id]
               (if-let [job (get @jobs id)]
                 (try @job
+                     (catch InterruptedException e
+                       (future-cancel job)
+                       (throw e))
                      (catch ExecutionException e
                        (throw (ex-info "Review failed." {} e)))
                      (finally (swap! jobs dissoc id)))

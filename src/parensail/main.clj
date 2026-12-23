@@ -7,7 +7,8 @@
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
             [parensail.review :as review]
-            [parensail.sandbox :as sandbox]))
+            [parensail.sandbox :as sandbox]
+            [parensail.terminal :as term]))
 
 (def ^:private usage
   "Usage: parensail [options] [PROMPT]
@@ -24,6 +25,9 @@
   --eval FORM       Evaluate a Clojure cell and exit
 
 Session: /model ID, /models, /repl FORM, /tools, /help, /quit.
+Enter submits. Alt+Enter inserts a newline. Up/down recall this session's history.
+Ctrl+C clears the draft or stops work. Ctrl+D on an empty line exits.
+Piped text is one prompt, never an approval. Host requests require a terminal.
 
 For a single endpoint, set PARENSAIL_BASE_URL (include the API version path),
 PARENSAIL_MODEL and optionally PARENSAIL_API_KEY and PARENSAIL_PROTOCOL.
@@ -54,78 +58,114 @@ An optional :init-file names a Clojure prelude next to config.edn. It runs in th
         (throw (ex-info (str "Unknown option: " arg) {}))
         (assoc opts :prompt (str/join " " args))))))
 
-(defn- display [text]
-  (str/replace text #"[\p{Cntrl}&&[^\n\t]]|[\u0080-\u009f\u202a-\u202e\u2066-\u2069]" "�"))
-
-(defn- ask [prompt]
-  (binding [*out* *err*] (print prompt) (flush))
-  (read-line))
-
-(defn- approve [action]
-  (binding [*out* *err*] (println "\nHost request:" (display (pr-str action))))
-  (= "y" (ask "Allow this request? [y/N] ")))
-
 (defn- preview [text full?]
-  (display (if (or full? (<= (count text) 180)) text
-               (str (subs text 0 180) "… [" (count text) " chars]"))))
+  (if (or full? (<= (count text) 180)) text
+      (str (subs text 0 180) "… [" (count text) " chars]")))
 
-(defn- evaluate [worker {:keys [yes verbose]} code]
-  (binding [*out* *err*] (println "\nrepl>" (preview code (or verbose (not yes)))))
-  (when-not (or yes (= "y" (ask "Run this cell? [y/N] ")))
-    (throw (ex-info "Execution declined." {:declined true})))
-  (let [result (repl/evaluate worker code)]
-    (binding [*out* *err*] (println (preview result verbose)))
+(defn- detail! [ui label text]
+  (term/message! ui (str "  " label "  " (str/replace text "\n" "\n  │ "))))
+
+(defn- approve [ui denied? action]
+  (when-not @denied?
+    (detail! ui "Host request" (pr-str action))
+    (if (term/confirm! ui "Allow this host request?")
+      (do (term/status! ui "Running host request") true)
+      (do (vreset! denied? true) false))))
+
+(defn- cell [{:keys [worker ui denied?]} code]
+  (vreset! denied? false)
+  (term/status! ui "Running Clojure")
+  (try
+    (repl/evaluate worker code)
+    ;; The worker may still be writing the cancelled cell's reply. A fresh
+    ;; worker is required before we can safely read another result.
+    (catch InterruptedException e
+      (throw (ex-info "Evaluation stopped. REPL bindings cleared; file changes may remain."
+                      {:reset-worker true} e)))))
+
+(defn- evaluate [{:keys [ui yes verbose denied?] :as session} code]
+  (detail! ui "Clojure" (preview code (or verbose (not yes))))
+  (when-not (or yes (term/confirm! ui "Run this cell?"))
+    (throw (ex-info (if ui "Cell declined. Turn stopped."
+                        "Cell requires approval. Run in a terminal or use --yes for sandboxed cells.")
+                    {:declined true})))
+  (let [result (cell session code)]
+    (when @denied?
+      (throw (ex-info "Host request declined. Turn stopped." {:declined true})))
+    (detail! ui "Result" (preview result verbose))
     result))
 
-(defn- list-models [connection]
-  (doseq [model (provider/models connection)] (println (display model))))
+(defn- list-models [connection ui]
+  (term/status! ui "Listing models")
+  (let [models (provider/models connection)]
+    (term/finish! ui)
+    (doseq [model models] (println (term/display model)))))
 
-(defn- interact [{:keys [connection operations model action prompt eval] :as session} worker]
-  (let [direct? (= action :repl)
-        session (if prompt session
-                    (assoc session :on-model-error
-                           #(binding [*out* *err*] (println "Model error:" (display %)))))
-        cell #(println (display (repl/evaluate worker %)))]
-    (if eval
-      (println (display (repl/run! worker "eval" eval)))
-      (loop [history (agent/initial-history session), model model]
-        (let [input (or prompt (ask (if direct? "user=> " (str (display model) "> "))))]
-          (cond
-            (or (nil? input) (and (not prompt) (= input "/quit"))) nil
-            (str/blank? input) (when-not prompt (recur history model))
-            (and (not prompt) (= input "/help")) (do (println usage) (recur history model))
-            (and (not prompt) (= input "/tools"))
-            (do (doseq [op (vals operations)] (println (display (:usage op))))
-                (when-let [helpers (:helpers session)] (println (display helpers)))
-                (recur history model))
-            direct? (do (cell input) (recur history model))
-            (and (not prompt) (= input "/models"))
-            (do (list-models connection) (recur history model))
-            (and (not prompt) (re-matches #"/model \S+" input))
-            (recur history (subs input 7))
-            (and (not prompt) (str/starts-with? input "/repl "))
-            (do (cell (subs input 6)) (recur history model))
-            :else
-            (let [updated (try
-                            (agent/turn (assoc session :model model) history input)
-                            (catch clojure.lang.ExceptionInfo e
-                              (if (and (not prompt) (:declined (ex-data e)))
-                                (do (println (ex-message e)) history)
-                                (throw e))))]
-              (println)
-              (when-not prompt (recur updated model)))))))))
+(defn- submit [{:keys [ui operations helpers model connection action history] :as session} input]
+  (cond
+    (= input "/help") (println usage)
+    (= input "/tools") (do (doseq [op (vals operations)] (println (term/display (:usage op))))
+                           (when helpers (println (term/display helpers))))
+    (= action :repl) (let [result (cell session input)]
+                       (term/finish! ui)
+                       (println (term/display result)))
+    (= input "/models") (list-models connection ui)
+    (= input "/model") (term/message! ui (str "Current model: " model ". Switch with /model ID."))
+    (re-matches #"/model \S+" input)
+    (let [id (subs input 7)]
+      (term/message! ui (str "Model: " id))
+      (assoc session :model id))
+    (= input "/repl") (term/message! ui "Use /repl FORM to evaluate a cell without the model.")
+    (str/starts-with? input "/repl ") (detail! ui "Result" (cell session (subs input 6)))
+    :else (let [prompt (if (:restarted? session)
+                         (str "[REPL restarted after cancellation. Previous bindings are gone; inspect files for partial changes.]\n" input)
+                         input)]
+            (assoc session :history (agent/turn session history prompt) :restarted? false))))
 
-(defn- run-session [{:keys [workspace connection agents init] :as settings}]
+(defn- interact [{:keys [ui workspace model action prompt eval yes] :as session}]
+  (let [session (assoc session :evaluate (partial evaluate session)
+                       :on-request #(term/status! ui "Thinking")
+                       :emit #(term/emit! ui (not prompt) %))]
+    (cond
+      eval (println (term/display (term/working ui #(repl/run! (:worker session) "eval" eval))))
+      prompt (do (term/working ui #(agent/turn session (agent/initial-history session) prompt)) (println))
+      :else
+      (do
+        (when-not (:history session) (term/intro! ui workspace model (= action :repl) yes))
+        (loop [state (assoc session :history (or (:history session) (agent/initial-history session))
+                            :on-stop #(term/message! ui "Stopped.")
+                            :on-model-error #(term/message! ui (str "Model error: " %)))]
+          (let [input (term/prompt! ui (= action :repl))]
+            (cond
+              (or (nil? input) (= input "/quit")) nil
+              (str/blank? input) (recur state)
+              :else
+              (let [next-state (try
+                                 (term/working ui #(submit state input))
+                                 (catch InterruptedException _ (term/message! ui "Stopped."))
+                                 (catch clojure.lang.ExceptionInfo e
+                                   (term/message! ui (ex-message e))
+                                   (when (:reset-worker (ex-data e))
+                                     (assoc (select-keys state [:model :history]) :restarted? true))))]
+                (if (and (:restarted? next-state) (not (:worker next-state)))
+                  next-state
+                  (recur (or next-state state)))))))))))
+
+(defn- run-session [{:keys [ui workspace connection agents init] :as settings}]
   (with-open [clients (mcp/open-session (:mcp settings))]
     (let [jobs (atom {})
-          session (assoc settings :clients clients :approve approve)
+          denied? (volatile! false)
+          session (assoc settings :clients clients :denied? denied? :approve (partial approve ui denied?))
           operations (cond-> (capabilities/operations session)
                        (and agents connection) (into (review/operations session jobs)))]
       (try
-        (with-open [worker (repl/start workspace {:operations operations})]
-          (interact (assoc session :helpers (when init (not-empty (repl/run! worker "init" init)))
-                           :evaluate (partial evaluate worker settings)
-                           :operations operations :emit #(do (print (display %)) (flush))) worker))
+        (loop [resume nil]
+          (when-let [next-session
+                     (with-open [worker (repl/start workspace {:operations operations})]
+                       (interact (merge session resume
+                                        {:worker worker :operations operations
+                                         :helpers (when init (not-empty (repl/run! worker "init" init)))})))]
+            (recur next-session)))
         (finally (run! future-cancel (vals @jobs)))))))
 
 (defn- run [{:keys [action eval prompt] :as opts}]
@@ -136,20 +176,29 @@ An optional :init-file names a Clojure prelude next to config.edn. It runs in th
         direct? (or eval (= action :repl))
         connection (when-not direct? (provider/connect (config/connection-options settings env)))]
     (cond
-      (= action :models) (list-models connection)
+      (= action :models) (list-models connection nil)
       (and (not direct?) (str/blank? (:model settings)))
       (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {}))
       :else
-      (run-session (assoc (merge settings opts)
-                          :workspace (sandbox/workspace (System/getProperty "parensail.workspace" "."))
-                          :connection connection)))))
+      (let [settings (assoc (merge settings opts)
+                            :workspace (sandbox/workspace (System/getProperty "parensail.workspace" "."))
+                            :connection connection)]
+        (if (some-> (System/console) .isTerminal)
+          (with-open [ui (term/open)] (run-session (assoc settings :ui ui)))
+          (if (or prompt direct?)
+            (run-session settings)
+            (let [text (slurp *in*)]
+              (when-not (str/blank? text) (run-session (assoc settings :prompt text))))))))))
 
 (defn -main [& args]
   (try
     (let [opts (parse args)]
       (if (= :help (:action opts)) (println usage) (run opts)))
+    (catch InterruptedException _
+      (binding [*out* *err*] (println "Stopped."))
+      (System/exit 130))
     (catch Exception e
       (binding [*out* *err*]
-        (println "parensail:" (display (or (ex-message e) (.getSimpleName (class e))))))
+        (println "parensail:" (term/display (or (ex-message e) (.getSimpleName (class e))))))
       (System/exit 1))
     (finally (shutdown-agents))))
