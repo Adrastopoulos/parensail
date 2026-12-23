@@ -27,8 +27,8 @@
   (let [response (future (try (wire/receive! output) (catch EOFException _ ::closed)))
         message (deref response 120000 ::timeout)]
     (case message
-      ::timeout (throw (ex-info "REPL timed out; closing the session." {}))
-      ::closed (throw (ex-info "REPL process exited." {}))
+      ::timeout (throw (ex-info "REPL timed out. Restarting without previous bindings." {:reset-worker true}))
+      ::closed (throw (ex-info "REPL process exited. Restarting without previous bindings." {:reset-worker true}))
       message)))
 
 (defn- respond [input operations op args]
