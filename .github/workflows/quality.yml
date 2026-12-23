@@ -1,0 +1,39 @@
+name: Quality
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint and format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clojure
+      - name: Install clojure-lsp
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/clojure-lsp/clojure-lsp/releases/download/2026.10.15-11.42.38/clojure-lsp-native-linux-amd64.zip -o lsp.zip
+          echo 'd68acf630465cec9d3685fd958f914d9228d90a07222edd301f1a4740b8e8b76  lsp.zip' | sha256sum -c -
+          unzip -q lsp.zip
+          install -m755 clojure-lsp "$RUNNER_TEMP/cli/bin/clojure-lsp"
+      - name: Check shell syntax
+        run: |
+          sh -n bin/parensail
+          sh -n install.sh
+      - name: Lint
+        run: clojure-lsp diagnostics --raw --diagnostics-level warning
+      - name: Check formatting
+        run: clojure-lsp format --dry --raw

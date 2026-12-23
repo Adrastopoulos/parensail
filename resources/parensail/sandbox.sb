@@ -14,4 +14,6 @@
 (allow file-read* (subpath (param "WORKSPACE")))
 (if (string=? (param "ACCESS") "write")
     (allow file-write* (subpath (param "WORKSPACE"))))
-(deny file-write* (subpath (string-append (param "WORKSPACE") "/.git")))
+; Git on the host runs commands named by its metadata. Protect every repository
+; in the workspace. The file system ignores case, and .git can name another directory.
+(deny file-write* (regex #"/\.[gG][iI][tT](/|$)") (subpath (param "GIT")))

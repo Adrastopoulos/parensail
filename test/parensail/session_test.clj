@@ -1,0 +1,71 @@
+(ns parensail.session-test
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [parensail.provider.http :as http]
+            [parensail.session :as session])
+  (:import [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
+
+(defn- cell [id code]
+  {:index 0 :id id :function {:name "repl" :arguments (str (json/write-str {:code code}) "\n")}})
+
+(defn- calls [& code]
+  (http/sse {:choices [{:delta {:tool_calls code} :finish_reason "tool_calls"}]} "[DONE]"))
+
+(defn- answer [text]
+  (http/sse {:choices [{:delta {:content text} :finish_reason "stop"}]} "[DONE]"))
+
+(deftest a-long-running-task-keeps-its-goal-and-latest-tool-pair-without-resending-stale-output
+  (http/with-provider :openai-chat
+    [(calls (cell "a" "(apply str (repeat 200 \\x))"))
+     (calls (cell "b" "(inc 41)"))
+     (answer "42")]
+    (fn [connection requests]
+      (let [s (session/open-session {:connection connection :workspace "." :model "model-a"
+                                     :tool-history-chars 100 :interactive? true :event! identity})]
+        (try
+          (session/prompt! s "Keep this goal")
+          (let [[system user assistant result :as messages] (get-in (last @requests) [:body :messages])]
+            (is (= 4 (count messages)))
+            (is (= "system" (:role system)))
+            (is (= "Keep this goal" (:content user)))
+            (is (= "b" (get-in assistant [:tool_calls 0 :id]) (:tool_call_id result)))
+            (is (= "42" (:content result)))
+            (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
+          (finally ((:close! s))))))))
+
+(deftest resuming-after-a-host-refusal-never-replays-a-completed-write
+  (let [root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))
+        project (io/file root "project")
+        file (io/file project "work")
+        tool (calls (cell "a" "(spit \"work\" \"done\" :append true)")
+                    (assoc (cell "b" "(project/run \"/bin/rm\" \"work\")") :index 1))]
+    (.mkdir project)
+    (try
+      (http/with-provider :openai-chat [tool (answer "recovered") (answer "next")]
+        (fn [connection requests]
+          (let [settings {:connection connection :workspace project :model "initial-model" :commands true
+                          :interactive? true :event! identity :approve (constantly false)
+                          :save? true :state-dir (io/file root "sessions")}
+                first-session (session/open-session settings)]
+            (try
+              (session/set-model! first-session "switched-model")
+              (is (thrown-with-msg? Exception #"declined" (session/prompt! first-session "write once")))
+              (finally ((:close! first-session))))
+            (let [next-session (session/open-session (assoc settings :resume :latest))]
+              (try
+                (is (= 1 (count @requests)))
+                (is (:interrupted? @(:state next-session)))
+                (session/prompt! next-session "inspect, don't retry")
+                (session/set-model! next-session "other-model")
+                (session/prompt! next-session "which model?")
+                (is (= "done" (slurp file)))
+                (let [[_ second third] (map :body @requests)]
+                  (is (= ["a" "b"] (vec (keep :tool_call_id (:messages second)))))
+                  (is (= "switched-model" (:model second)))
+                  (is (str/includes? (get-in second [:messages 0 :content]) "switched-model"))
+                  (is (str/includes? (get-in third [:messages 0 :content]) "other-model")))
+                (finally ((:close! next-session))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))

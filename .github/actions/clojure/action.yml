@@ -1,0 +1,24 @@
+name: Clojure CLI
+description: Use the runner's JDK 25 and a verified Clojure CLI distribution
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_ARCH" in
+          X64) jdk=$JAVA_HOME_25_X64 ;;
+          ARM64) jdk=$JAVA_HOME_25_arm64 ;;
+          *) exit 1 ;;
+        esac
+        echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+        echo "$jdk/bin" >> "$GITHUB_PATH"
+        version=1.12.8.1691
+        curl -fsSL "https://github.com/clojure/brew-install/releases/download/$version/clojure-tools-$version.tar.gz" -o cli.tar.gz
+        echo '73ca623357c1c55f1859b6e57bda9470d54589e406a82cbea378f3b1605c6316  cli.tar.gz' | shasum -a 256 -c -
+        tar xzf cli.tar.gz
+        mkdir -p "$RUNNER_TEMP/cli"
+        cd clojure-tools
+        HOMEBREW_RUBY_PATH=$(command -v ruby) bash install.sh "$RUNNER_TEMP/cli"
+        echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"

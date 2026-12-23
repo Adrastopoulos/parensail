@@ -15,6 +15,8 @@
     (if (or path (.exists file))
       (let [config (edn/read-string (slurp file))]
         (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
+        (when (and (contains? config :tool-history-chars) (not (pos-int? (:tool-history-chars config))))
+          (throw (ex-info "Expected a positive integer for :tool-history-chars." {})))
         (if-let [init (:init-file config)]
           (assoc config :init (slurp (io/file (.getParentFile (.getAbsoluteFile file)) init)))
           config))
@@ -30,6 +32,7 @@
                    :base-url (env "PARENSAIL_BASE_URL")})]
     (assoc config
            :provider provider :profile profile
+           :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))
            :effort (or (:effort opts) (env "PARENSAIL_EFFORT") (:effort profile) (:effort config)))))
 

@@ -1,10 +1,9 @@
 (ns parensail.agent-test
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.agent :as agent]
-            [parensail.main :as main]
+            [parensail.session :as session]
             [parensail.provider.http :as http]
             [parensail.provider.turns :as turns])
   (:import [java.nio.file Files]
@@ -16,20 +15,21 @@
         failure (http/respond 429 {} "{\"error\":{\"message\":\"busy\\u001b[31m\"}}")
         answer (apply http/sse (:openai-chat turns/text-turn))
         call {:index 0 :id "call_1" :function {:name "repl" :arguments (json/write-str
-              {:code "(spit \"log\" \"x\" :append true) (count (slurp \"log\"))"})}}
+                                                                        {:code "(spit \"log\" \"x\" :append true) (count (slurp \"log\"))"})}}
         write (http/sse {:choices [{:delta {:reasoning_content "Append once." :tool_calls [call]}
                                     :finish_reason "tool_calls"}]} "[DONE]")]
     (try
       (http/with-provider :openai-chat [answer failure write failure answer]
         (fn [connection requests]
-          (let [err (java.io.StringWriter.)]
-            (binding [*err* err]
-              (with-out-str
-                (with-in-str "first\ndiscard\nappend\ncontinue\n/quit\n"
-                  (#'main/run-session {:connection connection :workspace root :model "model-a" :yes true}))))
+          (let [s (session/open-session {:connection connection :workspace root :model "model-a"
+                                         :interactive? true :event! identity :approve (constantly false)})]
+            (try
+              (session/prompt! s "first")
+              (is (thrown-with-msg? Exception #"HTTP 429" (session/prompt! s "discard")))
+              (is (thrown-with-msg? Exception #"HTTP 429" (session/prompt! s "append")))
+              (session/prompt! s "continue")
+              (finally ((:close! s))))
             (is (= 5 (count @requests)))
-            (is (= 2 (count (re-seq #"HTTP 429" (str err)))))
-            (is (not (str/includes? (str err) "\u001b")))
             (is (= "x" (slurp log)))
             (let [messages (get-in (last @requests) [:body :messages])]
               (is (= ["first" "It is 3." "append" "" "1" "continue"]
@@ -44,7 +44,8 @@
     (http/with-provider :openai-chat [failure failure]
       (fn [connection _]
         (let [session {:connection connection :model "model-a" :emit identity}]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503"
-                                (#'main/run-session (assoc session :prompt "once" :workspace "."))))
+          (let [s (session/open-session (assoc session :workspace "." :event! identity))]
+            (try (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503" ((:prompt! s) "once")))
+                 (finally ((:close! s)))))
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503"
                                 (agent/turn session [] "review"))))))))
