@@ -127,6 +127,35 @@
       (catch Exception e
         (throw (ex-info (str "Session " id " is malformed: " file) {} e))))))
 
+(defn- cell-code [{:keys [name arguments]}]
+  (when (and (= name "repl") (string? arguments))
+    (let [code (try (get (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw) "code")
+                    (catch Exception _ nil))]
+      (when (and (string? code) (not (str/blank? code))) code))))
+
+(defn- round-cells [calls results]
+  (let [by-id (into {} (for [{:keys [id function]} calls :when (and (string? id) (not (str/blank? id)))]
+                         [id function]))]
+    (for [{:keys [tool_call_id content skipped?]} results
+          :when (and (string? content) (not skipped?))
+          :let [code (cell-code (get by-id tool_call_id))]
+          :when code]
+      {:code code :result content})))
+
+(defn recent-cells
+  "Returns up to 20 completed REPL cells in tool-result order, oldest first."
+  [messages]
+  ;; Walk backwards so a long session only needs its most recent rounds parsed.
+  (loop [remaining (rseq messages), cells ()]
+    (let [[results tail] (split-with #(= "tool" (:role %)) remaining)
+          {:keys [role tool_calls]} (first tail)
+          cells (if (= "assistant" role)
+                  (into cells (take (- 20 (count cells))) (round-cells tool_calls results))
+                  cells)]
+      (if (or (= 20 (count cells)) (empty? tail))
+        (vec cells)
+        (recur (next tail) cells)))))
+
 (defn- title [{:keys [messages pending]}]
   (let [prompt (or (some #(when (= "user" (:role %)) (:content %)) messages) pending)
         text (-> (str (re-find #"(?s)\S.{0,200}" (str prompt)))
@@ -136,7 +165,7 @@
     (not-empty (cond-> short (not= short text) (str "…")))))
 
 (defn- message [{:keys [tool_calls] :as message}]
-  (cond-> (select-keys message [:role :content :tool_call_id])
+  (cond-> (select-keys message [:role :content :tool_call_id :skipped?])
     (seq tool_calls)
     (assoc :tool_calls (mapv #(update (select-keys % [:id :type :function])
                                       :function select-keys [:name :arguments])

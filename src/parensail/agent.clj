@@ -7,7 +7,7 @@
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               unattended?]}]
+                               guidance unattended?]}]
   [{:role "system"
     :content (str instructions
                   "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
@@ -22,6 +22,7 @@
                     "\nThis REPL was restarted. Prior definitions and jobs are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
                   (when unattended?
                     "\nUnattended: unapproved host actions are blocked. Stay in the sandbox; finish all feasible work and report any blocked actions.")
+                  guidance
                   (when (seq operations)
                     (str "\nAvailable REPL functions (host actions may need approval):\n"
                          (str/join "\n" (map :usage (vals operations)))))
@@ -29,30 +30,34 @@
 
 (defn- tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
-        code (when (= name "repl")
-               (try (get (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw) "code")
-                    (catch Exception _ nil)))]
+        {:strs [code title]} (when (= name "repl")
+                               (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
+                                    (catch Exception _ nil)))]
     {:role "tool" :tool_call_id id
      :content (if (and (string? code) (not (str/blank? code)))
-                (evaluate code)
+                (evaluate code (when (and (string? title) (not (str/blank? title))) title))
                 "Invalid tool call. Use repl with a non-empty code string.")}))
 
-(defn- tools [{:keys [evaluate checkpoint!]} messages calls]
+(defn- skip-calls [completed calls reason]
+  (into completed (map (fn [{:keys [id]}] {:role "tool" :tool_call_id id :content reason :skipped? true})) calls))
+
+(defn- tools [{:keys [evaluate checkpoint! steer!]} messages calls]
+  ;; A new instruction can supersede an in-flight plan. Acknowledge all tool IDs
+  ;; without executing superseded actions or leaving half a round on disk.
   (loop [completed messages, [call & more :as pending] calls]
-    (if call
-      (let [result (try (tool-result evaluate call)
-                        (catch Exception e
-                          ;; Keep the wire transcript balanced even when one of several
-                          ;; calls fails. Never assume the interrupted operation was atomic.
-                          (when checkpoint!
-                            (checkpoint! (into completed
-                                               (map (fn [{:keys [id]}]
-                                                      {:role "tool" :tool_call_id id
-                                                       :content "Stopped. No result; inspect state before retrying."}))
-                                               pending)))
-                          (throw e)))]
-        (recur (conj completed result) more))
-      completed)))
+    (when (Thread/interrupted) (throw (InterruptedException.)))
+    (if-let [input (when steer! (steer!))]
+      (conj (skip-calls completed pending "Not run. The user redirected this task.")
+            {:role "user" :content input})
+      (if-not call
+        completed
+        (do
+          ;; A hard process exit during a cell must not restore an unqualified
+          ;; pending prompt that could lead to replaying the write.
+          (when checkpoint!
+            (checkpoint! (skip-calls completed pending
+                                     "Interrupted. Inspect the workspace before retrying; effects may be partial.")))
+          (recur (conj completed (tool-result evaluate call)) more))))))
 
 (defn- tool-message? [{:keys [role tool_calls]}]
   (or (= role "tool") (seq tool_calls)))
@@ -78,9 +83,11 @@
               (recur (dec i) left (if (seq tool_calls) i keep-from)))))))))
 
 (defn turn [{:keys [on-request checkpoint! turn-limit] :as session} history prompt]
-  (loop [messages (conj history {:role "user" :content prompt}), remaining (or turn-limit 32)]
-    (when (zero? remaining)
-      (throw (ex-info "Turn limit reached. Use /continue to keep working." {})))
+  (loop [messages (conj history {:role "user" :content prompt}), requests 0]
+    (when (Thread/interrupted) (throw (InterruptedException.)))
+    ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
+    (when (and turn-limit (>= requests turn-limit))
+      (throw (ex-info "Reviewer reached its request budget." {:turn-limit turn-limit})))
     (when on-request (on-request))
     (let [context (recent-context messages (or (:tool-history-chars session) 131072))
           {:keys [tool_calls] :as reply} (provider/complete session context)
@@ -88,5 +95,5 @@
       (if (seq tool_calls)
         (let [round (tools session messages tool_calls)]
           (when checkpoint! (checkpoint! round))
-          (recur round (dec remaining)))
+          (recur round (inc requests)))
         messages))))

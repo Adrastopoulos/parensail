@@ -24,8 +24,9 @@
 (def ^:private repl-tool
   {:name "repl"
    :description "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
-   :parameters {:type "object" :required ["code"] :additionalProperties false
-                :properties {:code {:type "string"}}}})
+   :parameters {:type "object" :required ["title" "code"] :additionalProperties false
+                :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
+                             :code {:type "string"}}}})
 
 ;; Models can reason for minutes before the first token, so this limits silence
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
@@ -159,6 +160,27 @@
                                {:id id :type "function" :function {:name name :arguments arguments}})
                              calls))))
 
+(defn- measured-events [input observe]
+  ;; Only surface structured counters and phase transitions. Provider reasoning
+  ;; and signatures stay in the adapter and are never displayed or journaled.
+  (let [streaming-tool? (volatile! false)]
+    (map (fn [{:keys [type usage message response choices content_block item] :as event}]
+           (when-let [report (or usage (:usage message) (:usage response))]
+             (let [input (or (:prompt_tokens report) (:input_tokens report))
+                   output (or (:completion_tokens report) (:output_tokens report))]
+               (when (or (nat-int? input) (nat-int? output))
+                 (observe (cond-> {:type :usage}
+                            (nat-int? input) (assoc :input input)
+                            (nat-int? output) (assoc :output output))))))
+           (when (and (not @streaming-tool?)
+                      (or (seq (get-in (first choices) [:delta :tool_calls]))
+                          (and (= type "content_block_start") (= "tool_use" (:type content_block)))
+                          (and (= type "response.output_item.added") (= "function_call" (:type item)))))
+             (vreset! streaming-tool? true)
+             (observe {:type :status :text "Preparing cell"}))
+           event)
+         input)))
+
 (defn complete
   "Streams one model turn: calls :emit with each piece of text, and returns the
   assistant message.
@@ -168,7 +190,7 @@
   receive it. That reasoning is valid only after the messages that produced it,
   so a caller that changes or removes earlier messages must remove the metadata
   from the assistant messages that follow."
-  [{:keys [connection model effort emit]} messages]
+  [{:keys [connection model effort emit observe]} messages]
   (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
@@ -176,6 +198,7 @@
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)]
     (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
-      (let [turn (decode (events connection stream) #(when (seq %) (emit %)))]
+      (let [input (events connection stream)
+            turn (decode (if observe (measured-events input observe) input) #(when (seq %) (emit %)))]
         (with-meta (assistant-message stops turn)
           {::native {:source source :wire (:wire turn)}})))))

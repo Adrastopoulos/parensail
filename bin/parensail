@@ -5,14 +5,17 @@ set -eu
 workspace=$(pwd -P)
 app=$(dirname "$(realpath "$0")")/..
 cd "$app"
-cli=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail/clojure/bin
-if [ -x "$cli/clojure" ]; then
-    PATH=$cli:$PATH
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
+if [ -x "$data/clojure/bin/clojure" ]; then
+    PATH=$data/clojure/bin:$PATH
     export PATH
 fi
 clj_root=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
+run=-M:run
+if [ -f .parensail-install ]; then run=-M:installed:run; fi
 if [ ! -t 0 ] || [ ! -t 1 ]; then
-    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" -M:run "$@"
+    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" \
+        "-J-Dparensail.deps=$data/deps" "$run" "$@"
 fi
 
 # /reload exits the JVM first. Only a session ID crosses the restart; never eval code.
@@ -23,8 +26,8 @@ while :; do
     cd "$app"
     code=0
     clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" \
-        "-J-Dparensail.restart=$restart/id" \
-        "-J-Dparensail.resume=$resume" -M:run "$@" || code=$?
+        "-J-Dparensail.deps=$data/deps" "-J-Dparensail.restart=$restart/id" \
+        "-J-Dparensail.resume=$resume" "$run" "$@" || code=$?
     if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
     resume=$(cat "$restart/id")
     rm "$restart/id"

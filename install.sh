@@ -38,7 +38,20 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/app/bin"
 cp -R deps.edn src resources "$stage/app/"
 install -m 755 bin/parensail "$stage/app/bin/parensail"
-(cd "$stage/app" && clojure -Srepro -P -M:run)
+# Keep the libraries needed by project checks separate from Maven settings and
+# the user's other dependency caches. The sandbox mounts only this store.
+mkdir -p "$root/deps"
+printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
+(
+    cd "$stage/app"
+    export CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @../clojure.jvm"
+    mkdir classes
+    clojure -Srepro -P -M:test
+    clojure -Srepro -P -M:installed:run
+    clojure -Srepro -J-Dclojure.compile.path=classes -M:installed -e \
+        '(doseq [ns (quote [parensail.main parensail.repl.worker parensail.acp])] (compile ns))'
+    clojure -Srepro -M:installed:run --help >/dev/null
+)
 touch "$stage/app/.parensail-install"
 if [ -d "$app" ]; then mv "$app" "$stage/old"; fi
 if ! mv "$stage/app" "$app"; then

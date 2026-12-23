@@ -1,5 +1,7 @@
 (ns parensail.host-test
   (:require [clojure.java.io :as io]
+            [clojure.java.shell :refer [sh]]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.host :as host])
   (:import [com.sun.net.httpserver HttpHandler HttpServer]
@@ -38,6 +40,86 @@
       (is (= "unset" (:out (run "sh" "-c" "printf '%s' \"${PARENSAIL_API_KEY-unset}\""))))
       (is (not (zero? (:exit (run "-p" "(version 1)(allow default)" "cat" "../private")))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(defn- with-project [f]
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "project" (make-array FileAttribute 0))))
+        project (io/file root "my project")]
+    (.mkdirs project)
+    (try (f root project)
+         (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-build-can-report-progress-before-completion-and-limits-are-enforced
+  (with-project
+    (fn [_ project]
+      (let [started (promise)
+            running (future (host/project {:workspace project :progress! #(deliver started %)
+                                           :command-timeout-seconds 10}
+                                          "sh" "-c" "printf progress; exec sleep 30"))]
+        (try
+          (is (= "progress" (deref started 5000 :no-output)))
+          (is (not (realized? running)))
+          (finally (future-cancel running)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exceeded"
+                              (host/project {:workspace project :command-timeout-seconds 1}
+                                            "sleep" "30")))))))
+
+(deftest platform-python-imports-a-module-from-the-workspace
+  (with-project
+    (fn [_ project]
+      (spit (io/file project "price.py") "def total(items):\n    return sum(items)\n")
+      (spit (io/file project "check.py") "import json\nfrom price import total\nprint(json.dumps(total([1, 2])))\n")
+      (is (= {:exit 0 :out "3\n"} (host/project {:workspace project} "python3" "check.py"))))))
+
+(deftest a-command-cannot-lose-its-result-or-reach-other-files-through-its-temporary-home
+  (with-project
+    (fn [root project]
+      (let [outside (io/file root "outside")
+            _ (spit outside "outside")
+            {:keys [exit out]}
+            (host/project {:workspace project} "sh" "-c"
+                          "cd; mkdir locked; ln -s \"$1\" locked/link; chmod 500 locked; pwd" "sh" (str root))]
+        (is (zero? exit))
+        (is (not (.exists (io/file (str/trim out)))))
+        (is (= "outside" (slurp outside)))))))
+
+(defn- prepare-library! [store group artifact]
+  (let [base (str/join "/" [store ".m2/repository" (str/replace group "." "/") artifact "1.0" (str artifact "-1.0")])]
+    (io/make-parents base)
+    (spit (str base ".jar") "")
+    (spit (str base ".pom")
+          (format (str "<project><modelVersion>4.0.0</modelVersion><groupId>%s</groupId>"
+                       "<artifactId>%s</artifactId><version>1.0</version></project>") group artifact))
+    (str base ".jar")))
+
+(deftest clojure-resolves-only-prepared-libraries-and-cannot-change-them
+  (with-project
+    (fn [root project]
+      (let [store (io/file root "prepared libraries")
+            jars [(prepare-library! store "org.clojure" "clojure") (prepare-library! store "example" "library")]
+            private (io/file root "private.jar")
+            cli (-> (:out (sh "which" "clojure")) str/trim io/file .getCanonicalFile .getParentFile .getParent)
+            configure! #(spit (io/file project "deps.edn")
+                              {:deps (zipmap (conj % 'org.clojure/clojure) (repeat {:mvn/version "1.0"}))})
+            classpath #(host/project {:workspace project} "clojure" "-Srepro" "-Spath")
+            resolved? (fn [{:keys [exit out]}] (and (zero? exit) (every? #(str/includes? out %) jars)))
+            properties {"parensail.clojure" cli "parensail.deps" (str store)}
+            previous (into {} (map (fn [k] [k (System/getProperty k)])) (keys properties))]
+        (try
+          (run! (fn [[k v]] (System/setProperty k v)) properties)
+          (configure! ['example/library 'example/missing])
+          (let [{:keys [exit out]} (classpath)]
+            (is (not (zero? exit)))
+            (is (str/includes? out "example:missing")))
+          (configure! ['example/library])
+          (is (resolved? (classpath)))
+          ;; The host can cache a classpath that the sandbox cannot read.
+          (spit private "private")
+          (let [cache (first (filter #(str/ends-with? % ".cp") (file-seq (io/file project ".cpcache"))))]
+            (spit cache (str private)))
+          (is (resolved? (classpath)))
+          (is (not (zero? (:exit (host/project {:workspace project} "touch" (first jars))))))
+          (finally
+            (run! (fn [[k v]] (if v (System/setProperty k v) (System/clearProperty k))) previous)))))))
 
 (deftest authorizing-one-get-does-not-authorize-a-redirect
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)

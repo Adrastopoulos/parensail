@@ -3,20 +3,31 @@
             [clojure.java.io :as io]
             [clojure.string :as str]))
 
+(defn- default-dir []
+  (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))
+           "parensail"))
+
+(defn- guidance-root [path]
+  (cond
+    (nil? path) (default-dir)
+    (and (string? path) (str/starts-with? path "~/"))
+    (io/file (System/getProperty "user.home") (subs path 2))
+    (and (string? path) (.isAbsolute (io/file path))) (io/file path)
+    :else (throw (ex-info ":guidance-dir must be an absolute path or start with ~/." {}))))
+
 (defn read-config [path]
   ;; Project files are editable by the worker. Never discover executable settings there.
   (let [path (or path (System/getenv "PARENSAIL_CONFIG"))
         file (cond
-               (not path) (io/file (or (System/getenv "XDG_CONFIG_HOME")
-                                       (io/file (System/getProperty "user.home") ".config"))
-                                   "parensail" "config.edn")
+               (not path) (io/file (default-dir) "config.edn")
                (.isAbsolute (io/file path)) (io/file path)
                :else (io/file (System/getProperty "parensail.workspace" ".") path))]
     (if (or path (.exists file))
       (let [config (edn/read-string (slurp file))]
         (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
-        (when (and (contains? config :tool-history-chars) (not (pos-int? (:tool-history-chars config))))
-          (throw (ex-info "Expected a positive integer for :tool-history-chars." {})))
+        (doseq [key [:tool-history-chars :command-timeout-seconds]]
+          (when (and (contains? config key) (not (pos-int? (get config key))))
+            (throw (ex-info (str "Expected a positive integer for " key ".") {}))))
         (if-let [init (:init-file config)]
           (assoc config :init (slurp (io/file (.getParentFile (.getAbsoluteFile file)) init)))
           config))
@@ -31,6 +42,7 @@
                   {:protocol (keyword (or (env "PARENSAIL_PROTOCOL") "openai-chat"))
                    :base-url (env "PARENSAIL_BASE_URL")})]
     (assoc config
+           :guidance-dir (guidance-root (:guidance-dir config))
            :provider provider :profile profile
            :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))

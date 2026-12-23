@@ -8,7 +8,8 @@
             [parensail.provider :as provider]
             [parensail.sandbox :as sandbox]
             [parensail.session :as session]
-            [parensail.terminal :as term]))
+            [parensail.terminal :as term])
+  (:import [org.jline.terminal TerminalBuilder]))
 
 (def ^:private usage
   "Usage: parensail [options] [PROMPT]
@@ -30,7 +31,8 @@ Piped text is one prompt and cannot answer a permission request.
   --ask                 Confirm every model-generated cell
   --yes                 Run sandboxed cells in scripts without prompting
   --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
-  --verbose             Show cells and results as they run
+  --trace MODE          Interactive cell detail: quiet, compact (default), full
+  --verbose             Full cells and results; scripts send them to stderr
   --repl                Open a sandboxed Clojure REPL without a model
   --eval FORM           Evaluate one cell and exit
   --acp                 Serve an Agent Client Protocol client over stdio
@@ -48,7 +50,12 @@ A profile can set :api-key-env to the name of a credential variable.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
 :init-file names a sandboxed prelude next to config.edn.
+Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
+Parensail configuration directory). Workspace guidance lives in AGENTS.md and
+.agents/skills/NAME/SKILL.md. Root guidance and skill descriptions go to the model;
+subdirectory guidance and skill bodies load on demand.
 :tool-history-chars limits older tool exchanges sent to the model (default 131072).
+:command-timeout-seconds optionally bounds project/run and host/run commands.
 Saved sessions include prompts and tool results in local plaintext. Use --no-history
 for sensitive work. Resuming restores the conversation, not live variables or grants.")
 
@@ -66,7 +73,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       "--resume" (if (or (nil? value) (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
-      ("--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--allow-command")
+      ("--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--allow-command" "--trace")
       (do (when (or (str/blank? value) (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
@@ -85,12 +92,15 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (print "Allow once? [y/N] ") (flush))
     (= "y" (read-line))))
 
-(defn- script [{:keys [eval prompt budget verbose tty?] :as settings}]
-  (let [events (fn [{:keys [type text code]}]
+(defn- script [{:keys [eval prompt budget verbose tty?] :as settings} render!]
+  (let [events (fn [{:keys [type text code title]}]
+                 (when (and render! (not= :delta type)) (render! nil))
                  (case type
-                   :delta (do (print (term/display text)) (flush))
+                   :delta (if render! (render! text) (do (print (term/display text)) (flush)))
                    :notice (term/message! nil text)
-                   :cell (when verbose (term/message! nil code))
+                   :cell (cond verbose (term/message! nil code)
+                               (and render! title (not= "quiet" (:trace settings)))
+                               (term/message! nil (str "  " title)))
                    :result (when verbose (term/message! nil text))
                    nil))
         session (session/open-session
@@ -100,11 +110,13 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
     (try
       (cond
         eval (println (term/display (session/evaluate! session eval true)))
-        prompt (do (session/prompt! session prompt budget) (println))
+        prompt (do (session/prompt! session prompt budget) (when-not render! (println)))
         :else (doseq [line (take-while #(and % (not= "/exit" (first (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (session/evaluate! session line)))))
-      (finally ((:close! session))))))
+      (finally
+        ((:close! session))
+        (when render! (render! nil))))))
 
 (defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
@@ -119,6 +131,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         settings (assoc (merge config opts) :workspace workspace :tty? tty?
                         :save? (and (not direct?) (not no-history) (or resume interactive? (:budget opts)))
                         :allowed-commands (:allowed-commands opts))]
+    (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
+      (throw (ex-info "Choose quiet, compact or full for --trace." {})))
     (if (= action :sessions)
       (println (term/display (commands/sessions (history/recent (assoc settings :workspace (sandbox/workspace workspace))))))
       (let [connection (when-not direct? (provider/connect (config/connection-options config env)))
@@ -128,9 +142,11 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
           (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
                            #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %)))
           interactive? (console/run (assoc settings :workspace (sandbox/workspace workspace)))
-          (or prompt direct?) (script settings)
+          (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
+                              (script settings (term/stdout-stream tty)))
+          (or prompt direct?) (script settings nil)
           :else (let [text (slurp *in*)]
-                  (when-not (str/blank? text) (script (assoc settings :prompt text)))))))))
+                  (when-not (str/blank? text) (script (assoc settings :prompt text) nil))))))))
 
 (defn -main [& args]
   (try
