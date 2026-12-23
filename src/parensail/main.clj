@@ -23,12 +23,13 @@ Piped text is one prompt and cannot answer a permission request.
   --resume [ID]         Reopen the latest or a named workspace session
   --sessions            List saved sessions in this workspace
   --no-history          Keep this conversation in memory only
-  --persist TIME        Work in the sandbox until done, blocked or timed out (e.g. 8h)
+  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
+  --auto                No prompts. Run workspace cells; block ungranted host actions.
   --read PATH           Also mount a file or directory read-only (repeatable)
   --read-only           Block writes and disable host operations
   --ask                 Confirm every model-generated cell
   --yes                 Run sandboxed cells in scripts without prompting
-  --allow-command EDN   Allow one exact host argv vector for this process (repeatable)
+  --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
   --verbose             Show cells and results as they run
   --repl                Open a sandboxed Clojure REPL without a model
   --eval FORM           Evaluate one cell and exit
@@ -60,7 +61,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--verbose" "--no-history")
+      ("--yes" "--ask" "--auto" "--verbose" "--no-history")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--resume" (if (or (nil? value) (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
@@ -93,7 +94,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                    :result (when verbose (term/message! nil text))
                    nil))
         session (session/open-session
-                 (assoc settings :event! events :approve (partial approve-once (and tty? (not budget)))
+                 (assoc settings :event! events :interactive? tty?
+                        :approve (partial approve-once (and tty? (not budget)))
                         :yes (or (:yes settings) (and budget (not (:ask settings))))))]
     (try
       (cond
@@ -104,9 +106,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                 (println (term/display (session/evaluate! session line)))))
       (finally ((:close! session))))))
 
-(defn- run [{:keys [action eval prompt resume no-history ask yes] :as opts}]
+(defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
-            (and resume (or action eval no-history)) (and ask yes))
+            (and resume (or action eval no-history)) (and ask (or yes auto budget)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
   (let [env #(System/getenv %)
         workspace (System/getProperty "parensail.workspace" ".")

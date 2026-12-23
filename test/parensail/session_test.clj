@@ -36,12 +36,36 @@
             (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
           (finally ((:close! s))))))))
 
+(deftest an-interactive-persistent-task-keeps-working-after-an-ungranted-host-operation
+  (let [root (.toFile (Files/createTempDirectory "unattended" (make-array FileAttribute 0)))
+        file (io/file root "result")
+        blocked (io/file root "blocked")]
+    (try
+      (http/with-provider :openai-chat
+        [(calls (cell "a" "(project/run \"sh\" \"-c\" \"printf hello > result\")"))
+         (calls (cell "b" "(host/run \"touch\" \"blocked\")"))
+         (calls (cell "c" "(:out (project/run \"cat\" \"result\"))"))
+         (answer "done")]
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace root :model "model-a"
+                                         :commands true :interactive? true :event! identity
+                                         :approve (fn [_] (throw (AssertionError. "Unexpected prompt")))})]
+            (try
+              (session/prompt! s "work" (java.time.Duration/ofSeconds 30))
+              (is (= "hello" (slurp file)))
+              (is (not (.exists blocked)))
+              (let [[_ refusal result] (filter :tool_call_id (get-in (last @requests) [:body :messages]))]
+                (is (str/includes? (:content refusal) "unattended"))
+                (is (= "\"hello\"" (:content result))))
+              (finally ((:close! s)))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest resuming-after-a-host-refusal-never-replays-a-completed-write
   (let [root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))
         project (io/file root "project")
         file (io/file project "work")
         tool (calls (cell "a" "(spit \"work\" \"done\" :append true)")
-                    (assoc (cell "b" "(project/run \"/bin/rm\" \"work\")") :index 1))]
+                    (assoc (cell "b" "(host/run \"/bin/rm\" \"work\")") :index 1))]
     (.mkdir project)
     (try
       (http/with-provider :openai-chat [tool (answer "recovered") (answer "next")]

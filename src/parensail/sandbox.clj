@@ -86,44 +86,57 @@
       shared
       (or private (canonical (io/file root ".git"))))))
 
-(defn- command [root git {:keys [read-paths read-only?]}]
-  (let [jdk (canonical (System/getProperty "java.home"))
-        classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":"))
+(def ^:private jdk (canonical (System/getProperty "java.home")))
+(def ^:private classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":")))
+(def ^:private git (delay (git-bin)))
+(def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
+
+(defn- builder [root {:keys [read-paths read-only?]} scratch argv]
+  ;; Only the launcher chooses the Clojure distribution. A project or tool
+  ;; request must never be able to nominate a directory for an implicit grant.
+  (let [cli (System/getProperty "parensail.clojure")
         private (pointer (io/file root) ".git" "gitdir: ")
         readable (concat classpath
-                         (when git [(canonical (io/file git "git"))])
+                         (when @git [(canonical (io/file @git "git"))])
+                         (when cli
+                           (map #(io/file cli %) ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
                          (linked-metadata (io/file root) private)
                          read-paths)
         grants (map-indexed (fn [i file]
                               (format "(allow file-read* (%s (param \"READ%d\")))"
                                       (if (.isDirectory (io/file file)) "subpath" "literal") i))
                             readable)
-        profile (str (slurp (io/resource "parensail/sandbox.sb"))
-                     (str/join "\n" grants))]
-    (concat ["/usr/bin/sandbox-exec" "-D" (str "WORKSPACE=" root) "-D" (str "JDK=" jdk)
-             "-D" (str "GIT=" (protected-metadata (io/file root) private))
-             "-D" (str "ACCESS=" (if read-only? "read" "write"))]
-            (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) readable)
-            ["-p" profile (str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData"
-             "-XX:+DisableAttachMechanism" "-cp" (str/join File/pathSeparator classpath)
-             "clojure.main" "-m" "parensail.repl.worker"])))
-
-(defn launch
-  "Starts a worker. The :read-paths come from read-path."
-  [dir access]
-  (let [root (workspace dir)
-        git (git-bin)
-        builder (doto (ProcessBuilder. ^java.util.List (vec (command root git access)))
-                  (.directory (io/file root))
-                  (.redirectError ProcessBuilder$Redirect/INHERIT))]
+        profile (str profile-source (str/join "\n" grants)
+                     (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))"))
+        command (concat ["/usr/bin/sandbox-exec" "-D" (str "WORKSPACE=" root) "-D" (str "JDK=" jdk)
+                         "-D" (str "GIT=" (protected-metadata (io/file root) private))
+                         "-D" (str "ACCESS=" (if read-only? "read" "write"))]
+                        (when scratch ["-D" (str "SCRATCH=" scratch)])
+                        (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) readable)
+                        ["-p" profile "--"] argv)
+        builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file root)))]
     (doto (.environment builder)
       .clear
-      ;; The JDK needs HOME when the sandbox prevents a user directory lookup.
-      (.put "HOME" "/var/empty")
-      (.put "PATH" (str (when git (str git ":")) "/usr/bin:/bin:/usr/sbin:/sbin"))
+      (.put "HOME" (or scratch "/var/empty"))
+      (.put "JAVA_HOME" jdk)
+      (.put "PATH" (str jdk "/bin:" (when cli (str cli "/bin:"))
+                        (when @git (str @git ":")) "/usr/bin:/bin:/usr/sbin:/sbin"))
       (.put "GIT_CONFIG_NOSYSTEM" "1")
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
       (.put "GIT_OPTIONAL_LOCKS" "0")
       (.put "LANG" "en_US.UTF-8"))
-    (.start builder)))
+    (when scratch (.put (.environment builder) "TMPDIR" scratch))
+    builder))
+
+(defn project-command [dir read-paths scratch argv]
+  (builder (workspace dir) {:read-paths read-paths} (canonical scratch) argv))
+
+(defn launch
+  "Starts a worker. The :read-paths come from read-path."
+  [dir access]
+  (let [command [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
+                 "-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"]]
+    (-> (builder (workspace dir) access nil command)
+        (.redirectError ProcessBuilder$Redirect/INHERIT)
+        .start)))

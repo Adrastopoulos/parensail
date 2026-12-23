@@ -39,11 +39,13 @@
 
 (defn operations [{:keys [mcp web commands approve] :as session}]
   ;; This table is both the host allow-list and the source of the worker's bindings.
-  (cond-> (sorted-map)
+  (cond-> (sorted-map "project/run"
+                      {:usage "(project/run command & args) runs offline inside the workspace sandbox with a temporary home, JDK and Clojure CLI. Returns :exit and :out."
+                       :invoke (partial host/project session)})
     (seq mcp) (into (mcp-operations session))
     web (assoc "web/read" {:usage "(web/read url) performs one GET; returns :status, :body and any :location"
                            :invoke (partial host/fetch approve)})
     commands (assoc "project/home" {:usage "(project/home) returns the host home path (not the worker's user.home)"
                                     :invoke (fn [] (System/getProperty "user.home"))}
-                    "project/run" {:usage "(project/run command & args) runs on the host in this workspace; use only for commands unavailable to sh. Arguments are literal, not shell-expanded."
-                                   :invoke (partial host/run session)})))
+                    "host/run" {:usage "(host/run command & args) requests unsandboxed execution. Only use when required for the task. Never retry a failed command outside automatically."
+                                :invoke (partial host/run session)})))

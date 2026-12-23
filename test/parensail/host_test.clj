@@ -19,6 +19,26 @@
       (is (= "unset" (slurp target)))
       (finally (io/delete-file target true) (io/delete-file dir)))))
 
+(deftest project-commands-can-edit-the-workspace-but-cannot-access-host-files-or-git
+  (let [root (.toFile (Files/createTempDirectory "project" (make-array FileAttribute 0)))
+        project (io/file root "work")
+        outside (io/file root "private")
+        git (io/file project ".git")
+        run (partial host/project {:workspace project})]
+    (try
+      (.mkdirs git)
+      (spit outside "outside")
+      (is (zero? (:exit (run "sh" "-c" "printf changed > file"))))
+      (is (= "changed" (:out (run "cat" "file"))))
+      (is (not (zero? (:exit (run "cat" "../private")))))
+      (is (not (zero? (:exit (run "sh" "-c" "printf changed > ../private")))))
+      (is (not (zero? (:exit (run "touch" ".git/config")))))
+      (is (= "outside" (slurp outside)))
+      (is (not (.exists (io/file git "config"))))
+      (is (= "unset" (:out (run "sh" "-c" "printf '%s' \"${PARENSAIL_API_KEY-unset}\""))))
+      (is (not (zero? (:exit (run "-p" "(version 1)(allow default)" "cat" "../private")))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest authorizing-one-get-does-not-authorize-a-redirect
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
         paths (atom [])

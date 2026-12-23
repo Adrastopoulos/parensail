@@ -12,7 +12,7 @@
    ["Access"
     [["/tools" "List available REPL functions"]
      ["/read PATH" "Grant read access and restart the REPL"]
-     ["/permissions [workspace|ask|reset]" "Show or change approval policy"]]]])
+     ["/permissions [workspace|auto|ask|reset]" "Auto blocks ungranted host actions without interrupting work"]]]])
 
 (def ^:private chat
   [["Models"
@@ -24,7 +24,7 @@
      ["/continue" "Continue interrupted work"]
      ["/reload" "Restart the installed runtime and resume"]]]
    ["Work"
-    [["/persist TIME GOAL" "Work until finished or the time limit (e.g. 2h)"]
+    [["/persist TIME GOAL" "Work unattended until finished or the time limit (e.g. 2h)"]
      ["/jobs" "Show reviewer status"]]]
    ["REPL"
     [["/repl FORM" "Evaluate Clojure directly"]
@@ -80,7 +80,7 @@
           (let [values (case command
                          "/model" (when-not direct? (models))
                          "/resume" (when-not direct? (map #(subs (:id %) 0 8) (recent)))
-                         "/permissions" ["workspace" "ask" "reset"]
+                         "/permissions" ["workspace" "auto" "ask" "reset"]
                          ("/allow" "/deny") (when pending [(str pending)])
                          nil)]
             (for [v values :when (and (string? v) (str/starts-with? v arg))] [v nil])))))))

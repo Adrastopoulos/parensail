@@ -6,7 +6,8 @@
 
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
-(defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?]}]
+(defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
+                               unattended?]}]
   [{:role "system"
     :content (str instructions
                   "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
@@ -19,6 +20,8 @@
                     (str "\nAdditional read-only paths (use slurp or sh directly): " (pr-str read-paths)))
                   (when restarted?
                     "\nThis REPL was restarted. Prior definitions and jobs are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
+                  (when unattended?
+                    "\nUnattended: unapproved host actions are blocked. Stay in the sandbox; finish all feasible work and report any blocked actions.")
                   (when (seq operations)
                     (str "\nAvailable REPL functions (host actions may need approval):\n"
                          (str/join "\n" (map :usage (vals operations)))))

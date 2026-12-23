@@ -24,15 +24,19 @@
 (defn- ask! [ui pending action]
   (let [token (subs (str (random-uuid)) 0 4)
         request {:token token :decision (promise) :action action}]
-    (term/status! ui "Permission")
-    (term/message! ui (str (request-text action) "\n  Alt+Y once   "
-                           (when-not (:cell action) "Alt+A session   ")
-                           "Alt+N deny   ·   /allow " token " or /deny " token))
     (reset! pending request)
     (try
+      (term/status! ui "Permission")
+      (term/message! ui (str (request-text action) "\n  Alt+Y once   "
+                             (when-not (:cell action) "Alt+A exact request   ")
+                             "Alt+N deny   ·   /allow " token " or /deny " token
+                             "\n  /permissions auto skips ungranted actions without waiting"))
       (let [answer @(:decision request)]
-        (when answer
-          (term/message! ui (if (= :session answer) "Allowed for this session." "Allowed once.")))
+        (case answer
+          :skip (throw (ex-info "Skipped by the user. Continue without this action." {}))
+          :session (term/message! ui "This exact request is allowed for the session.")
+          true (term/message! ui "Allowed once.")
+          nil)
         answer)
       (finally (compare-and-set! pending request nil)))))
 

@@ -10,8 +10,9 @@ if [ -x "$cli/clojure" ]; then
     PATH=$cli:$PATH
     export PATH
 fi
+clj_root=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
 if [ ! -t 0 ] || [ ! -t 1 ]; then
-    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" -M:run "$@"
+    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" -M:run "$@"
 fi
 
 # /reload exits the JVM first. Only a session ID crosses the restart; never eval code.
@@ -21,7 +22,8 @@ resume=
 while :; do
     cd "$app"
     code=0
-    clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.restart=$restart/id" \
+    clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" \
+        "-J-Dparensail.restart=$restart/id" \
         "-J-Dparensail.resume=$resume" -M:run "$@" || code=$?
     if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
     resume=$(cat "$restart/id")
