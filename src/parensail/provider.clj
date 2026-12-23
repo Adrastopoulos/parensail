@@ -1,0 +1,181 @@
+(ns parensail.provider
+  "Model endpoints over HTTP. An adapter for each wire protocol translates the
+  session history to a request, and the event stream to one assistant message."
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [parensail.provider.anthropic-messages :as anthropic-messages]
+            [parensail.provider.openai-chat :as openai-chat]
+            [parensail.provider.openai-responses :as openai-responses])
+  (:import [clojure.lang ExceptionInfo]
+           [java.io BufferedReader InputStream]
+           [java.net URI URISyntaxException URLEncoder]
+           [java.net.http HttpClient HttpClient$Version HttpRequest
+            HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers]
+           [java.nio.charset StandardCharsets]
+           [java.time Duration]
+           [java.util.concurrent ExecutionException Future TimeUnit TimeoutException]))
+
+(def ^:private adapters
+  {:openai-chat openai-chat/adapter
+   :openai-responses openai-responses/adapter
+   :anthropic-messages anthropic-messages/adapter})
+
+(def ^:private repl-tool
+  {:name "repl"
+   :description "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
+   :parameters {:type "object" :required ["code"] :additionalProperties false
+                :properties {:code {:type "string"}}}})
+
+;; Models can reason for minutes before the first token, so this limits silence
+;; and not the length of a turn. HttpRequest's own timeout includes the body.
+(def ^:private silence-limit-ms (* 10 60 1000))
+
+(defn- endpoint [base-url]
+  (let [base (str/replace (str base-url) #"/+$" "")
+        ^URI uri (try (URI. base) (catch URISyntaxException _ nil))]
+    (when-not (and uri (.getHost uri) (not (.getUserInfo uri))
+                   (not (.getQuery uri)) (not (.getFragment uri))
+                   (or (= "https" (.getScheme uri))
+                       (and (= "http" (.getScheme uri))
+                            (#{"localhost" "127.0.0.1" "[::1]"} (.getHost uri)))))
+      (throw (ex-info "Use an HTTPS or loopback provider URL without credentials or a query." {})))
+    base))
+
+(defn connect
+  "Returns a reusable connection. :base-url includes the version path, such as
+  https://api.openai.com/v1. A nil or blank :api-key sends no credential."
+  [{:keys [protocol base-url api-key]}]
+  (when-not (adapters protocol)
+    (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
+  (let [api-key (when-not (str/blank? api-key) api-key)]
+    ;; The HTTP client repeats an invalid header value in its error message.
+    (when-not (re-matches #"[!-~]*" (str api-key))
+      (throw (ex-info "The provider API key contains a space or an invalid character." {})))
+    {:protocol protocol
+     :base-url (endpoint base-url)
+     ;; A function, so that a printed connection does not show the key.
+     :api-key (constantly api-key)
+     ;; The client does not follow redirects, which could send the key elsewhere.
+     :client (-> (HttpClient/newBuilder)
+                 (.version HttpClient$Version/HTTP_1_1)
+                 (.connectTimeout (Duration/ofSeconds 10))
+                 .build)}))
+
+(defn- await-io [^Future pending]
+  (try
+    (.get pending silence-limit-ms TimeUnit/MILLISECONDS)
+    (catch TimeoutException _
+      (throw (ex-info "Provider stopped responding." {})))
+    (catch ExecutionException e
+      (let [cause (ex-cause e)]
+        (throw (ex-info (str "Provider connection failed: "
+                             (or (ex-message cause) (.getSimpleName (class cause))))
+                        {} cause))))
+    ;; An interrupted caller must not leave the exchange running.
+    (finally (.cancel pending true))))
+
+(defn- parse-json [text]
+  (try (json/read-str text :key-fn keyword)
+       (catch Exception _ (throw (ex-info "Provider sent invalid JSON." {})))))
+
+(defn- read-json [^InputStream body]
+  (parse-json (await-io (future (slurp body :encoding "UTF-8")))))
+
+(defn- fail [{:keys [api-key]} summary body data]
+  (let [body (if (sequential? body) (first body) body)
+        error (or (:error body) (get-in body [:response :error]) body)
+        message (if (string? error) error (:message error))]
+    (throw (ex-info (cond-> summary
+                      (string? message)
+                      (str ": " (cond-> message (api-key) (str/replace (api-key) "[redacted]"))))
+                    data))))
+
+(defn- open ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
+  (let [builder (.header (HttpRequest/newBuilder (URI. (str base-url path))) "User-Agent" "parensail")]
+    (doseq [[header value] ((:headers (adapters protocol)) (api-key))]
+      (.header builder header value))
+    (when body
+      (.header builder "Content-Type" "application/json")
+      (.POST builder (HttpRequest$BodyPublishers/ofString (json/write-str body))))
+    (let [^HttpResponse response (await-io (.sendAsync client (.build builder)
+                                                       (HttpResponse$BodyHandlers/ofInputStream)))
+          status (.statusCode response)]
+      (if (= 200 status)
+        (.body response)
+        (with-open [^InputStream body (.body response)]
+          (fail connection (str "Provider returned HTTP " status)
+                (try (read-json body) (catch ExceptionInfo _ nil))
+                {:status status}))))))
+
+(defn models
+  "Returns the sorted model IDs that the endpoint lists."
+  [connection]
+  (->> (iteration
+        (fn [cursor]
+          (with-open [body (open connection
+                                 (str "/models" (when cursor
+                                                  (str "?after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
+                                 nil)]
+            (let [page (read-json body)]
+              (when-not (and (map? page) (contains? page :data))
+                (throw (ex-info "Provider did not return a model list." {})))
+              page)))
+        :vf :data
+        ;; Only the Anthropic list has pages.
+        :kf #(when (:has_more %) (:last_id %)))
+       (into [] (comp cat (keep :id)))
+       sort))
+
+(defn- next-event [^BufferedReader reader]
+  ;; A stream that ends inside an event did not complete it.
+  (loop [data []]
+    (when-let [line (await-io (future (.readLine reader)))]
+      (cond
+        (str/starts-with? line "data:") (recur (conj data (str/triml (subs line 5))))
+        (and (= "" line) (seq data)) (str/join "\n" data)
+        :else (recur data)))))
+
+(defn- events [connection body]
+  (let [reader (io/reader body :encoding "UTF-8")]
+    (->> (repeatedly #(next-event reader))
+         (take-while #(and % (not= "[DONE]" %)))
+         (map (fn [data]
+                (let [event (parse-json data)]
+                  (when (or (:error event) (#{"error" "response.failed"} (:type event)))
+                    (fail connection "Provider reported a stream error" event {}))
+                  event))))))
+
+(defn- assistant-message [stops {:keys [stop text calls]}]
+  (when-not stop
+    (throw (ex-info "Provider disconnected before the turn finished." {})))
+  (when-not (and (or (seq calls) (seq text))
+                 (every? (comp seq :id) calls)
+                 (contains? (stops (if (seq calls) :calls :text)) stop))
+    (throw (ex-info (str "Incomplete model response (" stop ").") {})))
+  (cond-> {:role "assistant" :content text}
+    (seq calls) (assoc :tool_calls
+                       (mapv (fn [{:keys [id name arguments]}]
+                               {:id id :type "function" :function {:name name :arguments arguments}})
+                             calls))))
+
+(defn complete
+  "Streams one model turn: calls :emit with each piece of text, and returns the
+  assistant message.
+
+  The message's metadata holds the turn as the endpoint sent it, with reasoning
+  that a tool loop must send back. Only the same protocol, endpoint, and model
+  receive it. That reasoning is valid only after the messages that produced it,
+  so a caller that changes or removes earlier messages must remove the metadata
+  from the assistant messages that follow."
+  [{:keys [connection model effort emit]} messages]
+  (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
+        source [(:protocol connection) (:base-url connection) model]
+        wire (mapcat (fn [message]
+                       (let [native (::native (meta message))]
+                         (if (= source (:source native)) (:wire native) (encode message))))
+                     messages)]
+    (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
+      (let [turn (decode (events connection stream) #(when (seq %) (emit %)))]
+        (with-meta (assistant-message stops turn)
+          {::native {:source source :wire (:wire turn)}})))))

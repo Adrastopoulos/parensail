@@ -1,0 +1,45 @@
+(ns parensail.provider.openai-responses
+  "OpenAI Responses, used without stored responses."
+  (:require [clojure.string :as str]))
+
+(defn- encode [{:keys [role content tool_calls tool_call_id]}]
+  (if (= "tool" role)
+    [{:type "function_call_output" :call_id tool_call_id :output content}]
+    (cond->> (for [{:keys [id function]} tool_calls]
+               {:type "function_call" :call_id id
+                :name (:name function) :arguments (:arguments function)})
+      (seq content) (cons {:role role :content content}))))
+
+(defn- body [{:keys [model effort tool]} items]
+  ;; With store false, reasoning items hold their encrypted content, and the
+  ;; next request sends them back.
+  (cond-> {:model model :stream true :store false :input items
+           :tools [(assoc tool :type "function" :strict true)]}
+    effort (assoc :reasoning {:effort effort})))
+
+(defn- step [emit state {:keys [type delta output_index item response]}]
+  (case type
+    ("response.output_text.delta" "response.refusal.delta") (do (emit delta) state)
+    "response.output_item.done" (assoc-in state [:items output_index] item)
+    "response.completed" (reduced (assoc state :stop "completed"))
+    "response.incomplete" (reduced (assoc state :stop (get-in response [:incomplete_details :reason]
+                                                              "incomplete")))
+    state))
+
+(defn- decode [events emit]
+  (let [{:keys [stop items]} (reduce (partial step emit) {:items (sorted-map)} events)
+        {:strs [message function_call]} (group-by :type (vals items))]
+    {:stop stop
+     :text (str/join (map #(or (:text %) (:refusal %)) (mapcat :content message)))
+     :calls (map (fn [{:keys [call_id name arguments]}]
+                   {:id call_id :name name :arguments arguments})
+                 function_call)
+     :wire (vec (vals items))}))
+
+(def adapter
+  {:path "/responses"
+   :headers (fn [api-key] (when api-key {"Authorization" (str "Bearer " api-key)}))
+   :encode encode
+   :body body
+   :decode decode
+   :stops {:text #{"completed"} :calls #{"completed"}}})

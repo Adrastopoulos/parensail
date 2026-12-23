@@ -1,0 +1,91 @@
+(ns parensail.provider-test
+  (:require [clojure.data.json :as json]
+            [clojure.pprint :refer [pprint]]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [parensail.provider :as provider]
+            [parensail.provider.http :refer [api-key complete error-of respond sse with-provider]]
+            [parensail.provider.turns :refer [prompt protocols text-turn]]))
+
+(deftest requests-use-the-endpoint-credential-and-effort-of-their-protocol
+  (let [expected {:openai-chat ["POST /v1/chat/completions" "authorization" (str "Bearer " api-key)
+                                [:reasoning_effort] "high"]
+                  :openai-responses ["POST /v1/responses" "authorization" (str "Bearer " api-key)
+                                     [:reasoning :effort] "high"]
+                  :anthropic-messages ["POST /v1/messages" "x-api-key" api-key
+                                       [:output_config :effort] "high"]}]
+    (doseq [[protocol [target header credential effort-path effort]] expected]
+      (testing protocol
+        (with-provider protocol (repeat (apply sse (text-turn protocol)))
+          (fn [connection requests]
+            (complete connection prompt :effort effort)
+            (complete connection prompt)
+            (let [[with-effort without-effort] @requests]
+              (is (= target (:target with-effort)))
+              (is (= credential (get-in with-effort [:headers header])))
+              (is (= "model-a" (get-in with-effort [:body :model])))
+              (is (= effort (get-in with-effort (into [:body] effort-path))))
+              (is (not (contains? (:body without-effort) (first effort-path)))))))))))
+
+(deftest http-errors-report-the-status-and-message-without-the-credential
+  (doseq [[body message] [[(json/write-str {:error {:message (str "Bad key " api-key)}}) ": Bad key [redacted]"]
+                          [(json/write-str [{:error {:message "Bad key"}}]) ": Bad key"]
+                          [(json/write-str {:error "Bad key"}) ": Bad key"]
+                          ["<html>" ""]]]
+    (with-provider :openai-chat [(respond 401 {} body) (respond 401 {} body)]
+      (fn [connection _]
+        (doseq [request [#(complete connection prompt) #(provider/models connection)]
+                :let [error (error-of request)]]
+          (is (= (str "Provider returned HTTP 401" message) (ex-message error)))
+          (is (= 401 (:status (ex-data error)))))))))
+
+(deftest a-redirect-does-not-receive-the-credential
+  (doseq [protocol protocols]
+    (with-provider protocol [(respond 307 {"Location" "/elsewhere"} "") (apply sse (text-turn protocol))]
+      (fn [connection requests]
+        (is (thrown-with-msg? Exception #"HTTP 307" (complete connection prompt)))
+        (is (= 1 (count @requests)))))))
+
+(deftest credentials-require-a-local-or-encrypted-endpoint
+  (let [connect #(provider/connect {:protocol :openai-chat :base-url % :api-key api-key})]
+    (doseq [url [nil "" "gateway.example.org/v1" "http://gateway.example.org/v1" "http://localhost.example.org/v1"
+                 "ftp://localhost/v1" "https://user:hunter2@example.org/v1" "https://user:hunter2@bad host/v1"
+                 "https://example.org/v1?key=hunter2" "https://example.org/v1#hunter2"]
+            :let [error (error-of #(connect url))]]
+      (testing url
+        (is (some? error))
+        (is (not (str/includes? (str (ex-message error)) "hunter2")))))
+    (doseq [url ["https://example.org/v1" "http://localhost:1/v1" "http://127.0.0.1:1/v1" "http://[::1]:1/v1"]]
+      (is (map? (connect url))))))
+
+(deftest a-connection-or-its-errors-never-show-the-credential
+  (let [options {:protocol :openai-chat :base-url "https://example.org/v1"}
+        connection (provider/connect (assoc options :api-key api-key))]
+    (is (not (str/includes? (str (pr-str connection) (with-out-str (pprint connection))) api-key)))
+    (let [error (error-of #(provider/connect (assoc options :api-key (str api-key "\n"))))]
+      (is (some? error))
+      (is (not (str/includes? (pr-str (Throwable->map error)) api-key)))))
+  (is (thrown-with-msg? Exception #"Unknown provider protocol"
+                        (provider/connect {:protocol :other :base-url "https://example.org/v1"}))))
+
+(deftest a-local-provider-needs-no-credential
+  (doseq [protocol protocols, key [nil ""]]
+    (with-provider protocol [(apply sse (text-turn protocol))]
+      (fn [{:keys [base-url]} requests]
+        (complete (provider/connect {:protocol protocol :base-url base-url :api-key key}) prompt)
+        (is (not-any? #{"authorization" "x-api-key"} (keys (:headers (first @requests)))))))))
+
+(deftest model-lists-include-every-page
+  (with-provider :anthropic-messages
+    [(respond 200 {} (json/write-str {:data [{:id "c"} {:id "b/1"}] :has_more true :last_id "b/1"}))
+     (respond 200 {} (json/write-str {:data [{:id "a"}] :has_more false :last_id "a"}))]
+    (fn [connection requests]
+      (is (= ["a" "b/1" "c"] (provider/models connection)))
+      (is (= ["GET /v1/models" "GET /v1/models?after_id=b%2F1"] (map :target @requests)))
+      (is (= [api-key api-key] (map #(get-in % [:headers "x-api-key"]) @requests))))))
+
+(deftest a-reply-that-is-not-a-model-list-is-an-error-and-not-an-empty-list
+  (doseq [body ["<html>" "{}" "[]"]]
+    (with-provider :openai-chat [(respond 200 {} body)]
+      (fn [connection _]
+        (is (thrown? Exception (provider/models connection)))))))

@@ -1,15 +1,20 @@
 (ns parensail.agent
   (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.proxy :as proxy]))
+            [parensail.provider :as provider]))
 
-(def initial-history
+(defn initial-history [{:keys [workspace operations read-only? helpers]}]
   [{:role "system"
-    :content (str "You are a terminal coding agent. Use repl for work in the current project. "
-                  "It evaluates Clojure forms in order. Definitions survive across cells. "
-                  "Use slurp and spit for files, (sh \"git\" \"status\") for commands. "
-                  "The worker has no network and can write only in the workspace, excluding .git. "
-                  "Inspect before editing and verify changes. Report any failures.")}])
+    :content (str (slurp (io/resource "parensail/system.md"))
+                  "\nWorkspace: " (pr-str workspace) ". "
+                  (if read-only? "Read-only review; do not edit files."
+                      "You can write within this workspace except .git.")
+                  " The sandbox has no direct network access."
+                  (when (seq operations)
+                    (str "\nAvailable REPL functions (host actions require approval):\n"
+                         (str/join "\n" (map :usage (vals operations)))))
+                  (when (seq helpers) (str "\nUser-defined REPL functions:\n" helpers)))}])
 
 (defn- tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
@@ -21,13 +26,23 @@
                 (evaluate code)
                 "Invalid tool call. Use repl with a non-empty code string.")}))
 
+(defn- complete [{:keys [on-model-error] :as session} messages]
+  (try
+    (provider/complete session messages)
+    (catch clojure.lang.ExceptionInfo e
+      (if on-model-error
+        (do (on-model-error (ex-message e)) nil)
+        (throw e)))))
+
 (defn turn [session history prompt]
-  (loop [messages (conj history {:role "user" :content prompt}), remaining 32]
+  (loop [messages (conj history {:role "user" :content prompt}), remaining (or (:turn-limit session) 32)]
     (when (zero? remaining)
       (throw (ex-info "Model call limit reached for this turn." {})))
-    (let [{:keys [tool_calls] :as reply} (proxy/complete session messages)
-          messages (conj messages reply)]
-      (if (seq tool_calls)
-        (recur (into messages (map (partial tool-result (:evaluate session))) tool_calls)
-               (dec remaining))
-        messages))))
+    (if-let [{:keys [tool_calls] :as reply} (complete session messages)]
+      (let [messages (conj messages reply)]
+        (if (seq tool_calls)
+          (recur (into messages (map (partial tool-result (:evaluate session))) tool_calls)
+                 (dec remaining))
+          messages))
+      ;; Only commit the prompt once a tool round has completed.
+      (if (= "tool" (:role (peek messages))) messages history))))
