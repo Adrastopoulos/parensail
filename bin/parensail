@@ -44,7 +44,7 @@ launch() {
 restart=
 if [ ! -t 0 ] || [ ! -t 1 ]; then launch "$@"; fi
 
-# /reload exits the JVM first. Only a session ID crosses the restart; never eval code.
+# /reload exits the JVM first. Pass the session and workspace as data; never eval code.
 restart=$(mktemp -d)
 trap 'rm -rf -- "$restart"' EXIT
 resume=

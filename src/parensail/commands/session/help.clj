@@ -9,7 +9,7 @@
        "Ctrl+C          Interrupt\n"
        "Ctrl+D          Exit on empty input"
        (when-not direct?
-         (str "\nEsc             Close picker, close inspection, or stop work\n"
+         (str "\nEsc             Dismiss a view or stop work · empty draft restores the last pending message\n"
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"
               "Ctrl+T          Cycle trace detail\n"
               "Shift+Tab       Cycle reasoning effort\n"

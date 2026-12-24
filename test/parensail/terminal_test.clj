@@ -169,6 +169,19 @@
       (send! "\033[200~hold \021 submit\033[201~\r")
       (is (= "hold \021 submit" (terminal/prompt! ui))))))
 
+(deftest stopping-work-can-restore-pending-text-but-never-replaces-an-existing-draft
+  (doseq [[input expected] [["" "/queue verify!"] ["separate draft" "separate draft!"]]]
+    (let [stopped (promise)]
+      (with-picker nil (constantly []) #(when (= % :escape) (deliver stopped true) "/queue verify")
+        (fn [ui send! _]
+          (let [answer (future (terminal/prompt! ui))]
+            (try
+              (send! (str input "\033"))
+              (is (true? (deref stopped 3000 false)))
+              (send! "!\r")
+              (is (= expected (deref answer 3000 :timeout)))
+              (finally (future-cancel answer)))))))))
+
 (deftest a-failed-command-shows-the-final-assertion-even-after-a-long-traceback
   (with-console
     (fn [ui _ _]

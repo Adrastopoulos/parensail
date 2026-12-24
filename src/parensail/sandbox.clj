@@ -1,6 +1,5 @@
 (ns parensail.sandbox
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :refer [sh]]
             [clojure.string :as str])
   (:import [java.io File IOException]
            [java.lang ProcessBuilder$Redirect]
@@ -12,12 +11,20 @@
 (defn- home ^Path []
   (.toPath (io/file (canonical (System/getProperty "user.home")))))
 
+(defn contains-home?
+  "The caller can start here, but a worker must never mount this tree. macOS
+  firmlinks can give a directory more than one canonical pathname."
+  [dir]
+  (let [path (.toPath (io/file dir))]
+    (boolean (some #(Files/isSameFile path ^Path %)
+                   (take-while some? (iterate Path/.getParent (home)))))))
+
 (defn workspace [dir]
   (let [root (.getCanonicalFile (io/file dir))]
     (when-not (.isDirectory root)
       (throw (ex-info "The workspace must be a directory." {})))
-    (when (.startsWith (home) (.toPath root))
-      (throw (ex-info "Start Parensail inside a project, not at or above your home directory." {})))
+    (when (contains-home? root)
+      (throw (ex-info "That would expose your home directory. Choose a narrower workspace." {})))
     (.getPath root)))
 
 (defn- broad? [^Path path ^Path root]
@@ -62,9 +69,12 @@
   "The platform's Git and Python. Their /usr/bin stubs need a developer service
   unavailable to the sandbox."
   []
-  (let [{:keys [exit out]} (sh "/usr/bin/xcode-select" "-p")]
-    (when (zero? exit)
-      (let [root (str/trim out)
+  ;; Every workspace shares this one lookup. Cancelling a status read must
+  ;; not cache InterruptedException in the delay, or poison future launches.
+  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/bin/xcode-select" "-p"])
+                       (.redirectError ProcessBuilder$Redirect/DISCARD)))]
+    (when (zero? (.exitValue (.join (.onExit proc))))
+      (let [root (str/trim (slurp (.getInputStream proc)))
             python (io/file root "Library/Frameworks/Python3.framework/Versions/Current")]
         {:bin (canonical (io/file root "usr/bin"))
          :readable (cond-> [(canonical (io/file root "usr/bin/git"))]
@@ -122,10 +132,11 @@
   ;; Only the launcher chooses the Clojure distribution and prepared libraries. A
   ;; project or tool request must never nominate a directory for an implicit grant.
   (let [cli (System/getProperty "parensail.clojure")
+        tools @developer
         executables (when-not read-only? executables)
         private (pointer (io/file root) ".git" "gitdir: ")
         readable (concat classpath
-                         (:readable @developer)
+                         (:readable tools)
                          (some-> (prepared-dependencies) list)
                          (when cli
                            (map #(io/file cli %) ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
@@ -136,7 +147,7 @@
         files (concat readable executables)
         bins (concat [(str jdk "/bin")]
                      (when cli [(str cli "/bin")])
-                     (some-> (:bin @developer) list)
+                     (some-> (:bin tools) list)
                      ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]
                      (map #(.getParent (io/file %)) executables))
         grants (map-indexed (fn [i file]
