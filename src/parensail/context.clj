@@ -2,8 +2,13 @@
   (:require [clojure.string :as str]))
 
 (def ^:private progress-chars 4096)
-(def default-tool-budget 32768)
+(def default-tool-budget 65536)
 (def default-answer-budget 16384)
+
+(defn tool-budget [configured window]
+  ;; A retention policy in UTF-16 units, not a token estimate. Keep at most
+  ;; one unit per advertised context token, bounded even on very large models.
+  (or configured (if window (min window 131072) default-tool-budget)))
 
 (defn- progress [text remaining]
   (if (<= (count text) remaining)

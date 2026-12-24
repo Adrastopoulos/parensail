@@ -2,12 +2,14 @@
   "JLine owns the editable buffer. Suggestions are a decoration, never input."
   (:require [clojure.string :as str]
             [parensail.commands :as commands]
+            [parensail.draft :as draft]
             [parensail.mention :as mention])
   (:import [org.jline.keymap KeyMap]
-           [org.jline.reader Highlighter LineReader LineReader$Option LineReaderBuilder Reference Widget]
+           [org.jline.reader Highlighter LineReader LineReader$Option Reference Widget]
            [org.jline.reader.impl DefaultHighlighter LineReaderImpl]
            [org.jline.reader.impl.history DefaultHistory]
-           [org.jline.terminal Terminal]
+           [org.jline.terminal MouseEvent$Button Terminal]
+           [org.jline.terminal.impl MouseSupport]
            [org.jline.utils AttributedString AttributedStringBuilder AttributedStyle]))
 
 (defn- choices [suggest line]
@@ -32,32 +34,33 @@
       (str (.columnSubSequence s 0 (dec width)) "…")
       label)))
 
-(defn- decorate [^Terminal terminal suggest selected panel]
-  (let [base (DefaultHighlighter.)
-        plain AttributedStyle/DEFAULT
-        accent (if (System/getenv "NO_COLOR") plain (.foreground (.bold plain) AttributedStyle/CYAN))]
+(defn- menu [^Terminal terminal suggest selected ^LineReader reader]
+  (let [buf (.getBuffer reader)]
+    (when (and (= (.cursor buf) (.length buf)) (pos? (.length buf)))
+      (let [line (str buf)
+            options (choices suggest line)]
+        (when (seq options)
+          (let [limit (max 1 (min 6 (- (.getHeight terminal) 6)))
+                width (max 2 (- (.getWidth terminal) 6))
+                index (mod (or (selection selected line options) 0) (count options))
+                start (max 0 (min (- index 2) (- (count options) limit)))
+                plain AttributedStyle/DEFAULT
+                accent (if (System/getenv "NO_COLOR") plain (.foreground (.bold plain) AttributedStyle/CYAN))]
+            (mapv (fn [i]
+                    (AttributedString. (str (if (= index i) "› " "  ") (row width (nth options i)))
+                                       ^AttributedStyle (if (= index i) accent plain)))
+                  (range start (min (count options) (+ start limit))))))))))
+
+(defn- decorate [options]
+  (let [base (DefaultHighlighter.)]
     (reify Highlighter
       (highlight [_ reader line]
-        (let [source (.highlight base reader line)
-              buf (.getBuffer reader)
-              reading? (.isReading reader)
-              {:keys [header footer]} (when (and reading? panel) @panel)
-              options (when (and reading? (= (.cursor buf) (.length buf))) (choices suggest line))]
-          (if-not (or footer (seq options))
-            source
+        (let [source (.highlight base reader line)]
+          (if-let [rows (when (.isReading reader) (options reader))]
             (let [out (doto (AttributedStringBuilder.) (.append source))]
-              (when (seq options)
-                (let [max-rows (max 1 (min 6 (- (.getHeight terminal) 6)))
-                      width (max 2 (- (.getWidth terminal) 6))
-                      index (mod (or (selection selected line options) 0) (count options))
-                      start (max 0 (min (- index 2) (- (count options) max-rows)))]
-                  (doseq [i (range start (min (count options) (+ start max-rows)))]
-                    (.append out "\n")
-                    (.append out (str (if (= index i) "› " "  ") (row width (nth options i)))
-                             (if (= index i) accent plain)))))
-              (when header (.append out "\n") (.append out ^AttributedString header))
-              (when footer (.append out "\n") (.append out ^AttributedString footer))
-              (.toAttributedString out))))))))
+              (doseq [^AttributedString row rows] (.append out "\n") (.append out row))
+              (.toAttributedString out))
+            source))))))
 
 (defn- bind! [^KeyMap keys sequences f]
   (.bind keys (reify Widget (apply [_] (f) true)) ^Iterable sequences))
@@ -81,7 +84,7 @@
       (.bindIfNotBound keys ignore (str "\033" c)))
     (bind! keys ["\033"] dismiss!)))
 
-(defn- navigation! [^LineReader reader ^KeyMap keys suggest selected shortcut!]
+(defn- navigation! [^LineReader reader ^KeyMap keys suggest selected shortcut! caret]
   (let [buf (.getBuffer reader)
         options #(when (= (.length buf) (.cursor buf)) (choices suggest (str buf)))
         choice (fn [line]
@@ -105,7 +108,8 @@
                   (let [line (str buf)
                         index (mod (+ (or (selection selected line items) 0) step) (count items))]
                     (vreset! selected {:line line :index index :value (first (nth items index))}))
-                  (.callWidget reader default)))))
+                  (when-not (and caret (draft/move! reader @caret step))
+                    (.callWidget reader default))))))
     (bind! keys ["\033[5~"] #(shortcut! :back))
     (bind! keys ["\033[6~"] #(shortcut! :forward))
     (bind! keys ["\t"] #(let [line (str buf)]
@@ -157,27 +161,47 @@
       (.add history ^String line))
     (.setHistory reader history)))
 
-(defn create [terminal suggest decide! shortcut! panel]
+(defn- screen-keys! [^LineReaderImpl reader keys shortcut! finding?]
+  (bind! keys ["\006"] #(shortcut! :search))
+  (bind! keys ["\033c"] #(shortcut! :copy))
+  (bind! keys ["\014"] #(shortcut! :repaint))
+  (bind! keys ["\033[1;5B" "\033[1;5F"] #(shortcut! :live))
+  (bind! keys ["\003"] #(if @finding? (shortcut! :interrupt) (.callWidget reader LineReader/SEND_BREAK)))
+  (bind! keys (vec (MouseSupport/keys (.getTerminal reader)))
+         #(let [button (.getButton (.readMouseEvent reader))]
+            (cond
+              (= button MouseEvent$Button/WheelUp) (shortcut! :up)
+              (= button MouseEvent$Button/WheelDown) (shortcut! :down)))))
+
+(defn create [^Terminal terminal suggest decide! shortcut! {:keys [screen draw!]}]
   (let [selected (volatile! nil)
+        finding? (:draft screen)
         visible (fn [line]
-                  (when-not (= (:dismissed @selected) line)
+                  (when-not (or (and finding? @finding?) (= (:dismissed @selected) line))
                     (when (:dismissed @selected) (vreset! selected nil))
                     (suggest line)))
-        reader (-> (LineReaderBuilder/builder)
-                   (.terminal terminal)
-                   (.appName "Parensail")
-                   (.highlighter (decorate terminal visible selected panel))
-                   (.option LineReader$Option/DISABLE_EVENT_EXPANSION true)
-                   (.option LineReader$Option/ERASE_LINE_ON_FINISH true)
-                   (.option LineReader$Option/HISTORY_REDUCE_BLANKS false)
-                   (.option LineReader$Option/HISTORY_IGNORE_SPACE false)
-                   (.option LineReader$Option/BRACKETED_PASTE true)
-                   (.variable LineReader/SECONDARY_PROMPT_PATTERN "  ")
-                   (.variable LineReader/BELL_STYLE "none")
-                   (.variable LineReader/AMBIGUOUS_BINDING 125)
-                   .build)
+        options (partial menu terminal visible selected)
+        ^LineReaderImpl reader
+        (if screen
+          ;; JLine calls redisplay while holding its reader lock, also for
+          ;; incremental history search. Don't paint the erased draft between
+          ;; reads. Its normal cleanup still restores paste/keypad/mouse modes.
+          (proxy [LineReaderImpl] [terminal "Parensail"]
+            (redisplay
+              ([] (draw! (options this)) true)
+              ([flush?] (when flush? (draw! (options this))))))
+          (doto (LineReaderImpl. terminal "Parensail") (.setHighlighter (decorate options))))
         ^KeyMap keys (.get (.getKeyMaps reader) LineReader/MAIN)]
-    (navigation! reader keys visible selected shortcut!)
+    (doto reader
+      (.setOpt LineReader$Option/DISABLE_EVENT_EXPANSION)
+      (.setOpt LineReader$Option/ERASE_LINE_ON_FINISH)
+      (.unsetOpt LineReader$Option/HISTORY_REDUCE_BLANKS)
+      (.unsetOpt LineReader$Option/HISTORY_IGNORE_SPACE)
+      (.setOpt LineReader$Option/BRACKETED_PASTE)
+      (.setVariable LineReader/SECONDARY_PROMPT_PATTERN "  ")
+      (.setVariable LineReader/BELL_STYLE "none")
+      (.setVariable LineReader/AMBIGUOUS_BINDING (int 100)))
+    (navigation! reader keys visible selected shortcut! (:caret screen))
     (doseq [[key action] {"C" LineReader/FORWARD_CHAR "D" LineReader/BACKWARD_CHAR}]
       (.bind keys (Reference. action) ^Iterable [(str "\033[" key) (str "\033O" key)]))
     (bind! keys ["\033\r" "\033\n" "\033[13;2u" "\033[27;2;13~" "\n"]
@@ -188,4 +212,7 @@
     (bind! keys ["\017"] #(shortcut! :inspect))
     (bind! keys ["\024"] #(shortcut! :trace))
     (bind! keys ["\033[Z"] #(shortcut! :effort))
+    (when screen
+      (.setOpt reader LineReader$Option/MOUSE)
+      (screen-keys! reader keys shortcut! finding?))
     reader))

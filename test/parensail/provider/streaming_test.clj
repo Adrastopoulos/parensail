@@ -4,7 +4,8 @@
             [parensail.provider :as provider]
             [parensail.provider.http :refer [api-key complete error-of frame respond sse
                                              start! with-provider write!]]
-            [parensail.provider.turns :refer [prompt protocols text-turn tool-turn]]))
+            [parensail.provider.turns :refer [prompt protocols text-turn tool-turn]])
+  (:import [java.io IOException]))
 
 (defn- cut-off [& events]
   ;; The connection closes before the promised length arrives.
@@ -87,6 +88,58 @@
           (is (true? (deref started 5000 false)))
           (.interrupt caller)
           (is (instance? InterruptedException (deref error 5000 nil))))))))
+
+(deftest only-the-wait-for-the-provider-counts-as-silence
+  (let [[before after] (split-at 1 (:openai-chat text-turn))
+        pause (delay (Thread/sleep 900))
+        thinking (fn [exchange]
+                   (start! exchange 200 0 {})
+                   (write! exchange (apply str (map frame before)))
+                   (dotimes [_ 10] (Thread/sleep 100) (write! exchange ": keep-alive\n\n"))
+                   (write! exchange (apply str (map frame after))))]
+    (with-redefs [provider/silence-limit-ms 800]
+      (with-provider :openai-chat [thinking (apply sse (:openai-chat text-turn))]
+        (fn [connection _]
+          (testing "a provider that still sends comments"
+            (is (= "It is 3." (:content (complete connection prompt)))))
+          (testing "a caller that is slow to show the text"
+            (is (= "It is 3." (:content (complete connection prompt :emit (fn [_] @pause)))))))))))
+
+(deftest an-interrupted-turn-does-not-show-text-that-already-arrived
+  (doseq [protocol protocols]
+    (testing protocol
+      (with-provider protocol [(apply sse (text-turn protocol))]
+        (fn [connection _]
+          (let [shown (atom [])
+                error (error-of #(complete connection prompt
+                                           :emit (fn [text]
+                                                   (swap! shown conj text)
+                                                   (.interrupt (Thread/currentThread)))))]
+            (is (instance? InterruptedException error))
+            (is (false? (Thread/interrupted)))
+            (is (= ["It is "] @shown))))))))
+
+(deftest a-turn-that-is-over-closes-a-body-that-does-not-end
+  (doseq [[end events emit] [["finished" (:openai-chat text-turn) identity]
+                             ["silent" (take 1 (:openai-chat text-turn)) identity]
+                             ["interrupted" (:openai-chat text-turn) (fn [_] (.interrupt (Thread/currentThread)))]
+                             ["failed" (:openai-chat text-turn) (fn [_] (throw (ex-info "Not shown." {})))]]]
+    (testing end
+      (let [over (promise)
+            closed (promise)
+            endless (fn [exchange]
+                      (start! exchange 200 0 {})
+                      (write! exchange (apply str (map frame events)))
+                      (deref over 5000 nil)
+                      (try (dotimes [_ 100] (write! exchange ": keep-alive\n\n") (Thread/sleep 50))
+                           (deliver closed false)
+                           (catch IOException _ (deliver closed true))))]
+        (with-redefs [provider/silence-limit-ms 1000]
+          (with-provider :openai-chat [endless]
+            (fn [connection _]
+              (is (= (not= end "finished") (some? (error-of #(complete connection prompt :emit emit)))))
+              (deliver over true)
+              (is (true? (deref closed 6000 nil))))))))))
 
 (deftest event-framing-follows-the-stream-format-and-not-one-line-per-event
   (with-provider :openai-chat

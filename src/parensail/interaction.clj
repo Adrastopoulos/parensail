@@ -67,16 +67,21 @@
        (when-not (#{:delta :output :usage} type) (finish))
        (let [compact? (= "compact" @trace)
              full? (= "full" @trace)]
+         (when (and compact? (:title @cell) (not @reported?) (#{:command :edit :sources} type))
+           (term/cell! ui (:title @cell) (:code @cell)))
          (case type
            :delta (do (when-not @partial
                         (term/status! ui "Writing")
                         (vreset! partial (term/stream ui)))
                       (@partial text))
-           :usage (term/refresh! ui)
+           ;; The composer shows input, not each increment of generated tokens.
+           :usage (when (and (:input event) (not= (:input event) (:input @(:activity ui))))
+                    (swap! (:activity ui) #(when % (assoc % :input (:input event))))
+                    (term/refresh! ui))
            :cell (do (vreset! cell {:code code :title title})
                      (vreset! reported? false)
                      (cond full? (do (when title (term/note! ui title)) (term/message! ui (str "  clj  " code)))
-                           compact? (term/cell! ui title code)))
+                           (and compact? (not title)) (term/cell! ui nil code)))
            :edit (do (vreset! reported? true)
                      (swap! receipt record-event (select-keys event [:path :line :added :removed]))
                      (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
@@ -103,10 +108,13 @@
                      (vreset! cell nil)
                      (when-not error?
                        (when running? (swap! cells remember {:code code :result text}))
-                       (cond full? (term/message! ui (str "    →  " text))
-                             (and compact? (or (str/starts-with? text "Error:")
-                                               (and (not @reported?) (or (not title) (< (count text) 80)))))
-                             (preview-result ui text))))
+                       (cond
+                         full? (term/message! ui (str "    →  " text))
+                         (and compact? (str/starts-with? text "Error:"))
+                         (do (when (and title (not @reported?)) (term/cell! ui title code))
+                             (preview-result ui text))
+                         (and compact? (not @reported?))
+                         (if title (term/completed! ui title code text) (preview-result ui text)))))
            :host (term/status! ui (cond (:outside-sandbox action) "Host command"
                                         (:search action) (str "Searching " (:provider action))
                                         (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
@@ -116,7 +124,10 @@
                      (when (and (= text "Evaluating") @cell (not (:running? @cell)))
                        (vswap! cell assoc :running? true)
                        (swap! (:activity ui) update :cells inc))
-                     (term/status! ui text)))))}))
+                     (term/status! ui (cond
+                                        (and compact? title) (str "Preparing · " title)
+                                        (and compact? (= text "Evaluating") (:title @cell)) (:title @cell)
+                                        :else text))))))}))
 
 (defrecord Task [label kind f]
   Runnable
@@ -137,7 +148,7 @@
         ticker (Thread/startVirtualThread
                 (fn []
                   (try (while (not (.isShutdown executor))
-                         (Thread/sleep 1000)
+                         (Thread/sleep (if (and (:screen ui) @(:activity ui)) 160 500))
                          (term/tick! ui))
                        (catch InterruptedException _))))
         client (events ui verbose)]

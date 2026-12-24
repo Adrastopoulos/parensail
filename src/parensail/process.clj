@@ -4,7 +4,7 @@
   (:require [parensail.sandbox :as sandbox])
   (:import [java.io IOException]
            [java.lang ProcessBuilder$Redirect ProcessHandle]
-           [java.nio.file Files LinkOption]
+           [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute]
            [java.util.concurrent TimeUnit]))
 
@@ -15,7 +15,16 @@
     (.destroyForcibly proc)
     (-> (.onExit proc) (.completeOnTimeout nil 3 TimeUnit/SECONDS) .join)))
 
-(defn- remove-scratch! [path]
+(defn- remove-empty!
+  "Most commands leave nothing in their home. This removes one directory entry
+  and never opens it, so a link that a worker put there cannot redirect it."
+  [path]
+  (try
+    (Files/deleteIfExists (Path/of path (make-array String 0)))
+    true
+    (catch IOException _ false)))
+
+(defn- remove-contents! [path]
   ;; Never traverse a worker-controlled directory on the host. A second
   ;; interrupt during /stop must not abandon the sandboxed cleanup either.
   (try
@@ -27,6 +36,9 @@
         (zero? (.exitValue proc))
         (do (.destroyForcibly proc) false)))
     (catch IOException _ false)))
+
+(defn- remove-scratch! [path]
+  (or (remove-empty! path) (remove-contents! path)))
 
 (defonce ^:private owned
   (delay

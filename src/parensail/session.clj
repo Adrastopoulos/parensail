@@ -1,10 +1,13 @@
 (ns parensail.session
   "A conversation owns its worker, permissions and jobs. Clients supply :event!
   and :approve, and serialize turns; interrupt the calling thread to cancel."
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [parensail.activity :as activity]
             [parensail.agent :as agent]
             [parensail.capabilities :as capabilities]
+            [parensail.config :as config]
+            [parensail.context :as context]
             [parensail.guidance :as guidance]
             [parensail.history :as history]
             [parensail.mcp :as mcp]
@@ -13,6 +16,7 @@
             [parensail.recall :as recall]
             [parensail.repl.host :as repl]
             [parensail.review :as review]
+            [parensail.runtime :as runtime]
             [parensail.sandbox :as sandbox]
             [parensail.web :as web])
   (:import [java.io Closeable]
@@ -104,15 +108,19 @@
 (defn- turn! [{:keys [event! state settings operations paths cancel-reviews!] :as session} prompt]
   (let [{:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
-        params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars
-                                             :answer-history-chars :executables :guidance :steer!])
-                      :model model :effort effort :operations operations
+        ;; Snapshot once, without a catalog request. A window discovered during
+        ;; this turn can change the next turn's budget, not a live projection.
+        window (if-let [known (:model-window settings)] (known model) (config/context-window settings model))
+        budget (context/tool-budget (:tool-history-chars settings) window)
+        params (assoc (select-keys settings [:connection :workspace :read-only? :answer-history-chars
+                                             :executables :guidance :steer!])
+                      :model model :effort effort :operations operations :tool-history-chars budget
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy)
                       :evaluate (partial evaluate-cell session)
                       :meter (:meter session)
                       :on-request (fn [projection]
-                                    (swap! state #(assoc % :projection projection :usage nil
+                                    (swap! state #(assoc % :projection (assoc projection :tool-budget budget) :usage nil
                                                          :previous-input (get-in % [:usage :input])))
                                     (event! {:type :status :text "Thinking"}))
                       :observe (fn [event]
@@ -159,6 +167,69 @@
              (throw (ex-info "Time limit reached. Work stopped." {:cancelled true} e))
              (throw e)))
          (finally (.interrupt timer)))))))
+
+(def ^:private worker-functions
+  "Functions that a worker defines itself, without a request to the host."
+  {"file/changes" {:usage "(file/changes) or (file/changes path) review this REPL’s helper writes"}
+   "file/edit" {:usage "(file/edit path old new) or (file/edit path [[old new] ...])"}
+   "file/lines" {:usage "(file/lines path first last) numbered lines, up to 100"}
+   "file/write" {:usage "(file/write path text) replace or create a file"}
+   "sh" {:usage "(sh command & args) run a program in the worker"}})
+
+(defn functions
+  "The built-in REPL functions of this session by name, each with its :usage."
+  [{:keys [operations settings]}]
+  (-> (sorted-map)
+      (into (if (:read-only? settings) (select-keys worker-functions ["file/lines" "sh"]) worker-functions))
+      (into operations)))
+
+(defn capabilities
+  "What the agent can do now. The mode, grants and read paths can change during a turn."
+  [{:keys [operations policy paths settings] :as session}]
+  (let [{:keys [mode grants commands search]} @policy
+        read-only? (:read-only? settings)]
+    (cond-> {:functions (vec (keys (functions session)))
+             :workspace (if read-only? "read-only" "writable, except .git")
+             :network "REPL code is offline."
+             :host-actions (cond
+                             read-only? "Disabled."
+                             (permissions/unattended? policy) "Blocked without a grant. The user is not asked."
+                             (= mode :ask) "The user confirms each cell, and each host action without a grant."
+                             :else "The user confirms each host action without a grant.")
+             :grants (+ (count grants) (count commands))
+             :executables (mapv #(.getName (io/file %)) (:executables settings))
+             :extra-read-paths (count @paths)}
+      (contains? operations "web/search") (assoc :web-search search))))
+
+(defn info [{:keys [id state store policy]}]
+  (let [{:keys [model effort]} @state]
+    {:id id :model model :effort (or effort "default") :mode (:mode @policy) :saved? (boolean store)}))
+
+(defn reloadable? [{:keys [settings state store]}]
+  ;; The launcher sets this property only on a terminal. A one-shot prompt
+  ;; can run there too, but it exits without a command line.
+  (boolean (and (System/getProperty "parensail.restart") store (not (:prompt settings))
+                (or (:pending @state) (seq (:messages @state))))))
+
+(defn runtime-info [{:keys [settings] :as session}]
+  (let [workspace (:workspace settings)]
+    (runtime/describe {:workspace workspace :reload? (reloadable? session)
+                       :head (when (= :installed (:mode (runtime/info))) (project/revision workspace))})))
+
+(defn- self-describing
+  "Adds operations that report on this session. Reviewers have their own worker and do not get them."
+  [session]
+  (update session :operations into
+          {"runtime/info"
+           {:usage (str "(runtime/info) which Parensail code is running: launch mode, build revision, whether workspace edits"
+                        " are loaded, how to reload or update. Answer questions about this app from it, not from its files.")
+            :invoke #(runtime-info session)}
+           "runtime/capabilities"
+           {:usage "(runtime/capabilities) functions, permissions and limits in force now"
+            :invoke #(capabilities (self-describing session))}
+           "session/info"
+           {:usage "(session/info) current :id :model :effort :mode :saved?"
+            :invoke #(info session)}}))
 
 (defn open-session
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
@@ -239,7 +310,8 @@
                                 (get-in (capabilities/web-operations
                                          (assoc broker :approve #(boolean (:search %)))) ["web/search" :invoke]))
                      :sources (:sources guidance) :skills (:skills guidance)
-                     :messages (:messages @state) :pending (:pending @state) :close! close!}]
+                     :messages (:messages @state) :pending (:pending @state) :close! close!}
+            session (self-describing session)]
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when branch (checkpoint! session {}))

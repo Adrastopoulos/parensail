@@ -8,13 +8,13 @@
             [parensail.provider.openai-chat :as openai-chat]
             [parensail.provider.openai-responses :as openai-responses])
   (:import [clojure.lang ExceptionInfo]
-           [java.io BufferedReader InputStream]
+           [java.io BufferedReader IOException InputStream]
            [java.net URI URISyntaxException URLEncoder]
            [java.net.http HttpClient HttpClient$Version HttpRequest
             HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
            [java.time Duration]
-           [java.util.concurrent ExecutionException Future TimeUnit TimeoutException]))
+           [java.util.concurrent CompletableFuture ExecutionException Future TimeUnit TimeoutException]))
 
 (def ^:private adapters
   {:openai-chat openai-chat/adapter
@@ -63,16 +63,18 @@
                  (.connectTimeout (Duration/ofSeconds 10))
                  .build)}))
 
+(defn- connection-failed [cause]
+  (ex-info (str "Provider connection failed: "
+                (or (ex-message cause) (.getSimpleName (class cause))))
+           {} cause))
+
 (defn- await-io [^Future pending]
   (try
     (.get pending silence-limit-ms TimeUnit/MILLISECONDS)
     (catch TimeoutException _
       (throw (ex-info "Provider stopped responding." {})))
     (catch ExecutionException e
-      (let [cause (ex-cause e)]
-        (throw (ex-info (str "Provider connection failed: "
-                             (or (ex-message cause) (.getSimpleName (class cause))))
-                        {} cause))))
+      (throw (connection-failed (ex-cause e))))
     ;; An interrupted caller must not leave the exchange running.
     (finally (.cancel pending true))))
 
@@ -149,10 +151,26 @@
                (cond-> {:id id}
                  (seq windows) (assoc :context-window (apply min windows)))))))
 
-(defn- next-event [^BufferedReader reader]
+(defn- next-line
+  "Reads one line of body on the calling thread, or returns nil at its end.
+  Only the wait for this line counts as silence."
+  [^InputStream body ^BufferedReader reader]
+  (let [wait (doto (CompletableFuture.)
+               (.whenComplete (fn [_ timeout] (when timeout (.close body))))
+               (.orTimeout silence-limit-ms TimeUnit/MILLISECONDS))
+        line (try (.readLine reader) (catch IOException e e))
+        silent? (not (.complete wait nil))]
+    (cond
+      ;; The HTTP client reports an interrupted read as an IOException.
+      (Thread/interrupted) (throw (InterruptedException.))
+      silent? (throw (ex-info "Provider stopped responding." {}))
+      (instance? IOException line) (throw (connection-failed line))
+      :else line)))
+
+(defn- next-event [body reader]
   ;; A stream that ends inside an event did not complete it.
   (loop [data []]
-    (when-let [line (await-io (future (.readLine reader)))]
+    (when-let [line (next-line body reader)]
       (cond
         (str/starts-with? line "data:") (recur (conj data (str/triml (subs line 5))))
         (and (= "" line) (seq data)) (str/join "\n" data)
@@ -160,7 +178,7 @@
 
 (defn- events [connection body]
   (let [reader (io/reader body :encoding "UTF-8")]
-    (->> (repeatedly #(next-event reader))
+    (->> (repeatedly #(next-event body reader))
          (take-while #(and % (not= "[DONE]" %)))
          (map (fn [data]
                 (let [event (parse-json data)]
@@ -206,21 +224,48 @@
     (and (= protocol :anthropic-messages) input)
     (assoc :input (+' input (or cache-read 0) (or cache-write 0)))))
 
+(defn- early-title
+  "Returns the title at the start of unfinished tool arguments, or nil. Finished
+  arguments have none, because the cell itself is next."
+  [arguments]
+  (when-let [[_ literal] (re-find #"^\s*\{\s*\"title\"\s*:\s*(\"(?:[^\"\\\p{Cntrl}]|\\[\"\\/bfnrt]|\\u[0-9a-fA-F]{4}){1,120}\")"
+                                  arguments)]
+    (when-not (try (json/read-str arguments) (catch Exception _ nil))
+      (let [title (json/read-str literal)]
+        (when-not (re-find #"\p{Cntrl}|^\s*$" title) title)))))
+
+(defn- call-reporter
+  "Returns a function of each event that observes the start of the first tool
+  call and then, once, its title. Nothing else in the arguments is public."
+  [call-parts observe]
+  (let [status {:type :status :text "Preparing cell"}
+        started? (volatile! false)
+        untitled (volatile! nil)] ; the first call, while its title can still arrive
+    (fn [event]
+      (when (or (not @started?) @untitled)
+        (let [parts (call-parts event)]
+          (when-let [{:keys [index name]} (when-not @started? (first (filter :name parts)))]
+            (vreset! started? true)
+            (observe status)
+            (when (= name (:name repl-tool)) (vreset! untitled {:index index})))
+          (when-let [{:keys [index arguments]} @untitled]
+            (let [arguments (transduce (comp (filter #(= index (:index %))) (map :arguments))
+                                       str (str arguments) parts)
+                  title (early-title arguments)]
+              (vreset! untitled (when (and (not title) (< (count arguments) 1000))
+                                  {:index index :arguments arguments}))
+              (when title (observe (assoc status :title title))))))))))
+
 (defn- measured-events [protocol input observe]
-  (let [streaming-tool? (volatile! false)
+  (let [report-call (call-reporter (:call-parts (adapters protocol)) observe)
         snapshot (volatile! {})]
-    (map (fn [{:keys [type usage message response choices content_block item] :as event}]
+    (map (fn [{:keys [usage message response] :as event}]
            (when-let [report (or usage (:usage message) (:usage response))]
              (let [counts (merge @snapshot (counters protocol report))]
                (when (not= counts @snapshot)
                  (vreset! snapshot counts)
                  (observe (usage-event protocol counts)))))
-           (when (and (not @streaming-tool?)
-                      (or (seq (get-in (first choices) [:delta :tool_calls]))
-                          (and (= type "content_block_start") (= "tool_use" (:type content_block)))
-                          (and (= type "response.output_item.added") (= "function_call" (:type item)))))
-             (vreset! streaming-tool? true)
-             (observe {:type :status :text "Preparing cell"}))
+           (report-call event)
            event)
          input)))
 
@@ -228,7 +273,9 @@
   "Streams one model turn: calls :emit with each piece of text, and returns the
   assistant message. :observe receives changed :usage snapshots per request,
   not increments. Replace prior counts; :input includes reported cache use.
-  Missing counters are unknown, not zero.
+  Missing counters are unknown, not zero. It also receives a :status when the
+  first tool call starts, and one more with its :title if that arrives while the
+  model still writes the call.
 
   The message's metadata holds the turn as the endpoint sent it, with reasoning
   that a tool loop must send back. Only the same protocol, endpoint, and model
@@ -241,9 +288,10 @@
         wire (mapcat (fn [message]
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
-                     messages)]
-    (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
-      (let [input (events connection stream)
-            turn (decode (if observe (measured-events (:protocol connection) input observe) input) #(when (seq %) (emit %)))]
-        (with-meta (assistant-message stops turn)
-          {::native {:source source :wire (:wire turn)}})))))
+                     messages)
+        turn (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
+               (let [input (events connection stream)]
+                 (decode (if observe (measured-events (:protocol connection) input observe) input)
+                         #(when (seq %) (emit %)))))]
+    (with-meta (assistant-message stops turn)
+      {::native {:source source :wire (:wire turn)}})))

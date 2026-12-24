@@ -86,26 +86,37 @@
     (row color? [model accent] [level muted] [(when (pos? gap) (.repeat " " gap)) normal]
          [(when (pos? gap) right) style])))
 
-(defn- top [width {:keys [dir branch changed mode color? activity paused? interrupted? unsaved? scratch?]}]
+(defn- top [width {:keys [dir branch changed mode color? interrupted? unsaved? scratch? session build]}]
   (let [mode-name (case mode :read-only "read-only" :auto "auto" :ask "ask" "workspace")
-        state (or activity (when interrupted? "interrupted")
-                  (when unsaved? (str mode-name " · no history")) mode-name)
-        right (fit state (max 0 (min (- width 12) (quot (* width 3) 5))))
-        budget (- width (cols right) 3)
+        id (when (and session (>= width 32)) (str "#" session))
+        launch (when (and build (>= width 72))
+                 (let [{:keys [mode revision]} build]
+                   (cond
+                     (= mode :source) "source"
+                     revision (str "jar " (subs revision 0 (min 7 (count revision))) (when (str/ends-with? revision "-dirty") "*"))
+                     (= mode :installed) "installed")))
+        state (str/join " · " (remove nil? [launch
+                                            (cond interrupted? "interrupted" unsaved? "no history")
+                                            (when (or (not= mode-name "workspace") (not id)) mode-name)]))
+        id (or id "")
+        right (fit state (max 0 (- width (cols id) 15)))
+        right (if (and (seq right) (seq id)) (str right "  ") right)
+        budget (- width (cols right) (cols id) 3)
         dirty (when (and (pos? (or changed 0)) (> budget 16)) (str " ±" changed))
         ref (when (and branch (> budget 22)) (str "  " (fit (safe branch) (min 28 (quot budget 3)))))
         path-width (- budget (cols (str ref)) (count dirty))
-        brand (when (>= path-width 36) "Parensail  ")
-        room (min 44 (max 1 (- path-width (count brand))))
+        room (max 1 path-width)
         here (if scratch? (fit (if (>= room 18) "Scratch · /cd DIR" "Scratch") room) (directory dir room))
-        gap (- width 2 (count brand) (cols here) (cols (str ref)) (count dirty) (cols right))]
-    (row color? [brand accent] [here (.bold normal)] [ref positive] [dirty warning]
+        gap (- width 2 (cols here) (cols (str ref)) (count dirty) (cols right) (cols id))]
+    (row color? [here (.bold normal)] [ref positive] [dirty warning]
          [(str " " (.repeat "━" (max 0 gap)) " ") muted]
-         [right (cond paused? warning activity accent (or interrupted? (= mode :read-only)) warning :else muted)])))
+         [right (if (or interrupted? (= mode :read-only)) warning muted)] [id normal])))
 
 (defn render
   "The terminal reserves the final column. JLine indents secondary lines by two."
   [view width height]
   (when (and view (>= width 20) (>= height 5))
     {:header (top (- width 2) view)
-     :footer (bottom (- width 2) view)}))
+     :footer (bottom (- width 2) view)
+     :working (when-let [activity (:activity view)]
+                (row (:color? view) [(fit (safe activity) (- width 2)) (if (:paused? view) warning accent)]))}))

@@ -7,21 +7,37 @@
             [parensail.interaction :as interaction]
             [parensail.project :as project]
             [parensail.ribbon :as ribbon]
+            [parensail.screen :as screen]
             [parensail.session :as session]
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
             [parensail.workbench :as workbench]
             [parensail.workspace :as workspace]))
 
+(defn- restore-screen! [screen messages]
+  ;; Never play back effects, system instructions, tool arguments or hidden
+  ;; reasoning. The rest of the journal stays available via /recall.
+  (let [visible (keep-indexed (fn [i {:keys [role content skipped?]}]
+                                (when (and (not skipped?) (#{"user" "assistant"} role) (not (str/blank? content)))
+                                  [(- (count messages) i) role content]))
+                              (rseq messages))]
+    (doseq [[index role text] (reverse (take 16 visible))]
+      (let [user? (= role "user")
+            {:keys [source truncated?]} (markdown/preview text)]
+        (when (seq source) (screen/append! screen (if user? :user :reply) source))
+        (when truncated? (screen/append! screen :styled (str "  … /recall #" index)))
+        (when-not user? (reset! (:reply screen) text))))))
+
 (defn- resume-info [ui {:keys [state id]}]
   (let [{:keys [messages pending interrupted? model]} @state
         latest (rseq messages)
         request (when interrupted? (or pending (some #(when (= "user" (:role %)) (:content %)) latest)))
         answer (peek messages)]
+    (when-let [screen (:screen ui)] (restore-screen! screen messages))
     (term/note! ui (str "Resumed " (subs id 0 8) " · " model " · fresh REPL"
                         (when interrupted? " · interrupted")))
     (when request (term/trace! ui "  Unfinished  " request))
-    (when (and (not pending) (= "assistant" (:role answer)) (not (seq (:tool_calls answer))))
+    (when (and (not (:screen ui)) (not pending) (= "assistant" (:role answer)) (not (seq (:tool_calls answer))))
       (let [{:keys [source truncated?]} (markdown/preview (:content answer))]
         (term/answer! ui source)
         (when truncated? (term/note! ui (str "  Full reply  /recall #" (count messages))))))))
@@ -34,6 +50,7 @@
     (reset! cells (history/recent-cells (:messages session)))
     (reset! receipt {})
     (reset! (:inspector ui) nil)
+    (when-let [screen (:screen ui)] (screen/clear! screen))
     ((:close! old))
     session))
 
@@ -82,19 +99,22 @@
 
 (defn- shortcut! [client action]
   (when-let [{:keys [ui cells direct?] :as app} @client]
-    (or (when (or (not direct?) (#{:back :forward} action))
-          (term/inspect! ui @cells action))
-        (when (= action :escape)
-          (let [unsent (interaction/dequeue! app)]
-            (interaction/stop! app)
-            unsent))
-        (when-not direct?
-          (case action
-            :chat? true
-            :trace (dispatch! app "/trace" :cycle)
-            :dequeue (when-let [label (interaction/dequeue! app)] (term/refresh! ui) label)
-            :effort (dispatch! app "/effort" :cycle)
-            nil)))))
+    (let [screen (:screen ui)
+          nav (case action :up :back :down :forward action)]
+      (cond
+        (and screen @(:draft screen)) (screen/shortcut! ui action)
+        (and (or (not direct?) (#{:back :forward} nav)) (term/inspect! ui @cells nav)) true
+        (and screen (screen/shortcut! ui action)) true
+        (= action :escape) (let [unsent (interaction/dequeue! app)]
+                             (interaction/stop! app)
+                             unsent)
+        (not direct?)
+        (case action
+          :chat? true
+          :trace (dispatch! app "/trace" :cycle)
+          :dequeue (when-let [label (interaction/dequeue! app)] (term/refresh! ui) label)
+          :effort (dispatch! app "/effort" :cycle)
+          nil)))))
 
 (defn- submit! [{:keys [ui current direct? pending registry] :as app} input]
   (let [session @current
@@ -103,6 +123,7 @@
                (not (and cmd arg (:echo-on-run? (registry cmd)))))
       (term/echo! ui input))
     (cond
+      (= input ::term/closed) :closed
       (nil? input) :exit
       (= input ::term/interrupt) (interaction/stop! app)
       (str/blank? input) nil
@@ -138,11 +159,19 @@
       (commands/completions
        registry line
        {:pending (:token @pending) :skills skills :sources @web-results
-        :recent #(force @recent) :directories #(@directories %)
+        :recent #(@recent) :directories #(@directories %)
         :files (when files #(@files)) :models (:models bench)
         :model-details (fn [id]
                          (str (when (= id (:model @state)) "current  ")
                               (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))}))))
+
+(defn- resume-line [{:keys [id state store settings]}]
+  (when (and store (or (:pending @state) (seq (:messages @state))))
+    (let [dir (:workspace settings)]
+      (str "parensail "
+           (when (and (or (:switched? settings) (:directory settings)) (not (re-find #"[\p{C}]" dir)))
+             (str "-C '" (str/replace dir "'" "'\\''") "' "))
+           "--resume " (subs id 0 8)))))
 
 (defn run [settings registry]
   (let [pending (atom nil)
@@ -155,44 +184,47 @@
         directories (atom nil)
         refresh-files! #(let [root (:workspace (:settings @current))]
                           (reset! files (lazy-options (fn [] (project/candidates root)) shortcuts)))
-        suggest (suggestions registry pending current bench recent (when-not direct? files) directories)]
-    (with-open [ui (term/open suggest #(interaction/decide! pending nil %) (partial shortcut! shortcuts) (:view bench))]
-      (let [client (interaction/begin ui pending settings)
-            emit! (:event! client)
-            settings (merge settings (select-keys client [:approve :steer!])
-                            {:interactive? true
-                             :event! (fn [event]
-                                       (case (:type event)
-                                         (:edit :exit) (do (refresh-files!) ((:workspace! bench)))
-                                         :status (when (= "Thinking" (:text event)) ((:discover! bench)))
-                                         nil)
-                                       (emit! event))})
-            app (assoc client :current current :bench bench :registry registry :direct? direct?)]
-        (try
-          (let [session (session/open-session settings)]
-            (reset! current session)
-            (reset! shortcuts app)
-            ((:workspace! bench))
-            (when (and (not direct?) (:resume settings)) ((:discover! bench)))
-            (when (:resume settings)
-              (editor/restore-prompts! (:input ui) (:messages session) (:pending session))
-              (reset! (:cells app) (history/recent-cells (:messages session)))
-              (resume-info ui session)))
-          (loop []
+        suggest (suggestions registry pending current bench recent (when-not direct? files) directories)
+        result (with-open [ui (term/connect suggest #(interaction/decide! pending nil %) (partial shortcut! shortcuts)
+                                            (:view bench) (:inline settings))]
+                 (let [client (interaction/begin ui pending settings)
+                       emit! (:event! client)
+                       settings (merge settings (select-keys client [:approve :steer!])
+                                       {:interactive? true :model-window (:window bench)
+                                        :event! (fn [event]
+                                                  (case (:type event)
+                                                    (:edit :exit) (do (refresh-files!) ((:workspace! bench)))
+                                                    :status (when (= "Thinking" (:text event)) ((:discover! bench)))
+                                                    nil)
+                                                  (emit! event))})
+                       app (assoc client :current current :bench bench :registry registry :direct? direct?)]
+                   (try
+                     (let [session (session/open-session settings)]
+                       (reset! current session)
+                       (reset! shortcuts app)
+                       ((:workspace! bench))
+                       (when (and (not direct?) (:resume settings)) ((:discover! bench)))
+                       (when (:resume settings)
+                         (editor/restore-prompts! (:input ui) (:messages session) (:pending session))
+                         (reset! (:cells app) (history/recent-cells (:messages session)))
+                         (resume-info ui session)))
+                     (loop []
             ;; One snapshot per editable line, never a directory read on redraw.
-            (let [active (:settings @current)]
-              (reset! recent (delay (when (:save? active) (vec (history/recent active)))))
-              (reset! directories (directory-picker active shortcuts)))
-            (refresh-files!)
-            (let [input (term/prompt! ui)
-                  outcome (try (submit! app input)
-                               (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))]
-              (case outcome
-                :exit nil
-                :reload :reload
-                (recur))))
-          (finally
-            (reset! shortcuts nil)
-            ((:close! bench))
-            (interaction/close! client)
-            (when-let [session @current] ((:close! session)))))))))
+                       (let [active (:settings @current)]
+                         (reset! recent (lazy-options #(when (:save? active) (vec (history/recent active))) shortcuts))
+                         (reset! directories (directory-picker active shortcuts)))
+                       (refresh-files!)
+                       (let [input (term/prompt! ui)
+                             outcome (try (submit! app input)
+                                          (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))]
+                         (case outcome
+                           :exit (when (:screen ui) (resume-line @current))
+                           :reload :reload
+                           :closed nil
+                           (recur))))
+                     (finally
+                       (reset! shortcuts nil)
+                       ((:close! bench))
+                       (interaction/close! client)
+                       (when-let [session @current] ((:close! session)))))))]
+    (if (= result :reload) result (when result (println result)))))

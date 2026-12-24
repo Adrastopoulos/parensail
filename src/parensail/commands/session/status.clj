@@ -16,7 +16,7 @@
   (let [{:keys [model effort interrupted? messages pending]} @state
         turns (+ (if pending 1 0) (count (filter #(= "user" (:role %)) messages)))]
     (str (when model (str "Model: " model (when effort (str " · " effort)) "\n"))
-         "Session: " (if store (subs id 0 8) "not saved") " · " turns (if (= turns 1) " turn" " turns")
+         "Session: " id (when-not store " (not saved)") " · " turns (if (= turns 1) " turn" " turns")
          (cond active? " · active" interrupted? " · unfinished") (work meter)
          "\n" (permissions/summary session))))
 

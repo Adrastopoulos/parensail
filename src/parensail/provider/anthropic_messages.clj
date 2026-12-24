@@ -43,6 +43,14 @@
       system (assoc :system (into [] (mapcat :content) system))
       effort (assoc :output_config {:effort effort}))))
 
+(defn- call-parts [{:keys [type index content_block delta]}]
+  (case type
+    "content_block_start" (when (= "tool_use" (:type content_block))
+                            [{:index index :name (:name content_block)}])
+    "content_block_delta" (when-let [json (:partial_json delta)]
+                            [{:index index :arguments json}])
+    nil))
+
 (defn- add-delta [parts delta]
   (merge-with into parts
               (update-vals (select-keys delta [:text :thinking :signature :partial_json]) vector)))
@@ -84,4 +92,5 @@
    :encode encode
    :body body
    :decode decode
+   :call-parts call-parts
    :stops {:text #{"end_turn"} :calls #{"tool_use"}}})

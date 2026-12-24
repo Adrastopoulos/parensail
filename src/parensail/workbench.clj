@@ -3,7 +3,8 @@
   (:require [parensail.config :as config]
             [parensail.project :as project]
             [parensail.provider :as provider]
-            [parensail.ribbon :as ribbon])
+            [parensail.ribbon :as ribbon]
+            [parensail.runtime :as runtime])
   (:import [java.util.concurrent ArrayBlockingQueue ThreadPoolExecutor
             ThreadPoolExecutor$DiscardPolicy TimeUnit]))
 
@@ -39,6 +40,7 @@
 (defn open [{:keys [connection workspace] :as settings} current refresh!]
   (let [direct? (= :repl (:action settings))
         repository (workspace-info workspace refresh!)
+        build (runtime/info)
         closed? (atom false)
         entries (atom nil)
         flight (atom nil)
@@ -55,14 +57,15 @@
                   @flight))
         capacity #(or (config/context-window settings %) (get-in @entries [:windows %]))]
     {:view (fn []
-             (when-let [{:keys [state store policy]} @current]
+             (when-let [{:keys [id state store policy settings]} @current]
                (let [{:keys [model effort usage running-effort previous-input interrupted? projection]} @state]
-                 (assoc @(:state repository) :scratch? (boolean (get-in @current [:settings :scratch-origin]))
+                 (assoc @(:state repository) :scratch? (boolean (:scratch-origin settings))
+                        :session (when (and id store) (subs id 0 8)) :build build
                         :model model :effort effort :running-effort running-effort
                         :input (:input usage) :previous-input previous-input :window (capacity model)
                         :omitted (+ (:omitted-rounds projection 0) (:omitted-answers projection 0))
                         :mode (:mode @policy) :direct? direct? :unsaved? (and (not direct?) (not store))
-                        :interrupted? interrupted?))))
+                        :interrupted? (and interrupted? (not running-effort))))))
      :workspace! #((:refresh! repository) (or (get-in @current [:settings :workspace]) workspace))
      :window capacity
      :discover! (fn []

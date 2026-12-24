@@ -17,6 +17,13 @@
            :tools [(assoc tool :type "function" :strict true)]}
     effort (assoc :reasoning {:effort effort})))
 
+(defn- call-parts [{:keys [type delta output_index item]}]
+  (case type
+    "response.output_item.added" (when (= "function_call" (:type item))
+                                   [{:index output_index :name (:name item) :arguments (:arguments item)}])
+    "response.function_call_arguments.delta" [{:index output_index :arguments delta}]
+    nil))
+
 (defn- step [emit state {:keys [type delta output_index item response]}]
   (case type
     ("response.output_text.delta" "response.refusal.delta") (do (emit delta) state)
@@ -42,4 +49,5 @@
    :encode encode
    :body body
    :decode decode
+   :call-parts call-parts
    :stops {:text #{"completed"} :calls #{"completed"}}})
