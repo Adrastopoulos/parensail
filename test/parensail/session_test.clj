@@ -1,10 +1,14 @@
 (ns parensail.session-test
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.commands.session.status :as status]
+            [parensail.permissions :as permissions]
             [parensail.provider.http :as http]
-            [parensail.session :as session])
+            [parensail.session :as session]
+            [parensail.terminal :as term])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -35,6 +39,23 @@
             (is (= "42" (:content result)))
             (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
           (finally ((:close! s))))))))
+
+(deftest large-reads-stay-available-unless-the-model-window-or-user-limit-requires-eviction
+  (doseq [[opts expected] [[{} ["a" "b" "c"]]
+                           [{:context-windows {"m" 20000}} ["c"]]
+                           [{:tool-history-chars 50000 :context-windows {"m" 20000}} ["a" "b" "c"]]
+                           [{:model-window (constantly 18000)} ["c"]]]]
+    (http/with-provider :openai-chat
+      (conj (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"]) (answer "done"))
+      (fn [connection requests]
+        (let [s (session/open-session (merge {:connection connection :workspace "." :model "m"
+                                              :interactive? true :event! identity} opts))]
+          (try
+            (session/prompt! s "Compare all three documents")
+            (let [messages (get-in (last @requests) [:body :messages])]
+              (is (= expected (vec (keep :tool_call_id messages))))
+              (is (= ["a" "b" "c"] (vec (keep :tool_call_id (:messages @(:state s)))))))
+            (finally ((:close! s)))))))))
 
 (deftest a-fresh-worker-can-recover-evicted-evidence-without-repeating-a-write
   (let [root (.toFile (Files/createTempDirectory "recall" (make-array FileAttribute 0)))
@@ -133,6 +154,82 @@
                      (is (= 3 (count @requests)))
                      (finally ((:close! resumed)))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(defn- with-workspace [f]
+  (let [root (.toFile (Files/createTempDirectory "facts" (make-array FileAttribute 0)))]
+    (try (f (doto (io/file root "work") .mkdir) (io/file root "state"))
+         (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest one-cell-describes-the-app-and-the-live-session-without-the-host-path-of-the-app
+  (with-workspace
+    (fn [workspace _]
+      (let [s (session/open-session {:workspace workspace :model "m" :effort "low" :interactive? true :event! identity
+                                     :commands true :web true :approve (constantly false)
+                                     :allowed-commands [["/bin/pwd"]]})
+            cell #(session/evaluate! s "[(runtime/info) (session/info) (runtime/capabilities)]")]
+        (try
+          (let [[app current able :as facts] (edn/read-string (cell))]
+            (is (= ["source" "unknown" false false]
+                   (map app [:mode :revision :workspace-source? :reload?])))
+            (is (= {:id (:id s) :model "m" :effort "low" :mode "workspace" :saved? false} current))
+            (is (= [1 "ask"] (map able [:grants :web-search])))
+            (is (not (str/includes? (pr-str facts) (System/getProperty "user.dir")))))
+          (session/set-model! s "n")
+          (session/set-effort! s nil)
+          (permissions/change! (:policy s) :auto)
+          (permissions/change! (:policy s) :reset)
+          (let [[_ current able] (edn/read-string (cell))]
+            (is (= ["n" "default" "auto"] (map current [:model :effort :mode])))
+            (is (= 0 (:grants able)))
+            (is (re-find #"(?i)blocked" (:host-actions able))))
+          (finally ((:close! s))))))))
+
+(deftest every-listed-function-exists-in-the-worker-and-read-only-sessions-list-no-writers
+  (doseq [options [{:commands true :web true :agents true} {:read-only? true}]]
+    (let [s (session/open-session (assoc options :workspace "." :event! identity :interactive? true))
+          listed (set (keys (session/functions s)))]
+      (try
+        (is (= "[]" (session/evaluate! s "(vec (remove (comp resolve symbol) (:functions (runtime/capabilities))))")))
+        (is (= listed (set (edn/read-string (session/evaluate! s "(:functions (runtime/capabilities))")))))
+        (is (= (not (:read-only? options)) (contains? listed "file/edit") (contains? listed "project/run")))
+        (is (str/includes? (session/evaluate! s "(session/info :extra)") "Usage: (session/info)"))
+        (finally ((:close! s)))))))
+
+(deftest reload-is-offered-only-where-the-terminal-can-resume-this-conversation
+  (with-workspace
+    (fn [workspace state-dir]
+      (http/with-provider :openai-chat [(answer "a") (answer "b") (answer "c")]
+        (fn [connection _]
+          (let [settings {:connection connection :workspace workspace :state-dir state-dir :model "m"
+                          :interactive? true :event! identity}
+                property "parensail.restart"
+                previous (System/getProperty property)
+                reload? (fn [options]
+                          (let [s (session/open-session (merge settings options))]
+                            (try
+                              (let [before (:reload? (session/runtime-info s))]
+                                (session/prompt! s "hello")
+                                [before (:reload? (session/runtime-info s))])
+                              (finally ((:close! s))))))]
+            (try
+              (System/setProperty property "unused")
+              (is (= [false true] (reload? {:save? true})))
+              (is (= [false false] (reload? {})))
+              (is (= [false false] (reload? {:save? true :prompt "one-shot"})))
+              (finally (if previous (System/setProperty property previous) (System/clearProperty property))))))))))
+
+(deftest status-shows-the-session-id-that-resume-accepts
+  (with-workspace
+    (fn [workspace state-dir]
+      (let [settings {:workspace workspace :state-dir state-dir :model "m" :save? true :event! identity}
+            s (session/open-session settings)
+            shown (atom "")]
+        (try
+          (with-redefs [term/prose! (fn [_ text] (swap! shown str text "\n"))]
+            ((:run status/command) {:session s :settings settings :trace (atom :compact)
+                                    :bench {:workspace! (constantly nil)}} nil))
+          (is (str/includes? @shown (:id s)))
+          (finally ((:close! s))))))))
 
 (deftest resuming-after-a-host-refusal-never-replays-a-completed-write
   (let [root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))

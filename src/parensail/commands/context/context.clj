@@ -23,7 +23,7 @@
          (when usage (str "\nLast request (tokens): " (token-summary usage)))
          (when reports (str "\nReported tokens (" reports "/" requests " calls): " (token-summary totals)))
          "\nTool history: " (when projection (str (:kept-tool-chars projection) " / "))
-         (or (:tool-history-chars settings) context/default-tool-budget) " characters"
+         (or (:tool-budget projection) (context/tool-budget (:tool-history-chars settings) limit)) " characters"
          (when projection (str " · " (:kept-rounds projection) " rounds kept · " (:omitted-rounds projection) " omitted"))
          "\nAnswers: " (when projection (str (:kept-answer-chars projection) " characters kept · "
                                              (:omitted-answers projection) " omitted · "))

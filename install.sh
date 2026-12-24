@@ -37,6 +37,17 @@ stage=$(mktemp -d "$root/install.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/app/bin"
 cp -R deps.edn src resources "$stage/app/"
+# Bind the source commit to this build. An export has no commit, and must not
+# report the commit of a repository around it.
+checkout() { git --no-optional-locks --git-dir=.git --work-tree=. "$@" 2>/dev/null; }
+if commit=$(checkout rev-parse --verify HEAD) &&
+    changes=$(checkout status --porcelain --untracked-files=all -- deps.edn src resources bin install.sh); then
+    revision="\"$commit${changes:+-dirty}\""
+else
+    revision=nil
+fi
+printf '{:revision %s :built-at "%s"}\n' "$revision" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    > "$stage/app/resources/parensail/build.edn"
 install -m 755 bin/parensail "$stage/app/bin/parensail"
 # Keep the libraries needed by project checks separate from Maven settings and
 # the user's other dependency caches. The sandbox mounts only this store.

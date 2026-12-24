@@ -128,18 +128,25 @@
 (def ^:private developer (delay (developer-tools)))
 (def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
 
-(defn- builder [root {:keys [read-paths read-only? executables]} scratch argv]
+(defn- with-libraries
+  "Access to the files that Clojure programs need, for the worker and project commands."
+  [access]
   ;; Only the launcher chooses the Clojure distribution and prepared libraries. A
   ;; project or tool request must never nominate a directory for an implicit grant.
+  (update access :read-paths
+          #(concat classpath
+                   (some-> (prepared-dependencies) list)
+                   (when-let [cli (System/getProperty "parensail.clojure")]
+                     (map (partial io/file cli)
+                          ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
+                   %)))
+
+(defn- builder [root {:keys [read-paths read-only? executables]} scratch argv]
   (let [cli (System/getProperty "parensail.clojure")
         tools @developer
         executables (when-not read-only? executables)
         private (pointer (io/file root) ".git" "gitdir: ")
-        readable (concat classpath
-                         (:readable tools)
-                         (some-> (prepared-dependencies) list)
-                         (when cli
-                           (map #(io/file cli %) ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
+        readable (concat (:readable tools)
                          (linked-metadata (io/file root) private)
                          read-paths)
         ;; Executables are always literal grants, never directory subpaths.
@@ -181,21 +188,31 @@
   "Options that make the Clojure CLI resolve libraries from the prepared directory.
   They do not reach the program that the CLI starts."
   [scratch deps]
-  ;; The CLI splits its variable at spaces, but Java also reads options from a file.
-  (let [file (io/file scratch "clojure.jvm")]
-    (spit file (str/join "\n" [(str "\"-Duser.home=" deps "\"")
-                               ;; Maven would write locks and a daily repository index there.
-                               "-Daether.syncContext.named.factory=noop"
-                               "-Daether.remoteRepositoryFilter.prefixes=false"]))
-    (str "@" file)))
+  (let [home (str "-Duser.home=" deps)
+        ;; Maven would write locks and a daily repository index there.
+        options ["-Daether.syncContext.named.factory=noop"
+                 "-Daether.remoteRepositoryFilter.prefixes=false"]]
+    ;; The CLI splits its variable at spaces and expands wildcards, but Java also
+    ;; reads options from a file. Without the file, an unused home stays empty.
+    (if (re-matches #"[\w/.-]+" deps)
+      (str/join " " (cons home options))
+      (let [file (io/file scratch "clojure.jvm")]
+        (spit file (str/join "\n" (cons (str "\"" home "\"") options)))
+        (str "@" file)))))
 
 (defn project-command
   "A command with a new, empty scratch directory for its home. The path must be canonical."
   [dir access scratch argv]
-  (let [^ProcessBuilder command (builder (workspace dir) access scratch argv)]
+  (let [^ProcessBuilder command (builder (workspace dir) (with-libraries access) scratch argv)]
     (when-let [deps (prepared-dependencies)]
       (.put (.environment command) "CLJ_JVM_OPTS" (resolver-options! scratch deps)))
     command))
+
+(defn inspection-command
+  "A built-in command that only reads the workspace. It has no writable directory,
+  and no access to libraries or to the paths that the user allowed for the session."
+  [dir argv]
+  (builder (workspace dir) {:read-only? true} nil argv))
 
 (defn cleanup-command
   "Removes a scratch directory after its command. A process that outlives the command
@@ -215,6 +232,6 @@
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
                         (when-let [dir (:worker-scratch access)] [(str "-Djava.io.tmpdir=" dir)])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
-    (-> (builder (workspace dir) access (:worker-scratch access) command)
+    (-> (builder (workspace dir) (with-libraries access) (:worker-scratch access) command)
         (.redirectError ProcessBuilder$Redirect/INHERIT)
         .start)))

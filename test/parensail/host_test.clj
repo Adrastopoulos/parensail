@@ -6,7 +6,7 @@
             [parensail.host :as host])
   (:import [com.sun.net.httpserver HttpHandler HttpServer]
            [java.net InetSocketAddress]
-           [java.nio.file Files]
+           [java.nio.file Files LinkOption]
            [java.nio.file.attribute FileAttribute]))
 
 (deftest commands-use-the-selected-directory-and-cannot-run-on-refusal
@@ -82,6 +82,33 @@
         (is (not (.exists (io/file (str/trim out)))))
         (is (= "outside" (slurp outside)))))))
 
+(deftest a-command-cannot-redirect-the-removal-of-its-temporary-home
+  (with-project
+    (fn [root project]
+      ;; An empty directory is the only one that a redirected removal could delete.
+      (let [outside (doto (io/file root "outside") .mkdir)
+            {:keys [exit out]}
+            (host/project {:workspace project} "sh" "-c"
+                          "printf '%s' \"$HOME\"; rmdir \"$HOME\" && ln -s \"$1\" \"$HOME\"" "sh" (str outside))]
+        (is (zero? exit))
+        (is (.isDirectory outside))
+        (is (Files/notExists (.toPath (io/file out)) (into-array [LinkOption/NOFOLLOW_LINKS])))))))
+
+(deftest an-inspection-reads-the-workspace-but-not-libraries-and-cannot-write-anywhere
+  (with-project
+    (fn [root project]
+      (let [inspect (partial host/inspect {:workspace project})
+            library (first (filter #(str/ends-with? % ".jar")
+                                   (str/split (System/getProperty "java.class.path") #":")))]
+        (spit (io/file project "file") "kept")
+        (spit (io/file root "private") "private")
+        (is (= {:exit 0 :out "kept"} (inspect "cat" "file")))
+        (doseq [path ["../private" library]]
+          (is (not (zero? (:exit (inspect "cat" path)))) path))
+        (doseq [script ["printf changed > file" "touch new" "touch ../new" "cd; touch new" "mktemp"]]
+          (is (not (zero? (:exit (inspect "sh" "-c" script)))) script))
+        (is (= "kept" (slurp (io/file project "file"))))))))
+
 (defn- prepare-library! [store group artifact]
   (let [base (str/join "/" [store ".m2/repository" (str/replace group "." "/") artifact "1.0" (str artifact "-1.0")])]
     (io/make-parents base)
@@ -91,10 +118,10 @@
                        "<artifactId>%s</artifactId><version>1.0</version></project>") group artifact))
     (str base ".jar")))
 
-(deftest clojure-resolves-only-prepared-libraries-and-cannot-change-them
+(defn- check-prepared-libraries [folder]
   (with-project
     (fn [root project]
-      (let [store (io/file root "prepared libraries")
+      (let [store (io/file root folder)
             jars [(prepare-library! store "org.clojure" "clojure") (prepare-library! store "example" "library")]
             private (io/file root "private.jar")
             cli (-> (:out (sh "which" "clojure")) str/trim io/file .getCanonicalFile .getParentFile .getParent)
@@ -120,6 +147,10 @@
           (is (not (zero? (:exit (host/project {:workspace project} "touch" (first jars))))))
           (finally
             (run! (fn [[k v]] (if v (System/setProperty k v) (System/clearProperty k))) previous)))))))
+
+(deftest clojure-resolves-only-prepared-libraries-and-cannot-change-them
+  ;; The CLI splits its options at spaces.
+  (run! check-prepared-libraries ["libraries" "prepared libraries"]))
 
 (deftest authorizing-one-get-does-not-authorize-a-redirect
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)

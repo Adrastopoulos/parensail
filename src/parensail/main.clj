@@ -38,6 +38,7 @@ Piped text is one prompt and cannot answer a permission request.
   --yes                 Run sandboxed cells in scripts without prompting
   --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
   --allow-search        Allow web searches for this invocation, not URL reads or other tools
+  --inline              Keep interactive output in normal terminal scrollback
   --trace MODE          Interactive cell detail: quiet, compact (default), full
   --verbose             Full cells and results; scripts send them to stderr
   --repl                Open a sandboxed Clojure REPL without a model
@@ -76,7 +77,9 @@ Parensail configuration directory). By default ~/.agents/skills is also searched
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance
 lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
-:tool-history-chars (32768) limits tool exchanges; the latest always stays intact.
+:tool-history-chars overrides the tool history limit. Default: one character per
+known context token, up to 131072 characters, or 65536 when the window is unknown.
+This limits retained text, not tokens. The latest exchange always stays intact.
 :answer-history-chars (16384) limits earlier answers, in addition to the latest.
 Use /context to see omissions and /recall to search the full conversation.
 :command-timeout-seconds optionally bounds project/run and host/run commands.
@@ -92,7 +95,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search")
+      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search" "--inline")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))

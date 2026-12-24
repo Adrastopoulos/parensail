@@ -10,6 +10,10 @@
            :tools [{:type "function" :function tool}]}
     effort (assoc :reasoning_effort effort)))
 
+(defn- call-parts [event]
+  (for [{:keys [index function]} (:tool_calls (:delta (first (:choices event))))]
+    {:index index :name (:name function) :arguments (:arguments function)}))
+
 (defn- merge-call [calls {:keys [index id function extra_content]}]
   ;; Providers may interleave argument fragments for several calls.
   (update calls index
@@ -58,5 +62,6 @@
    :encode encode
    :body body
    :decode decode
+   :call-parts call-parts
    ;; Some endpoints finish a turn that has tool calls with "stop".
    :stops {:text #{"stop"} :calls #{"tool_calls" "stop"}}})

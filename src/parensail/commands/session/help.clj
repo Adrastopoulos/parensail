@@ -2,12 +2,16 @@
   (:require [parensail.commands :as commands]
             [parensail.terminal :as term]))
 
-(defn- shortcuts [direct?]
+(defn- shortcuts [direct? fullscreen?]
   (str "Tab             Complete selection\n"
        "Alt+Enter       New line\n"
        "Ctrl+R          Search history\n"
        "Ctrl+C          Interrupt\n"
        "Ctrl+D          Exit on empty input"
+       (when fullscreen?
+         (str "\nPgUp / PgDn     Scroll · Esc or Ctrl+Down returns to live output\n"
+              "Ctrl+F          Search visible history · arrows select, Enter visits, Esc returns\n"
+              "Alt+C           Copy reply, open panel or matching line via terminal (OSC 52)"))
        (when-not direct?
          (str "\nEsc             Dismiss a view or stop work · empty draft restores the last pending message\n"
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"
@@ -22,4 +26,4 @@
    :suggest (fn [{:keys [registry]} part]
               (commands/matching part (cons "keys" (map #(subs % 1) (keys registry)))))
    :run (fn [{:keys [ui registry direct?]} topic]
-          (term/prose! ui (if (= "keys" topic) (shortcuts direct?) (commands/help registry topic))))})
+          (term/prose! ui (if (= "keys" topic) (shortcuts direct? (:screen ui)) (commands/help registry topic))))})

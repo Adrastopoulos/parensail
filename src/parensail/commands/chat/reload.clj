@@ -1,10 +1,11 @@
-(ns parensail.commands.chat.reload)
+(ns parensail.commands.chat.reload
+  (:require [parensail.session :as session]))
 
 (def command
-  {:help "Restart the installed runtime and resume" :lane :idle
-   :run (fn [{{:keys [state store id settings]} :session} _]
+  {:help "Restart the current launcher and resume with a fresh REPL" :lane :idle
+   :run (fn [{{:keys [id settings] :as session} :session} _]
           (let [file (System/getProperty "parensail.restart")]
-            (when-not (and file store (or (:pending @state) (seq (:messages @state))))
+            (when-not (session/reloadable? session)
               (throw (ex-info "Reload requires a saved conversation and the parensail launcher." {})))
             (spit file (pr-str (cond-> {:resume id}
                                  (:switched? settings) (assoc :directory (:workspace settings) :switched? true))))

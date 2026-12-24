@@ -74,6 +74,12 @@
                                         scratch argv) opts command-timeout-seconds)
       (finally (process/clean! scratch)))))
 
+(defn inspect
+  "Runs a built-in command that only reads the workspace. Without a writable home,
+  it has nothing to prepare or clean up."
+  [{:keys [workspace] :as opts} & args]
+  (execute (sandbox/inspection-command workspace (arguments args)) opts nil))
+
 (defn run [{:keys [workspace approve command-timeout-seconds]} & args]
   (let [argv (arguments args)]
     (approve! approve {:outside-sandbox argv :cwd workspace})

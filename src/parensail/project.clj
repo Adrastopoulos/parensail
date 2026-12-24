@@ -9,8 +9,14 @@
 (defn- git
   ([workspace args] (git workspace args nil))
   ([workspace args read-stdout]
-   (apply host/project {:workspace workspace :read-only? true :read-stdout read-stdout}
+   (apply host/inspect {:workspace workspace :read-stdout read-stdout}
           "git" "--no-pager" "--literal-pathspecs" "-c" "core.fsmonitor=false" args)))
+
+(defn revision [workspace]
+  ;; An explicit runtime query needs just HEAD. Don't run filters, walk the
+  ;; worktree or treat a remote-tracking ref as the state of a server.
+  (let [{:keys [exit out]} (git workspace ["--no-lazy-fetch" "rev-parse" "--verify" "HEAD"])]
+    (when (zero? exit) (re-matches #"(?:[0-9a-f]{40}|[0-9a-f]{64})" (str/trim out)))))
 
 (defn- read-records [stream step init]
   ;; Split on NUL, not whitespace. Keep only complete records, even at a
@@ -85,7 +91,7 @@
 (defn candidates [workspace]
   (let [result (files workspace ["--cached" "--others"] ["."])]
     (if (no-repository? result)
-      (let [paths (listing (host/project {:workspace workspace :read-only? true :read-stdout read-paths}
+      (let [paths (listing (host/inspect {:workspace workspace :read-stdout read-paths}
                                          "/usr/bin/find" "-P" "." "-type" "d" "(" "-name" ".?*" "-o"
                                          "-name" "node_modules" "-o" "-name" "target" "-o" "-name" "build"
                                          "-o" "-name" "dist" ")" "-prune" "-o" "-type" "f" "-print0"))]

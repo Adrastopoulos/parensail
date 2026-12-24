@@ -19,7 +19,9 @@
         tracked (io/file root "tracked")]
     (try
       (is (nil? (project/status root)))
+      (is (nil? (project/revision root)))
       (git "init" "-q" "-b" "topic/status")
+      (is (nil? (project/revision root)))
       (is (= {:branch "topic/status" :changed 0} (project/status root)))
       (spit (io/file root ".gitignore") "ignored\n")
       (spit (io/file root "ignored") "skip")
@@ -29,6 +31,7 @@
       (is (= 3 (:changed (project/status root))))
       (git "commit" "-qm" "initial")
       (git "checkout" "-q" "--detach")
+      (is (= (git "rev-parse" "HEAD") (project/revision root)))
       (let [id (subs (git "rev-parse" "HEAD") 0 7)]
         (is (= {:branch id :changed 0} (project/status root)))
         (git "mv" old "new")
@@ -46,7 +49,7 @@
 (deftest streamed-status
   (let [output (atom nil)
         header "# branch.oid (initial)\u0000# branch.head main\u0000"]
-    (with-redefs [host/project
+    (with-redefs [host/inspect
                   (fn [{:keys [read-stdout]} & args]
                     (let [data (if (some #{"config"} args) "core.bare\u0000" @output)]
                       {:exit 0 :stdout (read-stdout (java.io.ByteArrayInputStream. (.getBytes data "UTF-8")))}))]
