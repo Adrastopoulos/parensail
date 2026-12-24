@@ -3,9 +3,59 @@
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.host :as host]
             [parensail.project :as project])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
+
+(deftest workspace-status-counts-changed-paths-on-unborn-and-detached-heads
+  (let [root (.toFile (Files/createTempDirectory "status" (make-array FileAttribute 0)))
+        git (fn [& args]
+              (let [{:keys [exit out err]} (apply sh "git" "-c" "user.name=Test" "-c" "user.email=test@example.org"
+                                                  (concat args [:dir root]))]
+                (is (zero? exit) err)
+                (str/trim out)))
+        old "? old\nname"
+        tracked (io/file root "tracked")]
+    (try
+      (is (nil? (project/status root)))
+      (git "init" "-q" "-b" "topic/status")
+      (is (= {:branch "topic/status" :changed 0} (project/status root)))
+      (spit (io/file root ".gitignore") "ignored\n")
+      (spit (io/file root "ignored") "skip")
+      (spit (io/file root old) "rename me")
+      (spit tracked "first")
+      (git "add" ".")
+      (is (= 3 (:changed (project/status root))))
+      (git "commit" "-qm" "initial")
+      (git "checkout" "-q" "--detach")
+      (let [id (subs (git "rev-parse" "HEAD") 0 7)]
+        (is (= {:branch id :changed 0} (project/status root)))
+        (git "mv" old "new")
+        (spit tracked "staged")
+        (git "add" "tracked")
+        (spit tracked "also unstaged")
+        (spit (io/file root ".gitignore") "ignored\nother\n")
+        (io/make-parents root "dir/a")
+        (doseq [name ["dir/a" "dir/b\n雪"]] (spit (io/file root name) ""))
+        (is (= {:branch id :changed 5} (project/status root))))
+      (git "config" "filter.example.clean" "false")
+      (is (nil? (project/status root)))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest streamed-status
+  (let [output (atom nil)
+        header "# branch.oid (initial)\u0000# branch.head main\u0000"]
+    (with-redefs [host/project
+                  (fn [{:keys [read-stdout]} & args]
+                    (let [data (if (some #{"config"} args) "core.bare\u0000" @output)]
+                      {:exit 0 :stdout (read-stdout (java.io.ByteArrayInputStream. (.getBytes data "UTF-8")))}))]
+      (reset! output (str header "2 R. new\u0000? old\u00001 MM file\u0000u UU conflict\u0000"
+                          (.repeat "? untracked\u0000" 100001)))
+      (is (= {:branch "main" :changed 100004} (project/status ".")))
+      (doseq [partial ["? partial" "2 R. new\u0000"]]
+        (reset! output (str header partial))
+        (is (nil? (project/status ".")))))))
 
 (deftest literal-search-in-checkouts-and-exports-respects-ignore-rules-and-workspace-boundaries
   (let [root (.toFile (Files/createTempDirectory "grep" (make-array FileAttribute 0)))
@@ -59,6 +109,7 @@
     (try
       (is (zero? (:exit (sh "git" "init" "--quiet" :dir root))))
       (doseq [path paths] (spit (io/file root path) ""))
+      (is (= 1150 (:changed (project/status root))))
       (is (= paths (project/candidates root)))
       (is (= paths (:untracked (project/diff root nil))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))

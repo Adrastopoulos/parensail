@@ -1,7 +1,15 @@
 (ns parensail.config-test
   (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is]]
-            [parensail.config :as config]))
+            [clojure.test :refer [deftest is testing]]
+            [parensail.config :as config])
+  (:import [java.io File]))
+
+(defn- read-edn [text]
+  (let [file (File/createTempFile "parensail-config" ".edn")]
+    (try
+      (spit file text)
+      (config/read-config (.getPath file))
+      (finally (.delete file)))))
 
 (deftest credentials-for-the-environment-endpoint-never-follow-a-profile-switch
   (let [env {"PARENSAIL_API_KEY" "env-only" "PARENSAIL_BASE_URL" "https://example.org/v1"
@@ -21,6 +29,30 @@
     (is (= "chosen" (:model (profile {:model "chosen"}))))
     (is (thrown? Exception (connection {:provider "missing"})))
     (is (thrown? Exception (config/connection-options (profile {:provider "b"}) {})))))
+
+(deftest a-context-window-belongs-to-one-exact-model-of-the-active-provider
+  (let [config (read-edn (pr-str {:provider :a :model "shared"
+                                  :context-windows {"shared" 100000 "vendor/top" 50000}
+                                  :providers {:a {:base-url "http://localhost:1/v1" :context-windows {"shared" 32768}}
+                                              :b {:base-url "http://localhost:2/v1" :context-windows {"only-b" 8192}}}}))
+        window (fn [provider model]
+                 (config/context-window (config/settings config {:provider provider} {}) model))]
+    (is (= 32768 (window "a" "shared")))
+    (is (= 100000 (window "b" "shared")))
+    (is (= 50000 (window "a" "vendor/top")))
+    (is (= 8192 (window "b" "only-b")))
+    (doseq [model ["only-b" "top" "shared-latest" "SHARED" :shared "" nil]]
+      (is (nil? (window "a" model)) (pr-str model)))
+    (is (nil? (config/context-window (config/settings {} {} {}) "shared")))))
+
+(deftest malformed-context-windows-are-rejected-in-every-provider
+  (doseq [windows ["nil" "128000" "[\"m\" 128000]" "{:m 128000}" "{m 128000}" "{\"m\" 0}" "{\"m\" -1}"
+                   "{\"m\" 128000.0}" "{\"m\" \"128k\"}" "{\"m\" nil}" "{\"m\" 9223372036854775808}"]
+          config [(str "{:context-windows " windows "}")
+                  (str "{:provider :a :providers {:a {} :b {:context-windows " windows "}}}")]]
+    (testing config
+      (is (thrown-with-msg? Exception #":context-windows" (read-edn config)))))
+  (is (= {:context-windows {}} (read-edn "{:context-windows {}}"))))
 
 (deftest discovery-home-is-absolute-and-optional
   (let [home (.getAbsoluteFile (io/file "synthetic-home"))

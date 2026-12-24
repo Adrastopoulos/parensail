@@ -6,6 +6,26 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+(deftest two-far-apart-changes-remain-reviewable-without-workspace-snapshots
+  (let [root (.toFile (Files/createTempDirectory "review" (make-array FileAttribute 0)))
+        events (atom []) file (io/file root "item")]
+    (try
+      (spit file (str "old head\n" (.repeat "unchanged\n" 50) "old tail\n"))
+      (with-open [worker (repl/start root {:event! #(swap! events conj %)})]
+        (let [call #(repl/evaluate worker %)]
+          (call "(file/edit \"item\" [[\"old head\" \"new head\"] [\"old tail\" \"new tail\"]])")
+          (is (= [1 52] (mapv :line (:hunks (first @events)))))
+          (is (= [2 2] ((juxt :added :removed) (first @events))))
+          (call "(file/edit \"item\" \"new head\" \"revised head\")")
+          (let [patch (call "(print (file/changes \"item\"))")]
+            (is (str/includes? patch "-old head"))
+            (is (str/includes? patch "+revised head"))
+            (is (str/includes? patch "+new tail"))
+            (is (not (str/includes? patch "-unchanged"))))
+          (is (= ["item"] (vec (.list root))))
+          (is (= "true" (call "(and (str/ends-with? (str (io/file \"item\")) \"item\") (not (.startsWith (System/getProperty \"java.io.tmpdir\") (System/getProperty \"user.dir\"))))")))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest exact-replacement-preserves-existing-work-modes-and-reports-real-lines
   (let [root (.toFile (Files/createTempDirectory "edit" (make-array FileAttribute 0)))
         file (io/file root "run")

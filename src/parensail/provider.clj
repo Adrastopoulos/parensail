@@ -109,9 +109,7 @@
                 (try (read-json body) (catch ExceptionInfo _ nil))
                 {:status status}))))))
 
-(defn models
-  "Returns the sorted model IDs that the endpoint lists."
-  [connection]
+(defn- model-entries [connection]
   (->> (iteration
         (fn [cursor]
           (with-open [body (open connection
@@ -125,8 +123,31 @@
         :vf :data
         ;; Only the Anthropic list has pages.
         :kf #(when (:has_more %) (:last_id %)))
-       (into [] (comp cat (keep :id)))
-       sort))
+       (into [] cat)))
+
+(defn models
+  "Returns the sorted model IDs that the endpoint lists."
+  [connection]
+  (sort (keep :id (model-entries connection))))
+
+;; Each field counts prompt and output together. max_tokens limits only the
+;; output, and max_input_tokens only the prompt, so neither is a context window.
+(def ^:private context-window-paths
+  [[:context_window] [:context_length] [:max_context_length] [:max_model_len]
+   [:top_provider :context_length]])
+
+(defn catalog
+  "Returns the listed models as {:id string :context-window tokens} maps, sorted
+  by unique ID. A model without a reported context window has no :context-window.
+  When the endpoint reports different windows for one ID, the smallest one holds."
+  [connection]
+  (->> (for [{:keys [id] :as entry} (model-entries connection)
+             :when (and (string? id) (not (str/blank? id)))]
+         {id (filterv pos-int? (map #(get-in entry %) context-window-paths))})
+       (apply merge-with into (sorted-map))
+       (mapv (fn [[id windows]]
+               (cond-> {:id id}
+                 (seq windows) (assoc :context-window (apply min windows)))))))
 
 (defn- next-event [^BufferedReader reader]
   ;; A stream that ends inside an event did not complete it.

@@ -30,6 +30,12 @@
         (doseq [key [:tool-history-chars :answer-history-chars :command-timeout-seconds]]
           (when (and (contains? config key) (not (pos-int? (get config key))))
             (throw (ex-info (str "Expected a positive integer for " key ".") {}))))
+        (when-not (or (nil? (:providers config)) (map? (:providers config)))
+          (throw (ex-info "Expected :providers to be a map of profiles." {})))
+        (doseq [scope (cons config (vals (:providers config)))
+                :let [windows (:context-windows scope {})]]
+          (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
+            (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
         (if-let [init (:init-file config)]
           (assoc config :init (slurp (io/file (.getParentFile (.getAbsoluteFile file)) init)))
           config))
@@ -56,6 +62,13 @@
            :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))
            :effort (or (:effort opts) (env "PARENSAIL_EFFORT") (:effort profile) (:effort config)))))
+
+(defn context-window
+  "Returns the configured context window of exactly this model ID in tokens, or
+  nil. The active provider profile takes precedence over the top level."
+  [settings model]
+  (or (get-in settings [:profile :context-windows model])
+      (get-in settings [:context-windows model])))
 
 (defn connection-options [{:keys [profile provider]} env]
   (let [{:keys [protocol base-url api-key-env]} profile

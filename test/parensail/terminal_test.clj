@@ -1,5 +1,6 @@
 (ns parensail.terminal-test
   (:require [clojure.test :refer [deftest is]]
+            [parensail.builtins :as builtins]
             [parensail.commands :as commands]
             [parensail.editor :as editor]
             [parensail.interaction :as interaction]
@@ -21,11 +22,13 @@
       (.setSize term (Size. 80 24))
       (.enterRawMode term)
       (let [choices (atom [])
-            suggest #(commands/completions false % {:models (constantly ["example-1" "other"])
-                                                    :recent recent
-                                                    :files files})
-            ui {:terminal term :input (editor/create term suggest #(swap! choices conj %) shortcut!)
-                :prompt (atom "› ") :activity (atom nil)}
+            registry (commands/registry builtins/all false)
+            suggest #(commands/completions registry % {:models (constantly ["example-1" "other"])
+                                                       :recent recent
+                                                       :files files})
+            panel (atom nil)
+            ui {:terminal term :input (editor/create term suggest #(swap! choices conj %) shortcut! panel)
+                :prompt (atom nil) :panel panel :activity (atom nil)}
             send! (fn [^String text] (.processInputBytes term (.getBytes text StandardCharsets/UTF_8)))]
         (f (assoc ui :output output) send! choices)))))
 
@@ -91,6 +94,19 @@
       (send! "/model exa\t\r")
       (is (= ["/model" "example-1"] (commands/parse (terminal/prompt! ui)))))))
 
+(deftest enter-on-a-prefix-does-not-run-a-command-or-lose-a-required-argument
+  (with-console
+    (fn [ui send! _]
+      (doseq [[input expected] [["/ex\033[D\033[C\r\025keep working" [nil "keep working"]]
+                                ["/stop" ["/stop"]]
+                                ["/sta\r" ["/status"]]
+                                ["/fi\033[B\rvalue" ["/find" "value"]]
+                                ["/search\rtwo words" ["/search" "two words"]]
+                                ["/mo\rex\t" ["/model" "example-1"]]
+                                ["/model" ["/model"]]]]
+        (send! (str input "\r"))
+        (is (= expected (commands/parse (terminal/prompt! ui))))))))
+
 (deftest menu-navigation-commits-only-selected-commands-and-keeps-file-mentions-in-the-draft
   (with-console
     (fn [ui send! _]
@@ -140,6 +156,38 @@
 
 (deftest remote-text-cannot-clear-or-rewrite-the-terminal
   (is (= "busy�[2J�" (terminal/display "busy\033[2J\r"))))
+
+(deftest the-keyboard-queue-path-does-not-run-input-or-trigger-inside-bracketed-paste
+  (with-picker nil (constantly []) (fn [action] (case action :chat? true :dequeue "/queue last request" nil))
+    (fn [ui send! _]
+      (send! "do this next\021")
+      (is (= "/queue do this next" (terminal/prompt! ui)))
+      (send! "\033[1;3A!\r")
+      (is (= "/queue last request!" (terminal/prompt! ui)))
+      (send! "new\033[1;3A draft\r")
+      (is (= "new draft" (terminal/prompt! ui)))
+      (send! "\033[200~hold \021 submit\033[201~\r")
+      (is (= "hold \021 submit" (terminal/prompt! ui))))))
+
+(deftest a-failed-command-shows-the-final-assertion-even-after-a-long-traceback
+  (with-console
+    (fn [ui _ _]
+      (terminal/command-result! ui 1 (str "Traceback\n" (.repeat "deep stack\n" 1000)
+                                          "assert price == 179\nAssertionError\n"))
+      (is (re-find #"exit 1.*AssertionError" (str (:output ui))))
+      (is (re-find #"assert price == 179" (str (:output ui)))))))
+
+(deftest leaving-history-search-or-typing-an-unbound-meta-key-does-not-cancel-a-turn
+  (let [interrupts (atom 0)]
+    (with-picker nil (constantly []) #(when (= % :escape) (swap! interrupts inc))
+      (fn [ui send! _]
+        (send! "previous answer\r")
+        (is (= "previous answer" (terminal/prompt! ui)))
+        (send! "\022prev\033\005!\r")
+        (is (= "previous answer!" (terminal/prompt! ui)))
+        (send! "retain \033mthis draft\r")
+        (is (= "retain this draft" (terminal/prompt! ui)))
+        (is (zero? @interrupts))))))
 
 (deftest compact-traces-fit-the-terminal-and-preserve-the-full-cell
   (with-console
@@ -202,7 +250,7 @@
 
 (deftest approval-pauses-work-and-shows-code-even-in-quiet-mode
   (with-console
-    (fn [ui _ _]
+    (fn [ui send! _]
       (let [pending (atom nil)
             {:keys [approve event!] :as app} (interaction/begin ui pending {:trace "quiet"})
             activity (:activity ui)
@@ -219,7 +267,9 @@
                 (let [state (deref waiting 3000 nil)]
                   (is (= "Cell approval" (:phase state)))
                   (is (= 0 (:cells state)))
-                  (is (= 1 (count (re-seq #"inc 1234" (str (:output ui))))))
+                  (send! "/status\r")
+                  (is (= "/status" (terminal/prompt! ui)))
+                  (is (re-find #"inc 1234" (str (:output ui))))
                   (is (interaction/decide! pending nil true))
                   (is (true? (deref answer 3000 nil)))
                   (is (nil? (:paused @activity)))
@@ -244,7 +294,7 @@
                                 [["a" "c"] "\t" "@"]
                                 [[] "\r" "@"]]]
     (let [files (atom ["a" "b"])]
-      (with-picker nil #(deref files) (fn [_] (reset! files fresh))
+      (with-picker nil #(deref files) (fn [action] (when (= :trace action) (reset! files fresh)))
         (fn [ui send! _]
           (send! (str "Check @\033[B\024" key "next\r"))
           (is (= (str "Check " expected "next") (terminal/prompt! ui))))))))

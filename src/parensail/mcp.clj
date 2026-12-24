@@ -1,7 +1,8 @@
 (ns parensail.mcp
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [clojure.walk :as walk])
   (:import [io.modelcontextprotocol.client McpAsyncClient McpClient]
            [io.modelcontextprotocol.client.transport HttpClientStreamableHttpTransport ServerParameters]
            [io.modelcontextprotocol.json McpJsonDefaults McpJsonMapper TypeRef]
@@ -155,16 +156,25 @@
       (swap! connections dissoc server)))
   (disconnect connection))
 
-(defn- failure [server {:keys [token-env env]} e]
+(defn redact
+  "Remove configured environment values before an MCP response leaves the host,
+  including after parsing a structured result embedded in a text block."
+  [{:keys [token-env env]} response]
+  (let [values (->> (cond-> (vals env) token-env (conj token-env))
+                    (keep #(System/getenv %)) (remove str/blank?) (sort-by count >))]
+    (if (seq values)
+      (walk/postwalk (fn [x]
+                       (if (string? x)
+                         (reduce #(str/replace %1 %2 "[redacted]") x values)
+                         x)) response)
+      response)))
+
+(defn- failure [server config e]
   (let [cause (McpError/findRootCause e)
         message (cond (instance? TimeoutException cause) "The server did not answer in time."
                       (ex-message cause) (ex-message cause)
                       :else (.getSimpleName (class cause)))
-        secrets (->> (cond-> (vals env) token-env (conj token-env))
-                     (map #(System/getenv %))
-                     (remove str/blank?)
-                     (sort-by count >))
-        message (reduce #(str/replace %1 %2 "[redacted]") message secrets)]
+        message (redact config message)]
     ;; The cause can hold the request headers, so do not attach it.
     (ex-info (str "MCP server " server ": " (subs message 0 (min 4000 (count message))))
              {:server server})))

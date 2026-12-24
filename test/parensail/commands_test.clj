@@ -1,32 +1,38 @@
 (ns parensail.commands-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.commands :as commands]))
+            [parensail.builtins :as builtins]
+            [parensail.commands :as commands]
+            [parensail.mention :as mention]
+            [parensail.sessions :as sessions]))
+
+(def ^:private chat (commands/registry builtins/all false))
+(def ^:private direct (commands/registry builtins/all true))
 
 (deftest overview-and-menu-cover-the-same-commands
-  (doseq [direct? [true false]]
-    (let [overview (commands/help direct? nil)
-          menu (commands/completions direct? "/" {})]
+  (doseq [registry [direct chat]]
+    (let [overview (commands/help registry nil)
+          menu (commands/completions registry "/" {})]
       (is (<= (count (str/split-lines overview)) 8))
       (is (= (set (map first menu)) (set (re-seq #"/\w+" overview))))
       (is (every? (complement str/blank?) (map second menu))))))
 
 (deftest completion-matches-prefixes-but-help-matches-exact-names
-  (let [choices (into {} (commands/completions false "/model" {}))
-        detail (commands/help false "model")]
+  (let [choices (into {} (commands/completions chat "/model" {}))
+        detail (commands/help chat "model")]
     (is (= #{"/model" "/models"} (set (keys choices))))
     (is (every? (complement str/blank?) (vals choices)))
-    (is (= detail (commands/help false "/model")))
+    (is (= detail (commands/help chat "/model")))
     (is (str/includes? detail "/model [ID]"))
     (is (str/includes? detail (choices "/model")))
     (is (not (str/includes? detail "/models")))
-    (is (re-find #"(?i)unknown" (commands/help false "mod")))))
+    (is (re-find #"(?i)unknown" (commands/help chat "mod")))))
 
 (deftest direct-repl-excludes-chat-commands-and-arguments
-  (is (seq (commands/completions true "/sta" {})))
-  (is (re-find #"(?i)unknown" (commands/help true "model")))
+  (is (seq (commands/completions direct "/sta" {})))
+  (is (re-find #"(?i)unknown" (commands/help direct "model")))
   (doseq [prefix ["/mod" "/model " "/resume "]]
-    (is (empty? (commands/completions true prefix {})))))
+    (is (empty? (commands/completions direct prefix {})))))
 
 (deftest exit-shortcuts-are-commands-not-prompts
   (doseq [input ["exit" "quit" "/exit" "/quit"]]
@@ -43,7 +49,7 @@
                          :updated-at 3000 :title "Something else"})
                       [newer older])
         options {:recent (constantly items)}
-        matches #(commands/completions false (str "/resume " %) options)]
+        matches #(commands/completions chat (str "/resume " %) options)]
     (is (= 27 (count (matches ""))))
     (is (= (map :id [newer older]) (map first (matches "  INVOICE rounding  "))))
     (is (= (map :id [newer older]) (map first (matches "ABcdEF01"))))
@@ -51,23 +57,23 @@
     (is (= [(:id older)] (map first (matches "[v2].*"))))
     (is (empty? (matches "invoice.*rounding")))
     (is (empty? (matches "bcdef01")))
-    (is (= (commands/sessions [older]) (str "abcdef01  " (second (first (matches "[v2]"))))))
+    (is (= (sessions/listing [older]) (str "abcdef01  " (second (first (matches "[v2]"))))))
     (is (str/includes? (second (last (matches "invoice"))) "[interrupted] Fix Invoice Rounding"))
     (is (not (str/includes? (second (first (matches "invoice"))) "[interrupted]")))
-    (is (empty? (commands/completions true "/resume invoice" options)))
-    (is (empty? (commands/completions false "/resume invoice" {:recent (constantly nil)})))
-    (is (empty? (commands/completions false "/resume invoice" {})))))
+    (is (empty? (commands/completions direct "/resume invoice" options)))
+    (is (empty? (commands/completions chat "/resume invoice" {:recent (constantly nil)})))
+    (is (empty? (commands/completions chat "/resume invoice" {})))))
 
 (deftest trailing-file-mentions
-  (is (= {:start 0 :query "src"} (commands/mention "@src")))
-  (is (= {:start 3 :query "src/a b"} (commands/mention "🔎\n@\"src/a b")))
+  (is (= {:start 0 :query "src"} (mention/active "@src")))
+  (is (= {:start 3 :query "src/a b"} (mention/active "🔎\n@\"src/a b")))
   (let [path "a \"quote\" and \\backslash"]
-    (is (= {:start 0 :query path} (commands/mention (str "@" (apply str (butlast (pr-str path))))))))
+    (is (= {:start 0 :query path} (mention/active (str "@" (apply str (butlast (pr-str path))))))))
   (doseq [line ["x@y" "hello a@b.com" "/resume @src" "  /resume @src" "@a now" "@a " "@\"a b\"" "@\"a b\" next"]]
-    (is (nil? (commands/mention line)))))
+    (is (nil? (mention/active line)))))
 
 (deftest file-ranking-precedes-the-menu-limit
   (let [paths (concat (for [i (range 150)] (str i "/a[1]x")) ["[1]/readme" "dir/[1]" "[1]"])
-        options (commands/completions false "read @[1]" {:files (constantly paths)})]
+        options (commands/completions chat "read @[1]" {:files (constantly paths)})]
     (is (= 100 (count options)))
     (is (= ["@[1]" "@dir/[1]" "@[1]/readme"] (mapv first (take 3 options))))))

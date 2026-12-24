@@ -67,6 +67,8 @@
               files/*changed!* #(when (identical? owner (Thread/currentThread))
                                   (wire/send! out ["edit" %]))]
       (alias 'file 'parensail.repl.files)
+      (alias 'str 'clojure.string)
+      (alias 'io 'clojure.java.io)
       (refer 'clojure.java.shell :only '[sh])
       (install! in out (wire/receive! in))
       (main/repl :prompt (constantly nil)

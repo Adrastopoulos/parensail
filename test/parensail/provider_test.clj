@@ -84,6 +84,47 @@
       (is (= ["GET /v1/models" "GET /v1/models?after_id=b%2F1"] (map :target @requests)))
       (is (= [api-key api-key] (map #(get-in % [:headers "x-api-key"]) @requests))))))
 
+(deftest the-catalog-reports-only-context-windows-that-the-endpoint-states
+  (let [entries [{:id "window" :context_window 200000 :max_tokens 8192}
+                 {:id "length" :context_length 131072}
+                 {:id "max-length" :max_context_length 32768}
+                 {:id "served-length" :max_model_len 4096}
+                 {:id "narrow-route" :context_length 1000000 :top_provider {:context_length 262144}}
+                 {:id "route-only" :context_length nil :top_provider {:context_length 65536}}
+                 {:id "output-only" :max_tokens 8192 :max_completion_tokens 8192 :top_provider {:max_completion_tokens 8192}}
+                 {:id "input-only" :max_input_tokens 200000}
+                 {:id "malformed" :context_window "128k" :context_length 0 :max_context_length -1
+                  :max_model_len 4096.5 :top_provider "none"}
+                 {:id "overflow" :context_window 9223372036854775808N}
+                 {:id "bare"}]]
+    (with-provider :openai-chat (repeat (respond 200 {} (json/write-str {:data entries})))
+      (fn [connection _]
+        (is (= [{:id "bare"}
+                {:id "input-only"}
+                {:id "length" :context-window 131072}
+                {:id "malformed"}
+                {:id "max-length" :context-window 32768}
+                {:id "narrow-route" :context-window 262144}
+                {:id "output-only"}
+                {:id "overflow"}
+                {:id "route-only" :context-window 65536}
+                {:id "served-length" :context-window 4096}
+                {:id "window" :context-window 200000}]
+               (provider/catalog connection)))
+        (is (= (sort (map :id entries)) (provider/models connection)))))))
+
+(deftest the-catalog-merges-repeated-models-across-pages-and-drops-unusable-ids
+  (let [pages [(respond 200 {} (json/write-str {:data [{:id "b" :context_window 200000} {:id "c"} {:id ""} {:id nil} {:id 7}]
+                                                :has_more true :last_id "c"}))
+               (respond 200 {} (json/write-str {:data [{:id "b" :context_window 100000} {:id "c" :context_window 50000}
+                                                       {:id "a"} "d"]
+                                                :has_more false}))]]
+    (with-provider :anthropic-messages pages
+      (fn [connection requests]
+        (is (= [{:id "a"} {:id "b" :context-window 100000} {:id "c" :context-window 50000}]
+               (provider/catalog connection)))
+        (is (= ["GET /v1/models" "GET /v1/models?after_id=c"] (map :target @requests)))))))
+
 (deftest a-reply-that-is-not-a-model-list-is-an-error-and-not-an-empty-list
   (doseq [body ["<html>" "{}" "[]"]]
     (with-provider :openai-chat [(respond 200 {} body)]
