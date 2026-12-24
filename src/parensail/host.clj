@@ -43,17 +43,17 @@
   (try
     ;; A client-side parser (such as the path picker) needs intact records.
     ;; Keep stderr out of these records; model commands always get bounded text.
-    (let [proc (process/launch! #(.start (.redirectErrorStream builder (nil? read-stdout))))
-          parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
-          output (future (read-output (if parsed (.getErrorStream proc) (.getInputStream proc)) progress!))]
-      (.close (.getOutputStream proc))
+    (let [proc (process/launch! #(.start (.redirectErrorStream builder (nil? read-stdout))))]
       (try
-        (if timeout
-          (when-not (.waitFor proc (long timeout) TimeUnit/SECONDS)
-            (throw (ex-info (str "Command exceeded " timeout " seconds.") {})))
-          (.waitFor proc))
-        (cond-> {:exit (.exitValue proc) :out (deref output 3000 "[output pipe left open]")}
-          parsed (assoc :stdout (deref parsed 3000 nil)))
+        (.close (.getOutputStream proc))
+        (let [parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
+              output (future (read-output (if parsed (.getErrorStream proc) (.getInputStream proc)) progress!))]
+          (if timeout
+            (when-not (.waitFor proc (long timeout) TimeUnit/SECONDS)
+              (throw (ex-info (str "Command exceeded " timeout " seconds.") {})))
+            (.waitFor proc))
+          (cond-> {:exit (.exitValue proc) :out (deref output 3000 "[output pipe left open]")}
+            parsed (assoc :stdout (deref parsed 3000 nil))))
         (finally
           (process/terminate! proc)
           (.close (.getInputStream proc))

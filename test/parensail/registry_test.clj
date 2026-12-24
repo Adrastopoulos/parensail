@@ -23,7 +23,7 @@
   (let [seen (atom []) direct (commands/registry builtins/all true)
         chat (commands/registry builtins/all false)
         app {:registry chat :busy? true :say identity :switch! #(swap! seen conj %)}]
-    (doseq [name ["/new" "/fork" "/resume" "/read" "/reload"]]
+    (doseq [name ["/new" "/fork" "/resume" "/read" "/reload" "/cd"]]
       (commands/dispatch! app name "session"))
     (is (empty? @seen))
     (commands/dispatch! (assoc app :busy? false) "/new" nil)

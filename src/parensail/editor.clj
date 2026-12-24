@@ -96,7 +96,7 @@
                                  span (subs line 0 (:start span))
                                  :else (subs line 0 (inc (max (.lastIndexOf line " ") (.lastIndexOf line "\n")))))]
                     (.clear buf)
-                    (.write buf (str prefix value " "))))]
+                    (.write buf (str prefix value (when-not (:directory? opts) " ")))))]
     (doseq [[key step action default] [["A" -1 :older LineReader/UP_LINE_OR_HISTORY]
                                        ["B" 1 :newer LineReader/DOWN_LINE_OR_HISTORY]]]
       (bind! keys [(str "\033[" key) (str "\033O" key)]
@@ -113,7 +113,11 @@
                           (vreset! selected nil)))
     (escape! reader keys #(if (seq (options))
                             (vreset! selected {:dismissed (str buf)})
-                            (shortcut! :escape)))
+                            ;; Never merge separate instructions or overwrite a
+                            ;; draft. Submitted inputs also remain in history.
+                            (let [unsent (shortcut! :escape)]
+                              (when (and (string? unsent) (zero? (.length buf)))
+                                (.write buf ^String unsent)))))
     (bind! keys ["\033[1;3A" "\033\033[A" "\033\033OA"]
            #(when (zero? (.length buf))
               (let [message (shortcut! :dequeue)]

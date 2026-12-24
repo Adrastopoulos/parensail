@@ -86,7 +86,7 @@
     (row color? [model accent] [level muted] [(when (pos? gap) (.repeat " " gap)) normal]
          [(when (pos? gap) right) style])))
 
-(defn- top [width {:keys [dir branch changed mode color? activity paused? interrupted? unsaved?]}]
+(defn- top [width {:keys [dir branch changed mode color? activity paused? interrupted? unsaved? scratch?]}]
   (let [mode-name (case mode :read-only "read-only" :auto "auto" :ask "ask" "workspace")
         state (or activity (when interrupted? "interrupted")
                   (when unsaved? (str mode-name " · no history")) mode-name)
@@ -96,7 +96,8 @@
         ref (when (and branch (> budget 22)) (str "  " (fit (safe branch) (min 28 (quot budget 3)))))
         path-width (- budget (cols (str ref)) (count dirty))
         brand (when (>= path-width 36) "Parensail  ")
-        here (directory dir (min 44 (max 1 (- path-width (count brand)))))
+        room (min 44 (max 1 (- path-width (count brand))))
+        here (if scratch? (fit (if (>= room 18) "Scratch · /cd DIR" "Scratch") room) (directory dir room))
         gap (- width 2 (count brand) (cols here) (cols (str ref)) (count dirty) (cols right))]
     (row color? [brand accent] [here (.bold normal)] [ref positive] [dirty warning]
          [(str " " (.repeat "━" (max 0 gap)) " ") muted]

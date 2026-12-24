@@ -1,7 +1,28 @@
 (ns parensail.workbench-test
   (:require [clojure.test :refer [deftest is]]
+            [parensail.project :as project]
             [parensail.provider.http :as http]
             [parensail.workbench :as workbench]))
+
+(deftest closing-the-console-waits-for-the-active-status-read-to-release-its-resources
+  (let [running (promise) stopping (promise) release (promise) closed (promise)
+        bench (workbench/open {:workspace "."} (atom nil) #(deliver closed :late-refresh))]
+    (with-redefs [project/status (fn [_]
+                                   (deliver running true)
+                                   (try @(promise)
+                                        (catch InterruptedException e
+                                          (deliver stopping true)
+                                          (deref release 3000 false)
+                                          (throw e))))]
+      (try
+        ((:workspace! bench))
+        (is (true? (deref running 3000 false)))
+        (future ((:close! bench)) (deliver closed :done))
+        (is (true? (deref stopping 3000 false)))
+        (is (not (realized? closed)))
+        (deliver release true)
+        (is (= :done (deref closed 3000 :timeout)))
+        (finally (deliver release true) ((:close! bench)))))))
 
 (deftest a-transient-catalog-failure-is-recoverable-without-request-spam-on-redraw
   (http/with-provider :openai-chat

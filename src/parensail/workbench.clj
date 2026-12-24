@@ -7,18 +7,28 @@
   (:import [java.util.concurrent ArrayBlockingQueue ThreadPoolExecutor
             ThreadPoolExecutor$DiscardPolicy TimeUnit]))
 
-(defn- workspace-info [workspace refresh!]
+(defn- workspace-info [initial refresh!]
   ;; Each job reads the current worktree, not a snapshot of the triggering
   ;; edit. Keep exactly one pending read if edits arrive during an inspection.
   (let [worker (ThreadPoolExecutor. 0 1 1 TimeUnit/SECONDS (ArrayBlockingQueue. 1)
                                     (.factory (Thread/ofVirtual)) (ThreadPoolExecutor$DiscardPolicy.))
-        status (atom nil)
+        status (atom {:workspace initial :dir (ribbon/path initial)})
         read! (fn []
-                (let [before @status after (project/status workspace)]
-                  (when (and (not (.isShutdown worker)) (not= before after))
-                    (reset! status after)
-                    (refresh!))))]
-    {:state status :refresh! #(.execute worker read!) :close! #(.shutdownNow worker)}))
+                (try
+                  (let [{:keys [workspace] :as before} @status
+                        after (merge (select-keys before [:workspace :dir]) (project/status workspace))]
+                    (when (and (not (.isShutdown worker)) (not= before after)
+                               (compare-and-set! status before after))
+                      (refresh!)))
+                  (catch InterruptedException _ (.interrupt (Thread/currentThread)))))]
+    {:state status
+     :refresh! (fn [dir]
+                 (when-not (= dir (:workspace @status))
+                   (reset! status {:workspace dir :dir (ribbon/path dir)}))
+                 (.execute worker read!))
+     ;; shutdownNow only requests cancellation. Join the process and pipe readers
+     ;; before the launcher shuts down Clojure's future executor.
+     :close! #(do (.shutdownNow worker) (.close worker))}))
 
 (defn- model-info [connection]
   (try
@@ -27,8 +37,7 @@
     (catch clojure.lang.ExceptionInfo e {:error e})))
 
 (defn open [{:keys [connection workspace] :as settings} current refresh!]
-  (let [folder (ribbon/path workspace)
-        direct? (= :repl (:action settings))
+  (let [direct? (= :repl (:action settings))
         repository (workspace-info workspace refresh!)
         closed? (atom false)
         entries (atom nil)
@@ -48,12 +57,13 @@
     {:view (fn []
              (when-let [{:keys [state store policy]} @current]
                (let [{:keys [model effort usage running-effort previous-input interrupted? projection]} @state]
-                 (assoc @(:state repository) :dir folder :model model :effort effort :running-effort running-effort
+                 (assoc @(:state repository) :scratch? (boolean (get-in @current [:settings :scratch-origin]))
+                        :model model :effort effort :running-effort running-effort
                         :input (:input usage) :previous-input previous-input :window (capacity model)
                         :omitted (+ (:omitted-rounds projection 0) (:omitted-answers projection 0))
                         :mode (:mode @policy) :direct? direct? :unsaved? (and (not direct?) (not store))
                         :interrupted? interrupted?))))
-     :workspace! (:refresh! repository)
+     :workspace! #((:refresh! repository) (or (get-in @current [:settings :workspace]) workspace))
      :window capacity
      :discover! (fn []
                   (when (and connection (not @closed?) (not (capacity (:model @(:state @current)))))

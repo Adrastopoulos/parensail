@@ -11,7 +11,8 @@
             [parensail.sandbox :as sandbox]
             [parensail.session :as session]
             [parensail.sessions :as sessions]
-            [parensail.terminal :as term])
+            [parensail.terminal :as term]
+            [parensail.workspace :as workspace])
   (:import [org.jline.terminal TerminalBuilder]))
 
 (def ^:private usage
@@ -21,6 +22,7 @@
 Interactive work runs in the workspace sandbox. Host operations require consent.
 Piped text is one prompt and cannot answer a permission request.
 
+  -C, --workspace DIR   Work in DIR instead of the launch directory
   --model ID            Select a model; --models lists available IDs
   --provider NAME       Select a configured endpoint
   --effort LEVEL        Set reasoning effort
@@ -42,6 +44,9 @@ Piped text is one prompt and cannot answer a permission request.
   --eval FORM           Evaluate one cell and exit
   --acp                 Serve an Agent Client Protocol client over stdio
   --config FILE         Read trusted EDN settings (default ~/.config/parensail/config.edn)
+
+Starting in your home directory or above opens a private scratch folder instead.
+Files there persist. Use /cd DIR for a fresh session in another directory.
 
 Set PARENSAIL_BASE_URL (including API version path), PARENSAIL_MODEL and, if needed,
 PARENSAIL_API_KEY and PARENSAIL_PROTOCOL (openai-chat, openai-responses or anthropic-messages).
@@ -87,13 +92,14 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       "--read-only" (recur (next args) (assoc opts :read-only? true))
       ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
-      "--resume" (if (or (nil? value) (str/starts-with? value "--"))
+      "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
-      ("--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace")
-      (do (when (or (str/blank? value) (str/starts-with? value "--"))
+      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace")
+      (do (when (or (str/blank? value) (= value "-C") (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
+                        ("--workspace" "-C") (assoc opts :directory value)
                         "--persist" (assoc opts :budget (duration/parse value))
                         "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
                         "--read" (update opts :read-paths (fnil conj []) value)
@@ -143,21 +149,24 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
             (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
   (let [env #(System/getenv %)
-        workspace (System/getProperty "parensail.workspace" ".")
+        cwd (System/getProperty "parensail.workspace" ".")
+        location (when-not (#{:help :models :acp} action) (workspace/start cwd (:directory opts)))
         config (config/settings (config/read-config (:config opts)) opts env)
         direct? (or eval (= action :repl))
         tty? (boolean (some-> (System/console) .isTerminal))
         interactive? (and tty? (not prompt) (not eval))
-        settings (assoc (merge config opts) :workspace workspace :tty? tty?
+        settings (assoc (merge config opts location) :tty? tty?
                         :save? (and (not direct?) (not no-history) (or resume interactive? (:budget opts)))
+                        :configured-executables (:executables config)
                         :executables (into (or (:executables config) []) (:executables opts))
-                        :allowed-commands (:allowed-commands opts))]
+                        :allowed-commands (:allowed-commands opts))
+        settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
       (throw (ex-info "Enable search with :web true or a named search provider first." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
       (throw (ex-info "Choose quiet, compact or full for --trace." {})))
     (if (= action :sessions)
-      (println (term/display (sessions/listing (history/recent (assoc settings :workspace (sandbox/workspace workspace))))))
+      (println (term/display (sessions/listing (history/recent settings))))
       (let [connection (when-not direct? (provider/connect (config/connection-options config env)))
             settings (assoc settings :connection connection)]
         (cond
@@ -166,11 +175,11 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                            #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %))
                            :no-history no-history :fork? true
                            :list-sessions (fn [dir]
-                                            (let [cwd (sandbox/workspace (or dir workspace))]
-                                              (map #(assoc % :cwd cwd)
-                                                   (history/recent (assoc settings :workspace cwd))))))
-          interactive? (console/run (assoc settings :workspace (sandbox/workspace workspace))
-                                    (commands/registry builtins/all direct?))
+                                            (let [folder (if dir (sandbox/workspace dir)
+                                                             (:workspace (workspace/start cwd (:directory opts))))]
+                                              (map #(assoc % :cwd folder)
+                                                   (history/recent (assoc settings :workspace folder))))))
+          interactive? (console/run settings (commands/registry builtins/all direct?))
           (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
                               (script settings (term/stdout-stream tty)))
           (or prompt direct?) (script settings nil)
@@ -183,7 +192,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
           restart (System/getProperty "parensail.resume")]
       (cond
         (= :help (:action opts)) (println usage)
-        (= :reload (run (if (seq restart) (assoc (dissoc opts :model) :resume restart) opts)))
+        (= :reload (run (if (seq restart)
+                          (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
+                          opts)))
         (System/exit 75)))
     (catch InterruptedException _
       (binding [*out* *err*] (println "Stopped."))

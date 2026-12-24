@@ -10,7 +10,8 @@
             [parensail.session :as session]
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
-            [parensail.workbench :as workbench]))
+            [parensail.workbench :as workbench]
+            [parensail.workspace :as workspace]))
 
 (defn- resume-info [ui {:keys [state id]}]
   (let [{:keys [messages pending interrupted? model]} @state
@@ -25,7 +26,26 @@
         (term/answer! ui source)
         (when truncated? (term/note! ui (str "  Full reply  /recall #" (count messages))))))))
 
-(defn- resume! [{:keys [ui current settings cells receipt]} selector]
+(defn- activate! [{:keys [ui current cells receipt]} options]
+  ;; Validate and open the replacement before releasing the active session.
+  (let [session (session/open-session options)
+        [old] (reset-vals! current session)]
+    (editor/restore-prompts! (:input ui) (:messages session) (:pending session))
+    (reset! cells (history/recent-cells (:messages session)))
+    (reset! receipt {})
+    (reset! (:inspector ui) nil)
+    ((:close! old))
+    session))
+
+(defn- change-directory! [{:keys [ui bench current] :as app} options]
+  (let [{:keys [model effort]} @(:state @current)
+        {:keys [mode search]} @(:policy @current)
+        session (activate! app (assoc options :model model :effort effort :ask (= mode :ask) :auto (= mode :auto)))]
+    (when (= :off search) (swap! (:policy session) assoc :search :off))
+    ((:workspace! bench))
+    (term/note! ui (str "Workspace: " (ribbon/path (:workspace options))))))
+
+(defn- resume! [{:keys [ui current settings] :as app} selector]
   (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
   (let [old @current
         fork? (= :fork selector)
@@ -43,30 +63,31 @@
       :else
       (let [options (cond-> (assoc settings :resume target)
                       fork? (assoc :fork (:id old) :source ((:fork-snapshot old))))
-            next-session (session/open-session options)]
-        (reset! current next-session)
-        (editor/restore-prompts! (:input ui) (:messages next-session) (:pending next-session))
-        (reset! cells (history/recent-cells (:messages next-session)))
-        (reset! receipt {})
-        ((:close! old))
+            next-session (activate! app options)]
         (cond
           fork? (term/note! ui (str "Forked " (subs (:id old) 0 8) " → " (subs (:id next-session) 0 8) " · fresh REPL"))
           target (resume-info ui next-session)
           :else (term/message! ui "New session."))))))
 
 (defn- dispatch! [{:keys [current ui] :as app} cmd arg]
-  (commands/dispatch!
-   (assoc app :session @current :busy? (interaction/busy? app)
-          :say (partial term/message! ui) :switch! (partial resume! app)
-          :inspect! (partial interaction/inspect! app)
-          :start! (partial interaction/enqueue! app cmd :command))
-   cmd arg))
+  (let [app (assoc app :session @current :settings (:settings @current))
+        inspecting @(:inspection app)]
+    (commands/dispatch!
+     (assoc app :busy? (or (interaction/busy? app) (and inspecting (not (future-done? inspecting))))
+            :say (partial term/message! ui) :switch! (partial resume! app)
+            :change-directory! (partial change-directory! app)
+            :inspect! (partial interaction/inspect! app)
+            :start! (partial interaction/enqueue! app cmd :command))
+     cmd arg)))
 
 (defn- shortcut! [client action]
   (when-let [{:keys [ui cells direct?] :as app} @client]
     (or (when (or (not direct?) (#{:back :forward} action))
           (term/inspect! ui @cells action))
-        (when (= action :escape) (interaction/stop! app))
+        (when (= action :escape)
+          (let [unsent (interaction/dequeue! app)]
+            (interaction/stop! app)
+            unsent))
         (when-not direct?
           (case action
             :chat? true
@@ -103,13 +124,21 @@
                     result))]
     #(deref (force options) 0 [])))
 
-(defn- suggestions [registry pending current bench recent files]
+(defn- directory-picker [settings client]
+  (let [base (or (:scratch-origin settings) (:workspace settings))
+        active (volatile! nil)]
+    (fn [prefix]
+      (when-not (= prefix (:prefix @active))
+        (vreset! active {:prefix prefix :load (lazy-options #(workspace/directories base prefix) client)}))
+      ((:load @active)))))
+
+(defn- suggestions [registry pending current bench recent files directories]
   (fn [line]
     (let [{:keys [state skills web-results]} @current]
       (commands/completions
        registry line
        {:pending (:token @pending) :skills skills :sources @web-results
-        :recent #(force @recent)
+        :recent #(force @recent) :directories #(@directories %)
         :files (when files #(@files)) :models (:models bench)
         :model-details (fn [id]
                          (str (when (= id (:model @state)) "current  ")
@@ -123,8 +152,10 @@
         bench (workbench/open settings current #(when-let [ui (:ui @shortcuts)] (term/refresh! ui)))
         recent (atom nil)
         files (atom nil)
-        refresh-files! #(reset! files (lazy-options (fn [] (project/candidates (:workspace settings))) shortcuts))
-        suggest (suggestions registry pending current bench recent (when-not direct? files))]
+        directories (atom nil)
+        refresh-files! #(let [root (:workspace (:settings @current))]
+                          (reset! files (lazy-options (fn [] (project/candidates root)) shortcuts)))
+        suggest (suggestions registry pending current bench recent (when-not direct? files) directories)]
     (with-open [ui (term/open suggest #(interaction/decide! pending nil %) (partial shortcut! shortcuts) (:view bench))]
       (let [client (interaction/begin ui pending settings)
             emit! (:event! client)
@@ -136,7 +167,7 @@
                                          :status (when (= "Thinking" (:text event)) ((:discover! bench)))
                                          nil)
                                        (emit! event))})
-            app (assoc client :settings settings :current current :bench bench :registry registry :direct? direct?)]
+            app (assoc client :current current :bench bench :registry registry :direct? direct?)]
         (try
           (let [session (session/open-session settings)]
             (reset! current session)
@@ -149,7 +180,9 @@
               (resume-info ui session)))
           (loop []
             ;; One snapshot per editable line, never a directory read on redraw.
-            (reset! recent (delay (when (:save? settings) (vec (history/recent settings)))))
+            (let [active (:settings @current)]
+              (reset! recent (delay (when (:save? active) (vec (history/recent active)))))
+              (reset! directories (directory-picker active shortcuts)))
             (refresh-files!)
             (let [input (term/prompt! ui)
                   outcome (try (submit! app input)
