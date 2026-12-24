@@ -5,10 +5,10 @@
             [parensail.repl.host :as repl])
   (:import [java.util.concurrent CancellationException ExecutionException]))
 
-(defn- review [{:keys [connection workspace guidance guidance-ops]} model task]
-  (with-open [worker (repl/start workspace {:read-only? true :operations guidance-ops})]
+(defn- review [{:keys [connection workspace guidance inspection-ops]} model task]
+  (with-open [worker (repl/start workspace {:read-only? true :operations inspection-ops})]
     (let [session {:connection connection :workspace workspace :model model
-                   :guidance guidance :operations guidance-ops
+                   :guidance guidance :operations inspection-ops
                    :read-only? true :turn-limit 12 :emit (constantly nil)
                    :evaluate (fn [code _] (repl/evaluate worker code))}]
       (:content (peek (agent/turn session (agent/initial-history session) task))))))

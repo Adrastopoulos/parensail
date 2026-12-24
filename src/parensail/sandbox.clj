@@ -44,6 +44,20 @@
       (refuse "it is too broad. Name a file or directory that does not contain your home or the workspace."))
     (str real)))
 
+(defn executable
+  "Validate a user-nominated executable outside the workspace. Returns its real path."
+  [dir path]
+  (when-not (and (string? path) (not (str/includes? path ":")) (not (str/includes? path "\u0000"))
+                 (or (str/starts-with? path "/") (str/starts-with? path "~/")))
+    (throw (ex-info "Expected an absolute or ~/ executable path without colons." {})))
+  (let [root (workspace dir)
+        real (read-path root path)
+        file (io/file real)]
+    (when (or (str/includes? real ":") (.startsWith (.toPath file) ^String root)
+              (not (.isFile file)) (not (.canExecute file)))
+      (throw (ex-info "Expected an executable file outside the workspace without colons." {})))
+    real))
+
 (defn- developer-tools
   "The platform's Git and Python. Their /usr/bin stubs need a developer service
   unavailable to the sandbox."
@@ -104,10 +118,11 @@
 (def ^:private developer (delay (developer-tools)))
 (def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
 
-(defn- builder [root {:keys [read-paths read-only?]} scratch argv]
+(defn- builder [root {:keys [read-paths read-only? executables]} scratch argv]
   ;; Only the launcher chooses the Clojure distribution and prepared libraries. A
   ;; project or tool request must never nominate a directory for an implicit grant.
   (let [cli (System/getProperty "parensail.clojure")
+        executables (when-not read-only? executables)
         private (pointer (io/file root) ".git" "gitdir: ")
         readable (concat classpath
                          (:readable @developer)
@@ -116,25 +131,33 @@
                            (map #(io/file cli %) ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
                          (linked-metadata (io/file root) private)
                          read-paths)
+        ;; Executables are always literal grants, never directory subpaths.
+        readable-count (count readable)
+        files (concat readable executables)
+        bins (concat [(str jdk "/bin")]
+                     (when cli [(str cli "/bin")])
+                     (some-> (:bin @developer) list)
+                     ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]
+                     (map #(.getParent (io/file %)) executables))
         grants (map-indexed (fn [i file]
                               (format "(allow file-read* (%s (param \"READ%d\")))"
-                                      (if (.isDirectory (io/file file)) "subpath" "literal") i))
-                            readable)
+                                      (if (and (< i readable-count) (.isDirectory (io/file file)))
+                                        "subpath" "literal") i))
+                            files)
         profile (str profile-source (str/join "\n" grants)
                      (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))"))
         command (concat ["/usr/bin/sandbox-exec" "-D" (str "WORKSPACE=" root) "-D" (str "JDK=" jdk)
                          "-D" (str "GIT=" (protected-metadata (io/file root) private))
                          "-D" (str "ACCESS=" (if read-only? "read" "write"))]
                         (when scratch ["-D" (str "SCRATCH=" scratch)])
-                        (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) readable)
+                        (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) files)
                         ["-p" profile "--"] argv)
         builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file root)))]
     (doto (.environment builder)
       .clear
       (.put "HOME" (or scratch "/var/empty"))
       (.put "JAVA_HOME" jdk)
-      (.put "PATH" (str jdk "/bin:" (when cli (str cli "/bin:"))
-                        (some-> (:bin @developer) (str ":")) "/usr/bin:/bin:/usr/sbin:/sbin"))
+      (.put "PATH" (str/join File/pathSeparator (distinct bins)))
       (.put "GIT_CONFIG_NOSYSTEM" "1")
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
@@ -171,7 +194,7 @@
            ["/bin/sh" "-c" "chmod -R u+rwx \"$HOME\"; rm -rf \"$HOME\""]))
 
 (defn launch
-  "Starts a worker. The :read-paths come from read-path."
+  "Starts a worker. Validate :read-paths with read-path and :executables with executable."
   [dir access]
   (let [command [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
                  "-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"]]
