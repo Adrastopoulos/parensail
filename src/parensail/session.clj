@@ -145,8 +145,11 @@
 
 (defn open-session
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
-           model-override effort-override] :as settings}]
-  (let [settings (assoc settings :workspace (sandbox/workspace workspace))
+           model-override effort-override fork source] :as settings}]
+  (when (and fork (or resume (not save?)))
+    (throw (ex-info "Fork requires saved history and a new session." {})))
+  (let [settings (assoc (dissoc settings :source :fork) :workspace (sandbox/workspace workspace))
+        branch (when fork (history/fork-state settings fork source))
         guidance (when connection (guidance/discover settings))
         settings (assoc settings :guidance (:instructions guidance)
                         :executables (when-not read-only?
@@ -166,7 +169,7 @@
                         (try (.close ^Closeable clients)
                              (finally (when store (.close ^Closeable store)))))))]
     (try
-      (let [snapshot (:snapshot store)
+      (let [snapshot (or branch (:snapshot store))
             meter (atom (or (:activity snapshot) {}))
             authorize! (partial permissions/authorize! policy
                                 (fn [action] (activity/during meter :approval #(approve action))))
@@ -204,5 +207,8 @@
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when (:init settings) (worker! session))
-        (assoc session :prompt! #(prompt! session % (:budget settings))))
+        (when branch (checkpoint! session {}))
+        (assoc session :prompt! #(prompt! session % (:budget settings))
+               :fork-snapshot #(assoc (select-keys @state [:messages :model :effort :pending :interrupted?])
+                                      :workspace (:workspace settings) :id (:id session))))
       (catch Exception e (close!) (throw e)))))

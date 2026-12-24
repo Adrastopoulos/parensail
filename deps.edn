@@ -9,7 +9,8 @@
         org.jline/jline-terminal-ffm    {:mvn/version "4.7.1"}
         io.modelcontextprotocol.sdk/mcp {:mvn/version "2.2.1"}}
  :aliases
- {:installed {:extra-paths ["classes"]}
+ {:compile {:extra-paths ["classes"]}
+  :installed {:replace-paths ["parensail.jar"]}
   :run  {:main-opts ["-m" "parensail.main"]
          :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-Dorg.jline.utils.disableAlternateCharset=true"]}
   :test {:extra-paths ["test"]

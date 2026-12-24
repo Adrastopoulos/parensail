@@ -255,6 +255,17 @@
       (catch IOException e
         (throw (ex-info (str "Unable to open session storage: " e) {} e))))))
 
+(defn fork-state
+  "Copy only what could be recovered from a journal in the same workspace.
+  A live session already owns the file lock; inactive sources are locked here."
+  [{:keys [workspace] :as settings} id source]
+  (when (and source (or (not= (:workspace source) workspace) (not= id (:id source))))
+    (throw (ex-info "No such session in this workspace." {:not-found true})))
+  (let [snapshot (or source (with-open [store (open-session settings id)] (:snapshot store)))]
+    (-> (select-keys snapshot [:model :effort :pending :interrupted?])
+        (assoc :messages (if source (mapv #(with-meta (message %) nil) (:messages source))
+                             (:messages snapshot))))))
+
 (defn- common-prefix [previous messages]
   ;; Equal lengths or a shared last message don't rule out an earlier edit.
   (if (identical? previous messages)
