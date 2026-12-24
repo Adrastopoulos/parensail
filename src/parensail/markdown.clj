@@ -96,6 +96,10 @@
 (defn- wrap [text width]
   (into [] (mapcat #(fill % width)) (slice text Integer/MAX_VALUE)))
 
+(defn literal-lines [source width]
+  ;; An approval must not lose spaces or indentation at soft word boundaries.
+  (mapv str (slice (styled source) (max 1 width))))
+
 (defn text-lines [source width]
   (mapv str (wrap (styled source) (max 1 width))))
 

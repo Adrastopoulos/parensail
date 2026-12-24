@@ -12,31 +12,68 @@
    (apply host/project {:workspace workspace :read-only? true :read-stdout read-stdout}
           "git" "--no-pager" "--literal-pathspecs" "-c" "core.fsmonitor=false" args)))
 
-(defn- read-paths [stream]
+(defn- read-records [stream step init]
   ;; Split on NUL, not whitespace. Keep only complete records, even at a
   ;; buffer boundary. A repository controls the size of its own index.
   (let [reader (io/reader stream :encoding "UTF-8")
         buf (char-array 8192)
         tail (StringBuilder.)]
-    (loop [paths (transient [])]
+    (loop [state init]
       (let [n (.read reader buf)]
         (cond
-          (or (> (count paths) 100000) (> (.length tail) 8192))
+          (or (reduced? state) (> (.length tail) 8192))
           (do (.transferTo reader (java.io.Writer/nullWriter)) ::too-large)
-          (neg? n) (persistent! paths)
+          (neg? n) (if (zero? (.length tail)) state ::incomplete)
           :else
           (let [chunk (.append tail buf 0 n)]
-            (recur (loop [from 0, acc paths]
+            (recur (loop [from 0, acc state]
                      (let [end (.indexOf chunk "\u0000" (int from))]
-                       (if (neg? end)
+                       (if (or (reduced? acc) (neg? end))
                          (do (.delete chunk 0 (int from)) acc)
-                         (recur (inc end) (conj! acc (.substring chunk (int from) end)))))))))))))
+                         (recur (inc end) (step acc (.substring chunk (int from) end)))))))))))))
+
+(defn- read-paths [stream]
+  (let [paths (read-records stream (fn [acc path]
+                                     (if (< (count acc) 100000)
+                                       (conj! acc path)
+                                       (reduced ::too-large)))
+                            (transient []))]
+    (if (keyword? paths) ::too-large (persistent! paths))))
 
 (defn- listing [{:keys [exit stdout]}]
   (when (zero? exit)
     (when (= stdout ::too-large)
       (throw (ex-info "File list exceeds 100,000 entries or contains a path over 8 KiB." {})))
     stdout))
+
+(defn- status-record [{:keys [source?] :as state} record]
+  ;; A type 2 entry consumes a second, arbitrary NUL-delimited source path.
+  (cond
+    source? (dissoc state :source?)
+    (str/starts-with? record "# branch.head ") (assoc state :branch (subs record 14))
+    (str/starts-with? record "# branch.oid ") (assoc state :oid (subs record 13))
+    (str/starts-with? record "2 ") (assoc (update state :changed inc) :source? true)
+    (#{\1 \u \?} (first record)) (update state :changed inc)
+    :else state))
+
+(defn- read-status [stream]
+  (let [{:keys [branch oid changed source?]} (read-records stream status-record {:changed 0})
+        label (if (= branch "(detached)") (some-> oid (subs 0 7)) branch)]
+    (when-not (or source? (str/blank? label))
+      {:branch label :changed changed})))
+
+(defn status [workspace]
+  (try
+    ;; Even status can run a clean filter while comparing worktree contents.
+    (when-let [keys (listing (git workspace ["config" "--includes" "--name-only" "-z" "--list"] read-paths))]
+      (when-not (some #(re-matches #"(?s)filter\..*\.(clean|process)" %) keys)
+        (let [{:keys [exit stdout]}
+              (git workspace ["--no-optional-locks" "--no-lazy-fetch" "-c" "core.hooksPath=/dev/null"
+                              "status" "--porcelain=v2" "-z" "--branch" "--no-ahead-behind"
+                              "--untracked-files=all" "--ignore-submodules=all" "--renames"]
+                   read-status)]
+          (when (zero? exit) stdout))))
+    (catch clojure.lang.ExceptionInfo _ nil)))
 
 (defn- files [workspace flags paths]
   (git workspace (concat ["ls-files" "-z" "--exclude-standard"] flags ["--"] paths) read-paths))

@@ -42,6 +42,39 @@
     (is (thrown-with-msg? Exception #"read-only"
                           (permissions/change! (permissions/policy {:read-only? true}) :auto)))))
 
+(deftest a-search-grant-does-not-grant-url-reads-mcp-or-host-commands
+  (let [policy (permissions/policy {:auto true :allow-search true})
+        request #(permissions/authorize! policy (constantly false) %)
+        query {:search "JLine reader" :provider "Exa" :limit 5}]
+    (is (true? (request query)))
+    (doseq [action [{:GET "https://example.org"} {:mcp :search :tool "arbitrary"} {:outside-sandbox ["pwd"]}]]
+      (is (thrown? clojure.lang.ExceptionInfo (request action))))
+    (permissions/change! policy :reset)
+    (is (thrown? clojure.lang.ExceptionInfo (request query)))
+    (permissions/change! policy :workspace)
+    (is (permissions/authorize! policy (constantly :session) query))
+    (is (not (request (assoc query :search "different"))))
+    (permissions/search! policy :off)
+    (doseq [mode [:reset :ask]]
+      (permissions/change! policy mode)
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"disabled" (request query))))
+    (permissions/search! policy :ask)
+    (is (false? (request query)))
+    (is (thrown? clojure.lang.ExceptionInfo (permissions/search! (permissions/policy {:read-only? true}) :on)))))
+
+(deftest only-writable-web-enabled-sessions-can-access-search-and-page-operations
+  (doseq [[options expected] [[{:web false} #{}]
+                              [{:web true :read-only? true :allow-search true} #{}]
+                              [{:web {:search false}} #{"web/read" "web/page"}]
+                              [{:web true} #{"web/read" "web/page" "web/search" "web/results"}]]]
+    (let [s (session/open-session (assoc options :workspace "." :event! identity :auto true))]
+      (try
+        (is (= expected (set (filter #(re-find #"^web/" %) (keys (:operations s))))))
+        (is (= (contains? expected "web/search") (boolean (:search! s))))
+        (when (:search! s)
+          (is (re-find #"unattended" (session/evaluate! s "(web/search \"stay local\")"))))
+        (finally ((:close! s)))))))
+
 (deftest an-unattended-allowance-is-an-argument-vector-not-a-shell-prefix
   (let [argv ["/usr/bin/printf" "ok"]
         policy (permissions/policy {:yes true :allowed-commands [argv]})

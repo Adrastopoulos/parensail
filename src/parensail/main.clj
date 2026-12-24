@@ -1,13 +1,16 @@
 (ns parensail.main
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
+            [parensail.builtins :as builtins]
             [parensail.commands :as commands]
             [parensail.config :as config]
             [parensail.console :as console]
+            [parensail.duration :as duration]
             [parensail.history :as history]
             [parensail.provider :as provider]
             [parensail.sandbox :as sandbox]
             [parensail.session :as session]
+            [parensail.sessions :as sessions]
             [parensail.terminal :as term])
   (:import [org.jline.terminal TerminalBuilder]))
 
@@ -32,6 +35,7 @@ Piped text is one prompt and cannot answer a permission request.
   --ask                 Confirm every model-generated cell
   --yes                 Run sandboxed cells in scripts without prompting
   --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
+  --allow-search        Allow web searches for this invocation, not URL reads or other tools
   --trace MODE          Interactive cell detail: quiet, compact (default), full
   --verbose             Full cells and results; scripts send them to stderr
   --repl                Open a sandboxed Clojure REPL without a model
@@ -48,9 +52,16 @@ Example config.edn:
  :web true :commands true :agents true}
 
 A profile can set :api-key-env to the name of a credential variable.
+Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
+catalog omits the window. The terminal shows reported input, not an estimate.
+:web true enables direct reads by approval and Exa search over MCP (keyless quota).
+Use :web {:search false} for reads only, or :web {:search {:server :name :tool \"search\"}}
+for an existing MCP tool accepting {:query text}. /search sends your query directly;
+/web on allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
-:init-file names a sandboxed prelude next to config.edn.
+:init-file names a sandboxed prelude next to config.edn. The first model request,
+/tools or evaluation loads it. Opening or resuming a session does not run it.
 :executables lists additional absolute or ~/ tool paths. Only the named files are
 readable, not siblings or private libraries. System commands take precedence.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
@@ -74,7 +85,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--auto" "--verbose" "--no-history")
+      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--resume" (if (or (nil? value) (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
@@ -83,7 +94,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (or (str/blank? value) (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
-                        "--persist" (assoc opts :budget (commands/duration value))
+                        "--persist" (assoc opts :budget (duration/parse value))
                         "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
                         "--read" (update opts :read-paths (fnil conj []) value)
                         "--tool" (update opts :executables (fnil conj []) value)
@@ -128,6 +139,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
 (defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
             (and resume (or action eval no-history)) (and ask (or yes auto budget))
+            (and (:allow-search opts) (:read-only? opts))
             (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
   (let [env #(System/getenv %)
@@ -140,10 +152,12 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                         :save? (and (not direct?) (not no-history) (or resume interactive? (:budget opts)))
                         :executables (into (or (:executables config) []) (:executables opts))
                         :allowed-commands (:allowed-commands opts))]
+    (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
+      (throw (ex-info "Enable search with :web true or a named search provider first." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
       (throw (ex-info "Choose quiet, compact or full for --trace." {})))
     (if (= action :sessions)
-      (println (term/display (commands/sessions (history/recent (assoc settings :workspace (sandbox/workspace workspace))))))
+      (println (term/display (sessions/listing (history/recent (assoc settings :workspace (sandbox/workspace workspace))))))
       (let [connection (when-not direct? (provider/connect (config/connection-options config env)))
             settings (assoc settings :connection connection)]
         (cond
@@ -155,7 +169,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                                             (let [cwd (sandbox/workspace (or dir workspace))]
                                               (map #(assoc % :cwd cwd)
                                                    (history/recent (assoc settings :workspace cwd))))))
-          interactive? (console/run (assoc settings :workspace (sandbox/workspace workspace)))
+          interactive? (console/run (assoc settings :workspace (sandbox/workspace workspace))
+                                    (commands/registry builtins/all direct?))
           (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
                               (script settings (term/stdout-stream tty)))
           (or prompt direct?) (script settings nil)

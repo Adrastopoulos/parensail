@@ -2,22 +2,14 @@
   "JLine is the only input reader. The serial worker can take corrections from
   its queue at tool boundaries, but never interrupts a write to apply one."
   (:require [clojure.string :as str]
+            [parensail.approval :as approval]
             [parensail.terminal :as term])
   (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
-
-(defn- request-text [{:keys [cell outside-sandbox GET mcp tool arguments read-only-review model] :as action}]
-  (cond
-    cell (str "Evaluate in workspace:\n" cell)
-    outside-sandbox (str "Run on host: " (str/join " " (map pr-str outside-sandbox)))
-    GET (str "HTTP GET " (pr-str GET))
-    mcp (str "MCP " (name mcp) " · " (or tool "list tools") (when arguments (str " " (pr-str arguments))))
-    read-only-review (str "Start read-only reviewer " model ": " read-only-review)
-    :else (pr-str action)))
 
 (defn decide! [pending id answer]
   (when-let [{:keys [token decision action] :as request} @pending]
     (when (and (or (nil? id) (= id token))
-               (not (and (:cell action) (= answer :session)))
+               (or (not= answer :session) (approval/reusable? action))
                (compare-and-set! pending request nil))
       (deliver decision answer)
       true)))
@@ -25,21 +17,20 @@
 (defn- redirect! [pending queue]
   ;; A correction never authorizes a request. Check both when the request
   ;; appears and when a message arrives so neither can miss the other.
-  (when (:steer? (.peek ^LinkedBlockingQueue queue))
-    (decide! pending nil :redirect)))
+  (when-let [{:keys [action token]} @pending]
+    (when (and (not (:operator? action)) (= :steer (:kind (.peek ^LinkedBlockingQueue queue))))
+      (decide! pending token :redirect))))
 
 (defn- ask! [ui pending queue action]
   (let [token (subs (str (random-uuid)) 0 4)
         request {:token token :decision (promise) :action action}]
     (reset! pending request)
     (try
-      (when-not (redirect! pending queue)
-        (term/message! ui (str (request-text action) "\n  /allow " token "  ·  /deny " token
-                               (when-not (:cell action) (str "  ·  /allow " token " session")))))
-      (case (term/await-approval! ui (if (:cell action) "Cell approval" "Action approval")
-                                  (:decision request))
+      (redirect! pending queue)
+      (case (if (realized? (:decision request)) @(:decision request) (term/await-approval! ui request))
         :redirect (throw (ex-info "Not run. The user redirected the task." {:redirected true}))
         :skip (throw (ex-info "Skipped by the user. Continue without this action." {}))
+        false (if (:operator? action) (throw (ex-info "Page read declined." {})) false)
         @(:decision request))
       (finally (compare-and-set! pending request nil)))))
 
@@ -54,17 +45,26 @@
   (let [cells (conj recent cell)]
     (if (> (count cells) 20) (into [] (next cells)) cells)))
 
+(defn- record-event [state item]
+  (let [items (:items state [])
+        trim? (= 40 (count items))]
+    (cond-> (assoc state :items (conj (if trim? (into [] (next items)) items) item)
+                   :since-edit? (boolean (:path item)))
+      trim? (update :omitted (fnil inc 0)))))
+
 (defn events [ui verbose]
   (let [trace (atom (if verbose "full" "compact"))
         partial (volatile! nil)
         cells (atom [])
         cell (volatile! nil)
+        receipt (atom {})
+        command (volatile! nil)
         reported? (volatile! false)
         finish (fn [] (when-let [flush @partial] (vreset! partial nil) (flush nil)))]
-    {:trace trace :cells cells :finish! finish
+    {:trace trace :cells cells :receipt receipt :finish! finish
      :event!
      (fn [{:keys [type code title text error? action args exit out] :as event}]
-       (when-not (#{:delta :output} type) (finish))
+       (when-not (#{:delta :output :usage} type) (finish))
        (let [compact? (= "compact" @trace)
              full? (= "full" @trace)]
          (case type
@@ -72,33 +72,43 @@
                         (term/status! ui "Writing")
                         (vreset! partial (term/stream ui)))
                       (@partial text))
-           :cell (do (vreset! cell {:code code})
+           :usage (term/refresh! ui)
+           :cell (do (vreset! cell {:code code :title title})
                      (vreset! reported? false)
                      (cond full? (do (when title (term/note! ui title)) (term/message! ui (str "  clj  " code)))
                            compact? (term/cell! ui title code)))
            :edit (do (vreset! reported? true)
-                     (swap! (:activity ui) update :files (fnil conj #{}) (:path event))
+                     (swap! receipt record-event (select-keys event [:path :line :added :removed]))
+                     (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
+                                                (update :added (fnil + 0) (:added event))
+                                                (update :removed (fnil + 0) (:removed event))))
                      (when (or compact? full?) (term/change! ui event)))
            :command (let [label (str/join " " args)]
+                      (vreset! command (term/compact-label label 240))
                       (term/status! ui (str "Running " (first args)))
-                      (when (and compact? (not (str/starts-with? (str (:code @cell)) "(project/run ")))
-                        (term/trace! ui "  run  " label)))
+                      (when compact? (term/trace! ui "    $  " label)))
            :output (when-not (= "quiet" @trace) (term/progress! ui text))
+           :sources (do (vreset! reported? true)
+                        (when (or (nil? @cell) (not= "quiet" @trace))
+                          (term/sources! ui (:sources event) (nil? @cell))))
            :exit (do (vreset! reported? true)
+                     (swap! receipt record-event {:exit exit :command @command})
+                     (vreset! command nil)
                      (when compact?
-                       (let [lines (remove str/blank? (str/split-lines out))
-                             sample (if (zero? exit) (take-last 2 lines) (take 2 lines))]
-                         (if (zero? exit)
-                           (term/trace! ui "    ✓  " (if (seq sample) (str/join " · " sample) "exit 0") "32")
-                           (term/trace! ui (str "    !  exit " exit "  ") (str/join " · " sample) "31")))))
-           :result (let [{:keys [code running?]} @cell]
+                       (term/command-result! ui exit
+                                             (if (and (not (zero? exit)) (:workspace event))
+                                               (str/replace out (str (:workspace event) "/") "")
+                                               out))))
+           :result (let [{:keys [code running? title]} @cell]
                      (vreset! cell nil)
                      (when-not error?
                        (when running? (swap! cells remember {:code code :result text}))
                        (cond full? (term/message! ui (str "    →  " text))
-                             (and compact? (or (not @reported?) (str/starts-with? text "Error:")))
+                             (and compact? (or (str/starts-with? text "Error:")
+                                               (and (not @reported?) (or (not title) (< (count text) 80)))))
                              (preview-result ui text))))
            :host (term/status! ui (cond (:outside-sandbox action) "Host command"
+                                        (:search action) (str "Searching " (:provider action))
                                         (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
            :notice (term/note! ui text)
            :status (do
@@ -108,7 +118,7 @@
                        (swap! (:activity ui) update :cells inc))
                      (term/status! ui text)))))}))
 
-(defrecord Task [label steer? f]
+(defrecord Task [label kind f]
   Runnable
   (run [_] (f)))
 
@@ -117,7 +127,7 @@
   ;; If the model is already finishing, the executor runs them as new turns.
   (loop [parts []]
     (let [item (.peek ^LinkedBlockingQueue queue)]
-      (if (and (:steer? item) (.remove ^LinkedBlockingQueue queue item))
+      (if (and (= :steer (:kind item)) (.remove ^LinkedBlockingQueue queue item))
         (recur (conj parts (:label item)))
         (when (seq parts) (str/join "\n\n" parts))))))
 
@@ -128,8 +138,7 @@
                 (fn []
                   (try (while (not (.isShutdown executor))
                          (Thread/sleep 1000)
-                         (when-let [activity @(:activity ui)]
-                           (when-not (:paused activity) (term/refresh! ui))))
+                         (term/tick! ui))
                        (catch InterruptedException _))))
         client (events ui verbose)]
     (when trace (reset! (:trace client) trace))
@@ -140,6 +149,14 @@
 
 (defn queue [{:keys [^ThreadPoolExecutor runner]}]
   (.getQueue runner))
+
+(defn dequeue! [app]
+  ;; A task already taken by the runner can no longer be edited. A successful
+  ;; remove transfers ownership to the editor, never to both callers.
+  (let [items (queue app)
+        item (last (filter #(#{:steer :follow-up} (:kind %)) items))]
+    (when (and item (.remove ^LinkedBlockingQueue items item))
+      (str (when (= :follow-up (:kind item)) "/queue ") (:label item)))))
 
 (defn busy? [{:keys [^ThreadPoolExecutor runner]}]
   (or (pos? (.getActiveCount runner)) (not (.isEmpty (.getQueue runner)))))
@@ -167,10 +184,11 @@
   (.shutdown runner)
   (.awaitTermination runner 5 TimeUnit/SECONDS))
 
-(defn- report! [{:keys [started cells files]} ui]
+(defn- report! [{:keys [started cells files added removed]} ui]
   (when (pos? cells)
     (term/note! ui (str "  " (term/elapsed started) " · " cells (if (= 1 cells) " cell" " cells")
-                        (when (seq files) (str " · " (count files) (if (= 1 (count files)) " file" " files")))))))
+                        (when (seq files) (str " · " (count files) (if (= 1 (count files)) " file" " files")
+                                               " · +" added " −" removed))))))
 
 (defn- run-job! [{:keys [ui runner active finish! trace] :as app} generation f]
   (when (locking active
@@ -191,8 +209,8 @@
         (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
         (term/finish! ui)))))
 
-(defn enqueue! [{:keys [ui ^ThreadPoolExecutor runner active] :as app} label steer? f]
+(defn enqueue! [{:keys [ui ^ThreadPoolExecutor runner active] :as app} label kind f]
   (let [generation (:generation @active)]
-    (.execute runner (->Task label steer? (bound-fn [] (run-job! app generation f))))
-    (when (and steer? @(:pending app)) (redirect! (:pending app) (queue app)))
+    (.execute runner (->Task label kind (bound-fn [] (run-job! app generation f))))
+    (when (and (= :steer kind) @(:pending app)) (redirect! (:pending app) (queue app)))
     (term/refresh! ui)))

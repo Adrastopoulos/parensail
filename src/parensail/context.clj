@@ -14,7 +14,7 @@
                           (dec end) end)) "…"))))
 
 (def ^:private notice
-  "Earlier context omitted. If available, use (session/recall query-or-index) for visible history. Check current files before acting.")
+  "Older exchanges omitted. If needed, use (session/recent) for the action list and (session/recall query-or-index) for exact evidence. Check current files before acting.")
 
 (defn- tool-window [messages budget]
   (loop [i (dec (count messages)), pending 0, rounds 0, chars 0, keep-from 0]

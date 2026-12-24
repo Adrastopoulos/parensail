@@ -1,11 +1,18 @@
 (ns parensail.repl.files
   "Text changes inside the worker. Only bounded previews cross the process boundary."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.repl.changes :as review])
   (:import [java.nio.file Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]))
 
 (def ^:dynamic *changed!* nil)
+(def ^:private edits (review/tracker))
+
+(defn changes
+  "Review helper writes in this REPL only, not shell actions or current disk state."
+  ([] (review/report edits))
+  ([path] (review/report edits path)))
 (def ^:private no-links (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
 (def ^:private ^Path workspace (.toPath (.getCanonicalFile (io/file "."))))
 
@@ -19,9 +26,6 @@
       (throw (ex-info "Use a regular file inside this workspace." {})))
     real))
 
-(defn- preview-lines [text]
-  (if (empty? text) [] (str/split-lines text)))
-
 (defn- common [a b]
   (count (take-while true? (map = a b))))
 
@@ -33,20 +37,71 @@
 (defn- clip [s limit]
   (if (> (count s) limit) (str (prefix s limit) "…") s))
 
-(defn- excerpt [lines]
-  (mapv #(prefix % 512) (take 8 lines)))
+(defn- excerpt [lines limit]
+  (mapv #(prefix % 512) (take limit lines)))
 
-(defn- change [path original updated]
-  (let [a (preview-lines original)
-        b (preview-lines updated)
-        start (common a b)
-        tail (min (- (count a) start) (- (count b) start) (common (rseq a) (rseq b)))
-        before (subvec a start (- (count a) tail))
-        after (subvec b start (- (count b) tail))]
-    {:path path :line (inc start) :before (excerpt before) :after (excerpt after)
-     :removed (count before) :added (count after)}))
+(defn- edit-lines [text]
+  ;; Unlike split-lines, keep blank lines at the end, but not a phantom EOF line.
+  (let [lines (str/split text #"\r?\n" -1)]
+    (if (empty? (peek lines)) (pop lines) lines)))
 
-(defn- commit! [^Path file original ^String updated]
+(defn- breaks [^String s from to]
+  (let [m (.region (re-matcher #"\n" s) from to)]
+    (loop [n 0] (if (.find m) (recur (inc n)) n))))
+
+(defn- line-start? [^String s i]
+  (or (zero? i) (= \newline (.charAt s (dec i)))))
+
+(defn- boundaries [original updated edits]
+  ;; A shared line boundary in the unchanged gap lets us trim each side
+  ;; independently. Otherwise both replacements affect the same line.
+  (loop [[[start end replacement :as edit] & more] edits, prev 0, shift 0,
+         old 0, new 0, cuts [[0 0]]]
+    (if-not edit
+      cuts
+      (let [gap (breaks original prev start)
+            a (+ old gap), b (+ new gap)
+            separate? (or (pos? gap) (and (pos? prev) (line-start? original prev)
+                                          (line-start? updated (+ prev shift))))]
+        (recur more end (+ shift (- (count replacement) (- end start)))
+               (+ a (breaks original start end)) (+ b (breaks replacement 0 (count replacement)))
+               (cond-> cuts separate? (conj [a b])))))))
+
+(defn- changed-ranges [a b cuts]
+  (reduce (fn [ranges [[i j] [x y]]]
+            (let [left (subvec a i x), right (subvec b j y)
+                  head (common left right)
+                  tail (min (- x i head) (- y j head) (common (rseq left) (rseq right)))
+                  start (+ i head), end (- x tail), next-start (+ j head), next-end (- y tail)
+                  [prev-i prev-x prev-j prev-y] (peek ranges)]
+              (cond
+                (and (= start end) (= next-start next-end)) ranges
+                (and (= prev-x start) (= prev-y next-start))
+                (conj (pop ranges) [prev-i end prev-j next-end])
+                :else (conj ranges [start end next-start next-end]))))
+          [] (partition 2 1 (conj cuts [(count a) (count b)]))))
+
+(defn- edit-change [path original updated edits]
+  (let [a (edit-lines original), b (edit-lines updated)
+        ranges (changed-ranges a b (boundaries original updated edits))
+        ;; Share the existing eight-line budget per side across visible hunks.
+        visible (take 4 ranges)
+        limit (quot 8 (max 1 (count visible)))
+        hunks (mapv (fn [[i x j y]]
+                      {:old-line (inc i) :line (inc j) :removed (- x i) :added (- y j)
+                       :before (excerpt (subvec a i x) limit)
+                       :after (excerpt (subvec b j y) limit)})
+                    visible)]
+    (if (empty? hunks)
+      ;; The bytes changed but not the line content (for example a final LF).
+      {:path path :line (max 1 (count a)) :before [] :after [] :added 0 :removed 0}
+      (cond-> (assoc (dissoc (first hunks) :old-line) :path path)
+        (next hunks)
+        (assoc :hunks hunks
+               :removed (reduce + (map (fn [[i x]] (- x i)) ranges))
+               :added (reduce + (map (fn [[_ _ j y]] (- y j)) ranges)))))))
+
+(defn- commit! [^Path file original ^String updated replacements]
   (let [path (str (.relativize workspace file))]
     (if (= original updated)
       {:path path :changed false}
@@ -62,7 +117,12 @@
               (throw (ex-info (str path " changed while editing. Read it again.") {})))
             (Files/move tmp file (into-array StandardCopyOption [StandardCopyOption/ATOMIC_MOVE]))
             (finally (Files/deleteIfExists tmp))))
-        (when *changed!* (*changed!* (change path (or original "") updated)))
+        ;; Files with terminal control characters are still valid targets. Do
+        ;; not let a review label failure invalidate an already committed edit.
+        (when-not (re-find #"[\p{Cntrl}]" path)
+          (review/record! edits path original updated))
+        (when *changed!*
+          (*changed!* (edit-change path (or original "") updated (when (next replacements) replacements))))
         {:path path :changed true}))))
 
 ;; Unlike readLine, retain only a bounded prefix even for a giant single line.
@@ -140,7 +200,7 @@
                        (.append out text (int from) (int start))
                        (.append out replacement)
                        end)
-                     0 (sort-by first edits))]
+                     0 edits)]
     (str (.append out text (int tail) (.length text)))))
 
 (defn edit
@@ -151,8 +211,8 @@
      (throw (ex-info "Supply one or more [old replacement] pairs." {})))
    (let [file (target path)
          text (Files/readString file)
-         edits (mapv #(locate path text %) pairs)]
-     (commit! file text (replace-all text edits)))))
+         edits (sort-by first (map #(locate path text %) pairs))]
+     (commit! file text (replace-all text edits) edits))))
 
 (defn write
   "Replace or create a workspace text file."
@@ -160,4 +220,4 @@
   (when-not (string? text)
     (throw (ex-info "Supply file content as a string." {})))
   (let [file (target path)]
-    (commit! file (when (Files/exists file no-links) (Files/readString file)) text)))
+    (commit! file (when (Files/exists file no-links) (Files/readString file)) text nil)))

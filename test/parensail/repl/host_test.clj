@@ -33,6 +33,18 @@
       (finally
         (doseq [f (reverse (file-seq root))] (io/delete-file f))))))
 
+(deftest closing-a-worker-cleans-private-scratch-even-after-the-worktree-disappears
+  (let [dir (.toFile (Files/createTempDirectory "detached" (make-array FileAttribute 0)))
+        worker (repl/start dir {})
+        private-dir (io/file (:scratch worker))]
+    (try
+      (with-open [w worker]
+        (is (= "nil" (repl/evaluate w "(spit (io/file (System/getProperty \"java.io.tmpdir\") \"review\") \"private\")")))
+        (is (= "private" (slurp (io/file private-dir "review"))))
+        (io/delete-file dir))
+      (is (not (.exists private-dir)))
+      (finally (io/delete-file dir true)))))
+
 (deftest a-reviewer-can-inspect-the-workspace-but-cannot-edit-it
   (let [root (.toFile (Files/createTempDirectory "review" (make-array FileAttribute 0)))
         file (io/file root "input")]

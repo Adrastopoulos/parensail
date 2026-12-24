@@ -1,33 +1,64 @@
 (ns parensail.terminal
   "The editor owns stdin. Only trusted, locally produced styling reaches JLine."
   (:require [clojure.string :as str]
+            [parensail.approval :as approval]
             [parensail.editor :as editor]
-            [parensail.markdown :as markdown])
+            [parensail.markdown :as markdown]
+            [parensail.pager :as pager]
+            [parensail.ribbon :as ribbon])
   (:import [java.io Closeable]
-           [org.jline.reader EndOfFileException LineReader UserInterruptException]
+           [org.jline.reader EndOfFileException LineReader UserInterruptException Widget]
            [org.jline.reader.impl LineReaderImpl]
-           [org.jline.terminal Terminal TerminalBuilder TerminalBuilder$SystemOutput]
+           [org.jline.terminal Terminal Terminal$Signal Terminal$SignalHandler TerminalBuilder TerminalBuilder$SystemOutput]
            [org.jline.utils AttributedString InfoCmp]))
 
 (defn display [text]
   (str/replace text #"[\p{Cntrl}&&[^\n\t]]|[\u0080-\u009f\u202a-\u202e\u2066-\u2069]" "�"))
 
-(defrecord Console [^Terminal terminal ^LineReaderImpl input prompt activity color?]
+(defrecord Console [^Terminal terminal ^LineReaderImpl input prompt activity panel inspector view color?]
   Closeable
   (close [_] (.close terminal)))
 
-(defn open [suggest decide! shortcut!]
+(declare refresh!)
+
+(defn- follow-resize! [{:keys [^Terminal terminal ^LineReaderImpl input] :as ui}]
+  ;; readLine owns WINCH for the duration of this read. Let it reflow the
+  ;; buffer first, then update the width-dependent decorations under its lock.
+  (let [widgets (.getWidgets input)
+        ^Widget init (.get widgets LineReader/CALLBACK_INIT)]
+    (.put widgets "parensail-resize"
+          (reify Widget
+            (apply [_]
+              (when (.isReading input)
+                (.clear input)
+                (refresh! ui))
+              true)))
+    (.put widgets LineReader/CALLBACK_INIT
+          (reify Widget
+            (apply [_]
+              (.apply init)
+              (let [previous (volatile! nil)
+                    handler (reify Terminal$SignalHandler
+                              (handle [_ signal]
+                                (when-let [^Terminal$SignalHandler resize @previous] (.handle resize signal))
+                                (.callWidget input "parensail-resize")))]
+                (vreset! previous (.handle terminal Terminal$Signal/WINCH handler)))
+              true))))
+  ui)
+
+(defn open [suggest decide! shortcut! view]
   ;; A remote host may lack the terminfo of a newer xterm variant.
   (when-let [type (System/getenv "TERM")]
     (when (str/starts-with? type "xterm-")
       (InfoCmp/setDefaultInfoCmp type ^String (InfoCmp/getDefaultInfoCmp "xterm-256color"))))
-  (let [terminal (-> (TerminalBuilder/builder) (.system true)
+  (let [panel (atom nil)
+        terminal (-> (TerminalBuilder/builder) (.system true)
                      (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
                      (.dumb false) .build)]
     (try
       (.enterRawMode terminal)
-      (->Console terminal (editor/create terminal suggest decide! shortcut!) (atom "› ")
-                 (atom nil) (nil? (System/getenv "NO_COLOR")))
+      (follow-resize! (->Console terminal (editor/create terminal suggest decide! shortcut! panel) (atom nil)
+                                 (atom nil) panel (atom nil) view (nil? (System/getenv "NO_COLOR"))))
       (catch Exception e (.close terminal) (throw e)))))
 
 (defn- style [ui code text]
@@ -44,6 +75,9 @@
 
 (defn- one-line [text]
   (-> (str text) (str/replace #"\s+" " ") str/trim display))
+
+(defn compact-label [text n]
+  (clip (one-line text) n))
 
 (defn- print! [ui ^String text]
   (.printAbove ^LineReader (:input ui) text))
@@ -70,44 +104,48 @@
 
 (defn cell! [ui title code]
   (if title
-    (let [cols (min 120 (width ui))
-          title (clip (one-line title) (max 1 (- cols 2)))
-          room (- cols 5 (.columnLength (AttributedString. ^String title)))]
-      (print! ui (str "  " title (when (>= room 18) (style ui "2" (str "   " (clip (one-line code) room)))))))
+    (print! ui (str (style ui "36" "  · ") (clip (one-line title) (- (width ui) 5))))
     (trace! ui "  clj  " code)))
 
-(defn change! [ui {:keys [path line before after added removed]}]
-  (let [excerpt (fn [xs sign color]
+(defn sources! [ui sources detailed?]
+  (if (empty? sources)
+    (note! ui "No search results.")
+    (doseq [[i {:keys [title url snippet]}] (map-indexed vector sources)]
+      (let [label (str "  " (inc i) "  ")]
+        (print! ui (str (style ui "1;36" label) (clip (one-line title) (max 1 (- (width ui) 6)))
+                        "\n     " (style ui "36" (display url))
+                        (when (and detailed? (not (str/blank? snippet)))
+                          (str "\n     " (style ui "2" (clip (one-line snippet) (max 1 (- (width ui) 6))))))))))))
+
+(defn command-result! [ui exit out]
+  (let [lines (remove str/blank? (str/split-lines out))]
+    (if (zero? exit)
+      (trace! ui "    ✓  " (if (seq lines) (str/join " · " (take-last 2 lines)) "exit 0") "32")
+      ;; The tail usually has the cause; a traceback header alone rarely helps.
+      (let [cause (take-last 3 lines)]
+        (trace! ui (str "    !  exit " exit "  ") (last cause) "31")
+        (doseq [line (butlast cause)] (trace! ui "       " line))))))
+
+(defn change! [ui {:keys [path line added removed hunks] :as event}]
+  (let [cols (width ui)
+        excerpt (fn [xs n sign color]
                   (map-indexed (fn [i text]
                                  (style ui color
-                                        (clip (format "  %4d %s %s" (+ line i) sign
-                                                      (str/replace (display text) "\t" "  "))
-                                              (width ui))))
+                                        (clip (format "  %4d %s %s" (+ n i) sign
+                                                      (str/replace (display text) "\t" "  ")) cols)))
                                (take 3 xs)))
-        rows (concat (excerpt before "−" "31") (excerpt after "+" "32"))
-        hidden (- (+ added removed) (count rows))]
+        rows (mapcat (fn [{:keys [line old-line before after]}]
+                       (concat (excerpt before (or old-line line) "−" "31")
+                               (excerpt after line "+" "32")))
+                     (or hunks [event]))
+        hidden (- (+ added removed) (count rows))
+        counts (str "  +" added " −" removed)]
     (print! ui (str/join "\n"
-                         (concat [(style ui "1" (clip (str "  " (one-line path) ":" line) (width ui)))]
+                         (concat [(str (style ui "1" (clip (str "  " (one-line path) ":" line)
+                                                           (max 1 (- cols (count counts)))))
+                                       (style ui "2" counts))]
                                  rows
                                  (when (pos? hidden) [(style ui "2" (str "       … " hidden " more lines"))]))))))
-
-(defn intro! [ui workspace model direct? mode]
-  (let [home (str (System/getProperty "user.home") "/")
-        path (if (str/starts-with? workspace home) (str "~/" (subs workspace (count home))) workspace)
-        info (str (if direct? "REPL" (one-line model))
-                  (case mode :read-only "  read-only" :ask "  ask" :auto "  auto" ""))
-        cols (width ui)
-        label (clip info (max 1 (- cols 12)))
-        space (- cols (count label) 15)
-        dir (one-line path)
-        short-dir (if (> (count dir) (min space 44))
-                    (let [parts (str/split dir #"/")
-                          tail (str "…/" (str/join "/" (take-last 2 parts)))]
-                      (if (<= (count tail) space) tail (str "…/" (last parts))))
-                    dir)]
-    (reset! (:prompt ui) (style ui "1;32" (if direct? "clj › " "› ")))
-    (print! ui (str (style ui "1;36" "Parensail") "  " label
-                    (when (> space 3) (style ui "2" (str "   " (clip short-dir space))))))))
 
 (defn duration [nanos]
   (let [s (quot nanos 1000000000)]
@@ -119,40 +157,107 @@
 (defn elapsed [started]
   (duration (- (System/nanoTime) started)))
 
-(defn- activity-label [ui]
-  (when-let [{:keys [started phase cells queue progress paused]} @(:activity ui)]
-    (let [n (min 82 (- (width ui) 5))
-          queued (count queue)
-          pending (if (pos? queued) (str " · " queued " pending") "")
-          count-label (if (pos? cells) (str " · " cells (if (= cells 1) " cell" " cells")) "")
-          time (duration (- (or paused (System/nanoTime)) started))
-          suffix (str pending count-label " · " time)]
-      (when (and (> n 8) (not= phase "Writing"))
-        (style ui (if paused "1;33" "2")
-               (if (> n (+ (count suffix) 4))
-                 (str (clip (if progress (str phase " · " progress) phase) (- n (count suffix))) suffix)
-                 (clip (str phase " · " time) n)))))))
+(defn- activity-label [{:keys [started phase cells queue progress paused]} width]
+  (when started
+    (let [queued (count queue)
+          elapsed (duration (- (or paused (System/nanoTime)) started))
+          detail (str (when (pos? queued) (str " · " queued " pending"))
+                      (when (and (pos? cells) (>= width 52)) (str " · " cells (if (= cells 1) " cell" " cells")))
+                      " · " elapsed)
+          room (- (quot (* width 3) 5) (count detail))]
+      (str (clip (if progress (str phase " · " progress) phase) (max 5 room)) detail))))
+
+(defn- display-panel [ui opened cols height]
+  (let [{:keys [heading lines]} (pager/visible (pager/layout opened cols height))]
+    (str (style ui "36" (clip (str "  " (one-line heading)) cols)) "\n"
+         (str/join "\n" (map #(str (style ui "2" "  ┃ ") %) lines)) "\n")))
+
+(defn- queued-line [ui queue width]
+  (when-let [item (some #(when (#{:steer :follow-up} (:kind %)) %) queue)]
+    (let [prefix (if (= :steer (:kind item)) "  Steer  " "  Next  ")
+          hint (when (and (> width 48) (= 1 (count queue))) "  Alt+↑ edit")]
+      (str (style ui "33" prefix) (clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
+           (style ui "2" (or hint "")) "\n"))))
+
+(defn- approval-view [state cols height]
+  (when-let [request (:approval state)]
+    (approval/visible (approval/layout request cols height) (- cols 2))))
+
+(defn- panel-height [height lines]
+  (if lines (- height 1 (count lines)) height))
+
+(defn- composer [{:keys [view panel color? prompt activity ^Terminal terminal] :as ui}]
+  ;; Keep the preview and chrome out of the editable buffer. JLine owns all
+  ;; redraws, including the picker, a partially streamed answer and the cursor.
+  (let [cols (width ui)
+        height (.getHeight terminal)
+        state @activity
+        info (when view (view))
+        frame (when info (ribbon/render (assoc info :color? color? :paused? (:paused state)
+                                               :input (or (:input info) (when state (:previous-input info)))
+                                               :activity (activity-label state cols)) cols height))
+        opened (some-> (:inspector ui) deref)
+        {:keys [lines controls]} (approval-view state cols height)]
+    (when panel (reset! panel (assoc frame :width cols :height height)))
+    (-> (str (if opened (display-panel ui opened cols (panel-height height lines)) @prompt)
+             (queued-line ui (:queue state) cols)
+             (when controls
+               (str (str/join "\n" (map #(str (style ui "33" "  ┃ ") %) lines)) "\n"
+                    (style ui "1;33" (str "  " (clip controls (max 1 (- cols 2))))) "\n"))
+             (style ui "1;32" (if (:direct? info) "clj › " "› ")))
+        (str/replace "%" "%%"))))
 
 (defn refresh! [{:keys [^LineReaderImpl input] :as ui}]
   (when (.isReading input)
-    (.setRightPrompt input (str/replace (or (activity-label ui) "") "%" "%%"))
+    (.setPrompt input (composer ui))
     (.redisplay input)))
+
+(defn- layout [ui opened]
+  (let [cols (width ui)
+        height (.getHeight ^Terminal (:terminal ui))
+        {:keys [lines]} (approval-view @(:activity ui) cols height)]
+    (pager/layout opened cols (panel-height height lines))))
+
+(defn browse! [ui heading body]
+  (reset! (:inspector ui) (layout ui (pager/document heading body)))
+  (refresh! ui))
+
+(defn inspect! [{:keys [inspector activity ^Terminal terminal] :as ui} cells action]
+  (let [current @inspector
+        page? (and (not current) (:approval @activity) (#{:back :forward} action))]
+    (when (or page? (= action :inspect) (and current (#{:back :forward :older :newer :accept :escape} action)))
+      (cond
+        page? (swap! activity (fn [{:keys [approval] :as state}]
+                                (if approval
+                                  (assoc state :approval (pager/move (approval/layout approval (width ui) (.getHeight terminal)) action))
+                                  state)))
+        (nil? current) (if-let [panel (pager/open-cells cells)]
+                         (reset! inspector (layout ui panel))
+                         (note! ui "No completed cells."))
+        (#{:escape :inspect :accept} action) (reset! inspector nil)
+        :else (reset! inspector (layout ui (pager/move (layout ui current) action))))
+      (refresh! ui)
+      true)))
+
+(defn tick! [{:keys [activity] :as ui}]
+  (when (and @activity (not (:paused @activity))) (refresh! ui)))
 
 (defn status! [ui phase]
   (swap! (:activity ui) #(when % (assoc % :phase (one-line phase) :progress nil)))
   (refresh! ui))
 
-(defn await-approval! [ui label decision]
+(defn await-approval! [ui {:keys [decision] :as request}]
   ;; Freeze elapsed work while consent is pending, including inside a cell.
   (let [paused (System/nanoTime)
+        panel (approval/layout (approval/panel request) (width ui) (.getHeight ^Terminal (:terminal ui)))
         [before] (swap-vals! (:activity ui)
-                             #(when % (assoc % :paused paused :phase label :progress nil)))]
+                             #(when % (assoc % :paused paused :phase (:heading panel) :approval panel :progress nil)))]
     (try
       (refresh! ui)
       @decision
       (finally
         (swap! (:activity ui)
-               #(when % (-> % (dissoc :paused) (assoc :phase (:phase before))
+               #(when % (-> % (dissoc :paused :approval) (assoc :phase (:phase before))
                             (update :started + (- (System/nanoTime) paused)))))
         (refresh! ui)))))
 
@@ -169,7 +274,7 @@
   (reset! (:activity ui) nil)
   (refresh! ui))
 
-(defn- echo! [ui line]
+(defn echo! [ui line]
   ;; A pasted task is one turn. Don't leave hundreds of repeated rows in the
   ;; scrollback, or render the model's in-progress text as part of the draft.
   (let [cols (max 2 (- (width ui) 3))
@@ -183,17 +288,15 @@
     (when (seq rows)
       (str (if first? (style ui "1;36" "• ") "  ") (str/join "\n  " rows)))))
 
-(defn prompt! [{:keys [^LineReader input prompt] :as ui}]
+(defn prompt! [{:keys [^LineReader input] :as ui}]
   (let [^Character mask nil]
     (try
-      (let [right (str/replace (or (activity-label ui) "") "%" "%%")
-            line (.readLine input ^String @prompt ^String right mask nil)]
-        (when-not (str/blank? line) (echo! ui line))
-        line)
+      (.readLine input ^String (composer ui) nil mask nil)
       (catch UserInterruptException e
         ;; Ctrl+C clears the composer, not the user's work. Like other input,
         ;; an unsent draft stays in JLine memory only, never in the journal.
         (let [draft (.getPartialLine e)]
+          (when-let [inspector (:inspector ui)] (reset! inspector nil))
           (when-not (str/blank? draft) (.add (.getHistory input) ^String draft)))
         ::interrupt)
       (catch EndOfFileException _ nil))))
@@ -234,7 +337,6 @@
   bounded preview, owned by JLine so that a concurrent draft stays editable."
   [{:keys [^LineReaderImpl input prompt terminal] :as ui}]
   (let [tail (StringBuilder.)
-        prefix @prompt
         printed? (volatile! false)
         drawn (volatile! 0)]
     (fn [^String chunk]
@@ -250,11 +352,10 @@
                 preview (when (pos? (.length tail))
                           (some->> (assistant-block ui (str tail) (not (or @printed? (seq block))))
                                    str/split-lines (take-last rows) (str/join "\n")))
-                p (if (str/blank? preview) prefix
-                      (str (when @printed? "\n") (str/replace preview "%" "%%") "\n" prefix))]
+                p (when-not (str/blank? preview) (str (when @printed? "\n") preview "\n"))]
             (reset! prompt p)
-            (.setPrompt input p)
+            (.setPrompt input (composer ui))
             (if (str/blank? block)
-              (refresh! ui)
+              (when (.isReading input) (.redisplay input))
               (do (print! ui (str (when @printed? "\n") block))
                   (vreset! printed? true)))))))))

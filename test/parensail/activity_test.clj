@@ -73,6 +73,31 @@
                 (finally ((:close! resumed))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest only-the-same-model-resumes-the-last-window-measurement
+  (let [root (.toFile (Files/createTempDirectory "last-input" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "work") .mkdir)
+        settings {:workspace workspace :state-dir (io/file root "sessions") :model "measured"
+                  :interactive? true :event! identity :save? true}
+        reply (http/sse {:choices [{:delta {:content "Done"} :finish_reason "stop"}]
+                         :usage {:prompt_tokens 1600 :completion_tokens 240 :private "hidden"}} "[DONE]")]
+    (try
+      (http/with-provider :openai-chat [reply]
+        (fn [connection requests]
+          (let [opts (assoc settings :connection connection)
+                first-session (session/open-session opts)
+                restore (assoc opts :resume (:id first-session))]
+            (try (session/prompt! first-session "Inspect") (finally ((:close! first-session))))
+            (let [other (session/open-session (assoc restore :model-override "other"))]
+              (try (is (nil? (:usage @(:state other)))) (finally ((:close! other)))))
+            (let [same (session/open-session restore)]
+              (try
+                (is (= {:input 1600 :output 240} (:usage @(:state same))))
+                (session/set-model! same "different")
+                (is (nil? (:usage @(:state same))))
+                (is (= 1 (count @requests)))
+                (finally ((:close! same))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest activity-checkpoints-retain-only-numeric-totals-not-timestamps-or-secrets
   (let [twelve-hours (* 12 3600 1000000000)
         work {:provider twelve-hours :tool 12000 :requests 1204 :cells 1198}]

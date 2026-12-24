@@ -1,14 +1,12 @@
 (ns parensail.host
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.process :as process]
             [parensail.sandbox :as sandbox])
   (:import [java.io ByteArrayOutputStream IOException InputStream]
-           [java.lang ProcessHandle]
            [java.net URI]
            [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
-           [java.nio.file Files LinkOption]
-           [java.nio.file.attribute FileAttribute]
            [java.time Duration]
            [java.util.concurrent TimeUnit]))
 
@@ -45,7 +43,7 @@
   (try
     ;; A client-side parser (such as the path picker) needs intact records.
     ;; Keep stderr out of these records; model commands always get bounded text.
-    (let [proc (.start (.redirectErrorStream builder (nil? read-stdout)))
+    (let [proc (process/launch! #(.start (.redirectErrorStream builder (nil? read-stdout))))
           parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
           output (future (read-output (if parsed (.getErrorStream proc) (.getInputStream proc)) progress!))]
       (.close (.getOutputStream proc))
@@ -57,9 +55,7 @@
         (cond-> {:exit (.exitValue proc) :out (deref output 3000 "[output pipe left open]")}
           parsed (assoc :stdout (deref parsed 3000 nil)))
         (finally
-          (with-open [children (.descendants proc)]
-            (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children))))
-          (.destroyForcibly proc)
+          (process/terminate! proc)
           (.close (.getInputStream proc))
           (.close (.getErrorStream proc)))))
     (catch IOException e (throw (ex-info "Unable to launch the command." {} e)))))
@@ -71,14 +67,12 @@
 
 (defn project [{:keys [workspace paths read-only? command-timeout-seconds] :as opts} & args]
   (let [argv (arguments args)
-        ;; Resolve the path before the command runs. The command can replace it with a link.
-        scratch (str (.toRealPath (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))
-                                  (make-array LinkOption 0)))]
+        scratch (process/scratch!)]
     (try
       (execute (sandbox/project-command workspace {:read-paths (when paths @paths) :read-only? read-only?
                                                    :executables (:executables opts)}
                                         scratch argv) opts command-timeout-seconds)
-      (finally (execute (sandbox/cleanup-command workspace scratch) nil 30)))))
+      (finally (process/clean! scratch)))))
 
 (defn run [{:keys [workspace approve command-timeout-seconds]} & args]
   (let [argv (arguments args)]
@@ -96,8 +90,11 @@
       (with-open [client (HttpClient/newHttpClient)]
         (let [request (-> (HttpRequest/newBuilder uri) (.timeout (Duration/ofSeconds 30)) .build)
               handler (HttpResponse$BodyHandlers/limiting (HttpResponse$BodyHandlers/ofString) 1048576)
-              response (.send client request handler)]
+              response (.send client request handler)
+              header #(.orElse (.firstValue (.headers response) %) nil)
+              location (header "location")
+              content-type (header "content-type")]
           (cond-> {:status (.statusCode response) :body (.body response)}
-            (.isPresent (.firstValue (.headers response) "location"))
-            (assoc :location (.get (.firstValue (.headers response) "location"))))))
+            location (assoc :location location)
+            content-type (assoc :content-type content-type))))
       (catch IOException e (throw (ex-info "HTTP read failed or exceeded 1 MiB." {} e))))))

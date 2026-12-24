@@ -39,6 +39,8 @@
     (is (= text (:content (recall/read-message messages 1))))))
 
 (defn- check-visible [messages]
+  (is (= [{:index 5 :title "Check result" :excerpt "visible result"}] (recall/recent messages)))
+  (is (= "visible result" (:content (recall/lookup messages (:index (first (recall/recent messages)))))))
   (let [page (recall/lookup messages "goal" {"before" 18 "role" "user"})
         cursor (:index (peek page))]
     (is (= (range 17 7 -1) (map :index page)))
@@ -59,25 +61,88 @@
   (doseq [i [2 4]]
     (is (thrown? clojure.lang.ExceptionInfo (recall/lookup messages i)))))
 
+(defn- check-replay [messages check]
+  (let [root (.toFile (Files/createTempDirectory (.toPath (io/file ".")) "recall-" (make-array FileAttribute 0)))]
+    (try
+      (check messages)
+      (let [settings {:workspace (doto (io/file root "project") .mkdir) :state-dir (io/file root "state")}
+            id (with-open [store (history/open-session settings nil)]
+                 (history/save! store {:model "offline" :messages messages})
+                 (:id store))]
+        (with-open [store (history/open-session settings id)]
+          (check (:messages (:snapshot store)))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest only-visible-content-before-and-after-resume
-  (let [call {:id "t" :type "function" :function {:name "repl" :arguments "{\"code\":\"sealed\"}"}}
+  (let [call {:id "t" :type "function" :function {:name "repl" :arguments "{\"code\":\"sealed\",\"title\":\"Check result\"}"}}
         messages [(user "visible goal")
                   {:role "assistant" :content "" :tool_calls [(assoc call :id "skip")]}
                   (with-meta {:role "assistant" :content "visible progress" :tool_calls [call]
                               :reasoning_content "sealed" :script "sealed"} {:raw "sealed"})
                   {:role "tool" :tool_call_id "skip" :content "sealed" :skipped? true}
                   {:role "tool" :tool_call_id "t" :content "visible result"}]
-        messages (into messages (repeat 12 (user "updated goal")))
-        root (.toFile (Files/createTempDirectory (.toPath (io/file ".")) "recall-" (make-array FileAttribute 0)))]
-    (try
-      (check-visible messages)
-      (let [settings {:workspace (doto (io/file root "project") .mkdir) :state-dir (io/file root "state")}
-            id (with-open [store (history/open-session settings nil)]
-                 (history/save! store {:model "offline" :messages messages})
-                 (:id store))]
-        (with-open [store (history/open-session settings id)]
-          (check-visible (:messages (:snapshot store)))))
-      (finally (run! io/delete-file (reverse (file-seq root)))))))
+        messages (into messages (repeat 12 (user "updated goal")))]
+    (check-replay messages check-visible)))
+
+(defn- call [id arguments]
+  {:id id :type "function" :function {:name "repl" :arguments arguments}})
+
+(deftest recent-matches-only-the-current-batch
+  (let [result {:role "tool" :tool_call_id "a" :content "{:exit 0 :title fake}" :title "sealed"}
+        messages [{:role "system" :content "sealed"}
+                  {:role "assistant" :content "" :tool_calls [(call "a" "{\"title\":\"First\"}")]}
+                  result (user "sealed")
+                  {:role "assistant" :content "" :reasoning_content "sealed"
+                   :tool_calls [(call "a" "{\"title\":\"Next\\nstep\"}")
+                                (call "b" "{\"title\":\"sealed\"}")
+                                (call "c" "{\"title\":\"Last\"}")]}
+                  result (assoc result :tool_call_id "b" :skipped? true)
+                  (assoc result :tool_call_id "c" :content "done")]]
+    (is (= [{:index 3 :title "First" :excerpt "{:exit 0 :title fake}"}
+            {:index 6 :title "Next step" :excerpt "{:exit 0 :title fake}"}
+            {:index 8 :title "Last" :excerpt "done"}]
+           (recall/recent messages)))
+    (check-replay
+     (assoc messages 0 (user "goal"))
+     (fn [trace]
+       (let [page (recall/recent trace 2 {"before" 9})
+             older (recall/recent trace 2 {:before (:index (first page))})]
+         (is (= [6 8] (mapv :index page)))
+         (is (= [3] (mapv :index older)))
+         (is (= [[3 "First"] [6 "Next step"]]
+                (mapv (juxt :index :title) (recall/recent trace 2 {"before" 8}))))
+         (is (= "done" (:content (recall/lookup trace (:index (peek page))))))
+         (is (= [] (recall/recent trace 2 {:before 1}))))))))
+
+(deftest invalid-recent-filters
+  (doseq [opts [nil [] {:role "tool"} {"role" "user"} {:unknown 1} {:x/before 1}
+                {:before 1 "before" 1} {:before 0} {"before" 2} {:before nil}
+                {:before 1.5} {:before "1"}]]
+    (is (thrown? clojure.lang.ExceptionInfo (recall/recent [] 1 opts)))))
+
+(deftest recent-safe-labels-and-excerpts
+  (let [prefix (.repeat "a" 159)
+        text (str prefix "🌊" (.repeat "x" 50000))
+        entry (fn [c] (first (recall/recent [{:role "assistant" :tool_calls [c]}
+                                             {:role "tool" :tool_call_id "x" :content text}])))]
+    (doseq [c [(call "x" nil) (call "x" "{\"title\":42}") (call "x" "{\"title\":\" \"}")
+               (call "x" "{\"title\":\"sealed\"} trailing") (call "x" "{\"code\":\"sealed\"}")
+               (assoc-in (call "x" "{\"title\":\"sealed\"}") [:function :name] "other")]]
+      (is (= "REPL" (:title (entry c)))))
+    (is (= {:index 2 :title (str prefix "…") :excerpt (str prefix "…")}
+           (entry (call "x" (str "{\"title\":\"" text "\"}")))))))
+
+(deftest recent-count-and-visibility
+  (let [messages (conj (vec (repeat 21 {:role "tool" :content "ok"}))
+                       {:role "tool" :content "  "} {:role "tool" :content nil})]
+    (is (= [] (recall/recent [])))
+    (is (vector? (recall/recent messages)))
+    (is (= (range 14 22) (map :index (recall/recent messages))))
+    (is (= (range 2 22) (map :index (recall/recent messages 20))))
+    (is (= [21] (mapv :index (recall/recent messages 1))))
+    (doseq [n [nil 0 -1 21 1.5 "2"]]
+      (is (thrown? clojure.lang.ExceptionInfo (recall/recent messages n))))
+    (is (thrown? clojure.lang.ExceptionInfo (recall/recent nil)))))
 
 (deftest invalid-filters-never-widen-search
   (let [messages [(user "goal")]]

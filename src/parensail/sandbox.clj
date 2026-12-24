@@ -189,8 +189,10 @@
 (defn cleanup-command
   "Removes a scratch directory after its command. A process that outlives the command
   can replace a directory with a link at any time, so the host must not do this itself."
-  [dir scratch]
-  (builder (workspace dir) {:read-only? true} scratch
+  [scratch]
+  ;; The user's worktree can be moved or removed while a session is open.
+  ;; The JDK is already a trusted read-only mount, independent of the project.
+  (builder jdk {:read-only? true} scratch
            ["/bin/sh" "-c" "chmod -R u+rwx \"$HOME\"; rm -rf \"$HOME\""]))
 
 (defn launch
@@ -200,7 +202,8 @@
         access (cond-> access cache (update :read-paths conj cache))
         command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
+                        (when-let [dir (:worker-scratch access)] [(str "-Djava.io.tmpdir=" dir)])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
-    (-> (builder (workspace dir) access nil command)
+    (-> (builder (workspace dir) access (:worker-scratch access) command)
         (.redirectError ProcessBuilder$Redirect/INHERIT)
         .start)))

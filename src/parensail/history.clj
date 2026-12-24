@@ -112,6 +112,14 @@
   (loop [v messages]
     (if (= kept (count v)) v (recur (pop v)))))
 
+(defn- session-fields [state]
+  (let [reported (into {} (filter (comp nat-int? val))
+                       (when (map? (:usage state))
+                         (select-keys (:usage state) [:input :output :cache-read :cache-write])))]
+    (cond-> (select-keys state [:model :effort :pending :interrupted?])
+      (seq reported) (assoc :usage reported)
+      (:activity state) (assoc :activity (activity/totals (:activity state))))))
+
 (defn- replay [^File file]
   ;; Each ASCII record ends in one LF. readLine also returns a torn final
   ;; line, so check its byte extent before treating it as a commit.
@@ -125,9 +133,7 @@
             (do
               (when-not (and (string? (:model state)) (every? valid-message? messages))
                 (throw (ex-info "Unexpected session state." {})))
-              {:end end :snapshot (cond-> (assoc (select-keys state [:model :effort :pending :interrupted?])
-                                                 :messages messages)
-                                    (:activity state) (assoc :activity (activity/totals (:activity state))))})
+              {:end end :snapshot (assoc (session-fields state) :messages messages)})
 
             ;; Don't apply a message array without its following state record.
             (str/starts-with? text "[") (recur next-offset end messages state text)
@@ -288,9 +294,8 @@
           _ (when-not (and (string? (:model snapshot)) (every? valid-message? suffix))
               (throw (ex-info "A session needs a model, and only user, assistant and tool messages." {})))
           added (mapv message suffix)
-          state (cond-> (assoc (select-keys snapshot [:model :effort :pending])
-                               :keep kept :title (title snapshot) :interrupted? (boolean interrupted?))
-                  (:activity snapshot) (assoc :activity (activity/totals (:activity snapshot))))
+          state (assoc (session-fields snapshot) :keep kept :title (title snapshot)
+                       :interrupted? (boolean interrupted?))
           data (.getBytes (str (when (seq added) (line added)) (line state)) StandardCharsets/US_ASCII)]
       (when (or (pos? end) (seq messages) pending)
         ;; An interrupt would close a FileChannel. It does not affect these calls.
