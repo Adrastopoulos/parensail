@@ -36,7 +36,7 @@
               (.apply init)
               ;; A consent request may arrive between reads. The first frame
               ;; must use current state, not the state at the last keypress.
-              (when-not screen (.setPrompt input (composer ui)))
+              (if screen (screen/track! screen terminal) (.setPrompt input (composer ui)))
               (let [previous (volatile! nil)
                     handler (reify Terminal$SignalHandler
                               (handle [_ signal]
@@ -46,22 +46,29 @@
               true))))
   ui)
 
-(defn- start [^Terminal terminal suggest decide! shortcut! view fullscreen? close!]
-  (let [color? (nil? (System/getenv "NO_COLOR"))
-        screen (when fullscreen? (screen/open terminal color?))
-        current (volatile! nil)
+(defn- colors? []
+  (nil? (System/getenv "NO_COLOR")))
+
+(defn- start [^Terminal terminal suggest decide! shortcut! view screen close!]
+  (let [current (volatile! nil)
         draw! (fn [menu] (screen/draw! @current menu (parts @current)))
-        input (editor/create terminal suggest decide! shortcut! {:screen screen :draw! draw!})
-        ui (->Console terminal input (atom nil) (atom nil) (atom nil) view color? screen close!)]
+        ;; Esc clears a selection before it closes a panel or stops work.
+        route! (fn [action]
+                 (if (and (= action :escape) screen @(:selection screen))
+                   (screen/shortcut! @current action)
+                   (shortcut! action)))
+        input (editor/create terminal suggest decide! route!
+                             {:screen screen :draw! draw! :point! #(screen/point! @current %)})
+        ui (->Console terminal input (atom nil) (atom nil) (atom nil) view (colors?) screen close!)]
     (.enterRawMode terminal)
     (when screen (screen/enter! terminal))
     (vreset! current ui)
     (widgets! ui)))
 
 (defn open [^Terminal terminal suggest decide! shortcut! view]
-  (start terminal suggest decide! shortcut! view false #(.close terminal)))
+  (start terminal suggest decide! shortcut! view nil #(.close terminal)))
 
-(defn connect [suggest decide! shortcut! view inline?]
+(defn connect [suggest decide! shortcut! view inline? mouse?]
   ;; Register *before* TerminalBuilder registers its own closer. On shutdown
   ;; the alternate screen must be left while the terminal is still open.
   (when-let [type (System/getenv "TERM")]
@@ -75,14 +82,15 @@
       (let [terminal (-> (TerminalBuilder/builder) (.system true)
                          (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
                          (.dumb false) .build)
-            fullscreen? (and (not inline?) (screen/supported? terminal))
+            screen (when (and (not inline?) (screen/supported? terminal))
+                     (assoc (screen/open terminal (colors?)) :mouse? mouse?))
             close! (fn []
                      (when @active
                        (try (.run hook)
                             (finally (ShutdownHooks/remove hook) (.close terminal)))))]
         (try
-          (reset! active #(when fullscreen? (screen/leave! terminal)))
-          (assoc (start terminal suggest decide! shortcut! view fullscreen? close!) :active active)
+          (reset! active #(when screen (screen/leave! screen terminal)))
+          (assoc (start terminal suggest decide! shortcut! view screen close!) :active active)
           (catch Throwable t (close!) (throw t))))
       (catch Throwable t (ShutdownHooks/remove hook) (throw t)))))
 
@@ -376,7 +384,7 @@
   blocks to stdout, keeping a partial list, table or code fence together."
   [^Terminal terminal]
   (let [tail (StringBuilder.)
-        color? (nil? (System/getenv "NO_COLOR"))
+        color? (colors?)
         printed? (volatile! false)]
     (fn [^String chunk]
       (when chunk (.append tail chunk))

@@ -2,16 +2,12 @@
   (:require [clojure.string :as str]
             [parensail.activity :as activity]
             [parensail.context :as context]
+            [parensail.live :as live]
             [parensail.ribbon :as ribbon]
-            [parensail.terminal :as term]))
+            [parensail.terminal :as term]
+            [parensail.views :as views]))
 
-(defn- token-summary [counts]
-  (str/join " · " (for [[key label] [[:input "input"] [:output "output"]
-                                     [:cache-read "cache read"] [:cache-write "cache write"]]
-                        :let [n (counts key)] :when n]
-                    (str n " " label))))
-
-(defn- details [{:keys [sources skills settings state meter]} window]
+(defn- details [{:keys [sources skills settings state meter live]} window]
   (let [{:keys [messages usage projection model]} @state
         input (:input usage)
         limit (window model)
@@ -20,8 +16,9 @@
          (when model
            (str "\nWindow: " (or limit "unknown") (when limit " tokens")
                 (when-let [pct (ribbon/percent input limit)] (str " · " pct "% used by last input"))))
-         (when usage (str "\nLast request (tokens): " (token-summary usage)))
-         (when reports (str "\nReported tokens (" reports "/" requests " calls): " (token-summary totals)))
+         (when usage (str "\nLast request (tokens): " (live/render live #'views/token-summary usage)))
+         (when reports (str "\nReported tokens (" reports "/" requests " calls): "
+                            (live/render live #'views/token-summary totals)))
          "\nTool history: " (when projection (str (:kept-tool-chars projection) " / "))
          (or (:tool-budget projection) (context/tool-budget (:tool-history-chars settings) limit)) " characters"
          (when projection (str " · " (:kept-rounds projection) " rounds kept · " (:omitted-rounds projection) " omitted"))
@@ -32,5 +29,5 @@
          "\nSkills: " (if (seq skills) (str/join ", " (keys skills)) "none"))))
 
 (def command
-  {:help "Show loaded instructions, message counts and context limits"
+  {:help "Show loaded instructions, message counts and context limits" :lane :inspect
    :run (fn [{:keys [ui session bench]} _] (term/prose! ui (details session (:window bench))))})

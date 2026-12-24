@@ -9,30 +9,21 @@
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables]}]
+                               guidance unattended? interrupted? executables session-id history?]}]
   [{:role "system"
     :content (str instructions
-                  "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
-                  ". Use that exact ID when asked; it may be an endpoint alias."
-                  "\nWorking directory: " (pr-str (str workspace)) ". "
-                  (if read-only? "Read-only review; do not edit files."
-                      "You can write within this directory except .git.")
-                  " The worker is sandboxed and offline. Its HOME is not the user's home."
-                  (when (seq executables)
-                    (str "\nAdditional workspace commands: " (pr-str (mapv #(.getName (io/file %)) executables))))
-                  (when (seq read-paths)
-                    (str "\nAdditional read-only paths (use slurp or sh directly): " (pr-str read-paths)))
-                  (when restarted?
-                    "\nThis REPL was restarted. Prior definitions are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
-                  (when interrupted?
-                    "\nEarlier work was interrupted. Only resume it if requested. Check for partial effects first and respect previous refusals.")
-                  (when unattended?
-                    "\nUnattended: unapproved host actions are blocked. Stay in the sandbox; finish all feasible work and report any blocked actions.")
+                  "\nModel: " (pr-str model)
+                  "\nWorking directory: " (pr-str (str workspace))
+                  "\nSandbox: offline, " (if read-only? "read-only" "writable here except .git")
+                  (when unattended? "; unattended, ungranted host actions blocked")
+                  (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
+                  (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
+                  (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
+                  (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
+                  (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
+                  (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
-                  (when (seq operations)
-                    (str "\nAvailable REPL functions (host actions may need approval):\n"
-                         (str/join "\n" (map :usage (vals operations)))))
-                  (when (seq helpers) (str "\nUser-defined REPL functions:\n" helpers)))}])
+                  (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills)))}])
 
 (defn- tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
@@ -76,15 +67,16 @@
           (when (Thread/interrupted) (throw (InterruptedException.)))
           (recur (conj completed (tool-result evaluate call)) more))))))
 
-(defn turn [{:keys [on-request checkpoint! turn-limit] :as session} history prompt]
-  (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)
+(defn turn [{:keys [on-request checkpoint! turn-limit functions operations] :as session} history prompt]
+  (let [session (assoc session :tool (provider/tool (or functions operations)))
+        tools-budget (or (:tool-history-chars session) context/default-tool-budget)
         answers-budget (or (:answer-history-chars session) context/default-answer-budget)
         start (conj history {:role "user" :content prompt})]
     (loop [messages start, projection (context/project start tools-budget answers-budget), requests 0]
       (when (Thread/interrupted) (throw (InterruptedException.)))
       ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
       (when (and turn-limit (>= requests turn-limit))
-        (throw (ex-info "Reviewer reached its request budget." {:turn-limit turn-limit})))
+        (throw (ex-info "Agent reached its request budget." {:turn-limit turn-limit})))
       (when on-request (on-request (dissoc projection :messages)))
       (let [{:keys [tool_calls] :as reply} (activity/during (:meter session) :provider
                                                             #(provider/complete session (:messages projection)))

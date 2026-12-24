@@ -9,7 +9,7 @@
 
 (defn identify
   "Describes the application that a class loader provides. Only install.sh writes
-  build.edn, and only into the JAR, which has no source files."
+  build.edn, and only into the JAR."
   [loader]
   (let [^URL source (io/resource "parensail/runtime.clj" loader)
         build (io/resource "parensail/build.edn" loader)]
@@ -67,7 +67,7 @@
                       :installed (str (when (not= match :same-head)
                                         "Don't install or assume resume support from unverified code. Check the checkout first. ")
                                       "Test trusted, current source with ./bin/parensail, without replacing the installed app. "
-                                      "For a saved session in that same directory, exit first, then add --resume ID. "
+                                      "Exit first, then add --resume ID to resume the conversation here. "
                                       restart " alone reloads the installed app, not the source.")
                       :source (str "Review changes before " restart ": the source is run on the host. "
                                    "No installation needed. Only the running checkout is reloaded.")

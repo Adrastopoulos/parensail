@@ -4,6 +4,7 @@
             [parensail.editor :as editor]
             [parensail.history :as history]
             [parensail.interaction :as interaction]
+            [parensail.live :as live]
             [parensail.session :as session])
   (:import [java.io ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
@@ -36,6 +37,21 @@
           (is (nil? @pending))
           (is (nil? (interaction/decide! pending (deref asked 1000 nil) true)))
           (finally (deliver go true) (interaction/close! app)))))))
+
+(deftest stopping-during-the-closing-summary-leaves-the-client-usable
+  (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
+    (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
+              :prompt (atom nil) :activity (atom nil)}
+          app (interaction/begin ui (atom nil) {})
+          summary (promise) after (promise)]
+      (try
+        (with-redefs [live/render (fn [& _] (deliver summary true) (Thread/sleep 5000) "late")]
+          (interaction/enqueue! app "work" :command #(swap! (:activity ui) assoc :cells 1))
+          (is (= true (deref summary 5000 :timeout)))
+          (interaction/stop! app)
+          (interaction/enqueue! app "next" :command #(deliver after :ran))
+          (is (= :ran (deref after 2000 :timeout))))
+        (finally (interaction/close! app))))))
 
 (deftest a-typed-follow-up-does-not-consent-to-or-interrupt-a-manual-page-open
   (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]

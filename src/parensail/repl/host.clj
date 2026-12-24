@@ -27,9 +27,9 @@
       worker
       (catch Exception e (.close worker) (throw e)))))
 
-(defn- receive [output]
+(defn- receive [output timeout-ms]
   (let [response (future (try (wire/receive! output) (catch EOFException _ ::closed)))
-        message (deref response 120000 ::timeout)]
+        message (deref response timeout-ms ::timeout)]
     (case message
       ::timeout (throw (ex-info "REPL timed out. Restarting without previous bindings." {:reset-worker true}))
       ::closed (throw (ex-info "REPL process exited. Restarting without previous bindings." {:reset-worker true}))
@@ -44,7 +44,11 @@
     (catch clojure.lang.ExceptionInfo e
       (wire/send! input ["error" (ex-message e)]))
     (catch clojure.lang.ArityException _
-      (wire/send! input ["error" (str "Usage: " (get-in operations [op :usage]))]))))
+      (wire/send! input ["error" (str "Usage: " (get-in operations [op :usage]))]))
+    ;; The worker waits for exactly one reply. Without it, the next cell is
+    ;; read as the answer to this call.
+    (catch RuntimeException e
+      (wire/send! input ["error" (str op " failed: " (or (ex-message e) (.getSimpleName (class e))))]))))
 
 (defn- preview [{:strs [line before after removed added old-line]}]
   (when (and (pos-int? line) (nat-int? removed) (nat-int? added)
@@ -62,7 +66,7 @@
 (defn- exchange [{:keys [input output operations event!]} kind code on-error]
   (wire/send! input [kind code])
   (loop []
-    (let [[op payload] (receive output)]
+    (let [[op payload] (receive output (if (= kind "live") (if (= "define" (first code)) 10000 2000) 120000))]
       (case op
         "result" (if (string? payload) payload (throw (ex-info "Malformed REPL result." {})))
         "error" (on-error payload)

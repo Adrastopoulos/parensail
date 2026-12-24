@@ -4,7 +4,7 @@
 
 (def command
   {:repl? true :args "DIR" :required? true :lane :idle
-   :help "Open a directory in a fresh session without carrying over grants"
+   :help "Change directory, keeping this chat but not REPL bindings or grants"
    :suggest (fn [{:keys [directories]} arg]
               (when directories
                 (let [pos (inc (.lastIndexOf arg "/"))

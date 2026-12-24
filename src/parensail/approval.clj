@@ -4,11 +4,16 @@
             [parensail.pager :as pager]))
 
 (defn reusable? [action]
-  (not (or (:cell action) (:operator? action))))
+  (not (or (:cell action) (:operator? action) (:save-definitions action))))
 
-(defn- describe [{:keys [cell outside-sandbox cwd GET search provider limit mcp tool arguments read-only-review model] :as action}]
+(defn- describe [{:keys [cell outside-sandbox cwd GET search provider limit mcp tool arguments read-only-review model
+                         read-session save-definitions] :as action}]
   (cond
     cell (str "Evaluate in workspace:\n" cell)
+    read-session (str "Share text from saved conversation " read-session " with this agent and its model?\n"
+                      "Read only · " (pr-str (:selection action)))
+    save-definitions (str "Save these live definitions for future --dev sessions in " (pr-str cwd) "?\n"
+                          save-definitions)
     outside-sandbox (str "Run on host: " (str/join " " (map pr-str outside-sandbox))
                          (when cwd (str "\nIn " (pr-str (str cwd)))))
     GET (str "HTTP GET " (pr-str GET))

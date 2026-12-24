@@ -5,6 +5,7 @@
             [parensail.history :as history]
             [parensail.markdown :as markdown]
             [parensail.interaction :as interaction]
+            [parensail.live :as live]
             [parensail.project :as project]
             [parensail.ribbon :as ribbon]
             [parensail.screen :as screen]
@@ -54,31 +55,37 @@
     ((:close! old))
     session))
 
-(defn- change-directory! [{:keys [ui bench current] :as app} options]
-  (let [{:keys [model effort]} @(:state @current)
-        {:keys [mode search]} @(:policy @current)
-        session (activate! app (assoc options :model model :effort effort :ask (= mode :ask) :auto (= mode :auto)))]
-    (when (= :off search) (swap! (:policy session) assoc :search :off))
+(defn- change-directory! [{:keys [ui bench current receipt cells]} options]
+  ;; The conversation and its journal lock stay put. Only the execution
+  ;; context is replaced. A failed open leaves the old one usable.
+  (let [next-session (session/move! @current options)]
+    (reset! current next-session)
+    (reset! receipt {})
+    (reset! cells (history/recent-cells (:messages next-session)))
+    (reset! (:inspector ui) nil)
     ((:workspace! bench))
-    (term/note! ui (str "Workspace: " (ribbon/path (:workspace options))))))
+    (term/note! ui (str "Workspace: " (ribbon/path (:workspace options)) " · fresh REPL"))))
 
 (defn- resume! [{:keys [ui current settings] :as app} selector]
   (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
   (let [old @current
         fork? (= :fork selector)
-        ;; The picker is a preview. Recheck the submitted selector, including
-        ;; ambiguous prefixes of the current session, against the workspace.
-        matches (when (string? selector) (sessions/matching (history/recent settings) selector))
+        ;; Re-resolve at submit time. Another session can have appeared while
+        ;; the picker was open, even under a different working directory.
+        matches (when (string? selector)
+                  (if (re-matches #"(?i)[0-9a-f]{8}[0-9a-f-]*" selector)
+                    [(history/locate settings selector)]
+                    (sessions/matching (history/all-recent settings) selector)))
         target (:id (first matches))]
     (cond
       (and fork? (not (or (:pending @(:state old)) (seq (:messages @(:state old))))))
       (term/note! ui "Nothing to fork yet.")
-      (and (string? selector) (not target)) (term/note! ui "No matching session in this workspace.")
+      (and (string? selector) (not target)) (term/note! ui "No saved session matches that ID or title.")
       (next matches) (do (term/note! ui "Multiple matches. Select one with the arrow keys or use a longer filter.")
                          (term/message! ui (sessions/listing (take 20 matches))))
       (= (:id old) target) (term/message! ui "Already in this session.")
       :else
-      (let [options (cond-> (assoc settings :resume target)
+      (let [options (cond-> (assoc (dissoc settings :fork :source) :resume target)
                       fork? (assoc :fork (:id old) :source ((:fork-snapshot old))))
             next-session (activate! app options)]
         (cond
@@ -86,8 +93,12 @@
           target (resume-info ui next-session)
           :else (term/message! ui "New session."))))))
 
-(defn- dispatch! [{:keys [current ui] :as app} cmd arg]
-  (let [app (assoc app :session @current :settings (:settings @current))
+(defn- commands-for [registry session]
+  (if-let [image (:live session)] (merge registry (live/commands image)) registry))
+
+(defn- dispatch! [{:keys [current ui registry] :as app} cmd arg]
+  (let [app (assoc app :session @current :settings (:settings @current)
+                   :registry (commands-for registry @current))
         inspecting @(:inspection app)]
     (commands/dispatch!
      (assoc app :busy? (or (interaction/busy? app) (and inspecting (not (future-done? inspecting))))
@@ -157,7 +168,7 @@
   (fn [line]
     (let [{:keys [state skills web-results]} @current]
       (commands/completions
-       registry line
+       (commands-for registry @current) line
        {:pending (:token @pending) :skills skills :sources @web-results
         :recent #(@recent) :directories #(@directories %)
         :files (when files #(@files)) :models (:models bench)
@@ -186,11 +197,11 @@
                           (reset! files (lazy-options (fn [] (project/candidates root)) shortcuts)))
         suggest (suggestions registry pending current bench recent (when-not direct? files) directories)
         result (with-open [ui (term/connect suggest #(interaction/decide! pending nil %) (partial shortcut! shortcuts)
-                                            (:view bench) (:inline settings))]
+                                            (:view bench) (:inline settings) (:mouse settings))]
                  (let [client (interaction/begin ui pending settings)
                        emit! (:event! client)
                        settings (merge settings (select-keys client [:approve :steer!])
-                                       {:interactive? true :model-window (:window bench)
+                                       {:interactive? true :model-window (:window bench) :registry registry
                                         :event! (fn [event]
                                                   (case (:type event)
                                                     (:edit :exit) (do (refresh-files!) ((:workspace! bench)))
@@ -207,11 +218,12 @@
                        (when (:resume settings)
                          (editor/restore-prompts! (:input ui) (:messages session) (:pending session))
                          (reset! (:cells app) (history/recent-cells (:messages session)))
-                         (resume-info ui session)))
+                         (resume-info ui session))
+                       (when-let [error (:error (live/status (:live session)))] (term/error! ui error)))
                      (loop []
             ;; One snapshot per editable line, never a directory read on redraw.
                        (let [active (:settings @current)]
-                         (reset! recent (lazy-options #(when (:save? active) (vec (history/recent active))) shortcuts))
+                         (reset! recent (lazy-options #(when (:save? active) (vec (history/all-recent active))) shortcuts))
                          (reset! directories (directory-picker active shortcuts)))
                        (refresh-files!)
                        (let [input (term/prompt! ui)

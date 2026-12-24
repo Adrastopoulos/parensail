@@ -1,9 +1,10 @@
 (ns parensail.repl.worker
   (:require [clojure.main :as main]
-            [clojure.java.shell]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [parensail.live.image :as image]
             [parensail.repl.files :as files]
+            [parensail.repl.shell :as shell]
             [parensail.repl.wire :as wire])
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]))
@@ -26,23 +27,43 @@
              (.append buffer ^chars x (int offset) (int (min length remaining)))))
          (when (< -1 remaining length) (.append buffer "\n[output truncated]")))))))
 
+(def ^:private local-names
+  (into {shell/sh "sh"} (for [[n v] (ns-publics 'parensail.repl.files) :when (fn? @v)]
+                          [@v (str "file/" n)])))
+
+(defn- argument
+  "What an argument is called on the host. JSON encodes a symbol by its name
+  alone and cannot encode a var or function, so (self/doc session/recall) and
+  (self/source 'parensail.editor/create) send the qualified name instead."
+  [x]
+  (cond (symbol? x) (str x)
+        (var? x) (str (symbol x))
+        (fn? x) (or (::operation (meta x)) (local-names x) x)
+        :else x))
+
 (defn- install! [in out operations]
   ;; Only operation names and help cross into the worker, never client objects.
-  (let [owner (Thread/currentThread)]
+  ;; Each namespace has its offered name, so ns-publics and find-ns can find it.
+  (let [owner (Thread/currentThread)
+        names (into #{} (map (comp symbol namespace symbol key)) operations)]
+    (when-let [taken (some find-ns names)]
+      (throw (ex-info (str "Host operations cannot extend namespace " (ns-name taken)) {})))
+    (doseq [n names]
+      (create-ns n)
+      (alias n n))
     (doseq [[op doc] operations]
-      (let [sym (symbol op)
-            short (symbol (namespace sym))
-            target (create-ns (symbol (str "parensail.api." short)))]
-        (alias short (ns-name target))
-        (intern target (with-meta (symbol (name sym)) {:doc doc})
-                (fn [& args]
-                  (when-not (identical? owner (Thread/currentThread))
-                    (throw (ex-info "Call host functions on the REPL thread." {})))
-                  (wire/send! out [op (vec args)])
-                  (let [[status value] (wire/receive! in)]
-                    (if (= status "ok")
-                      (walk/keywordize-keys value)
-                      (throw (ex-info value {}))))))))))
+      (let [sym (symbol op)]
+        (intern (symbol (namespace sym)) (with-meta (symbol (name sym)) {:doc doc})
+                (with-meta
+                  (fn [& args]
+                    (when-not (identical? owner (Thread/currentThread))
+                      (throw (ex-info "Call host functions on the REPL thread." {})))
+                    (wire/send! out [op (mapv argument args)])
+                    (let [[status value] (wire/receive! in)]
+                      (if (= status "ok")
+                        (walk/keywordize-keys value)
+                        (throw (ex-info value {})))))
+                  {::operation op}))))))
 
 (defn- helpers []
   (str/join "\n" (for [[n v] (sort (ns-publics 'user))
@@ -56,6 +77,7 @@
         owner (Thread/currentThread)
         sink (PrintStream. (OutputStream/nullOutputStream))
         initialized (Object.)
+        delivered (Object.)
         buffer (StringBuilder.)
         writer (bounded-writer buffer)
         finish! (fn [tag text] (wire/send! out [tag text]) (.setLength buffer 0))]
@@ -69,17 +91,21 @@
       (alias 'file 'parensail.repl.files)
       (alias 'str 'clojure.string)
       (alias 'io 'clojure.java.io)
-      (refer 'clojure.java.shell :only '[sh])
+      (alias 'sh 'parensail.repl.shell)
+      (refer 'parensail.repl.shell :only '[sh])
       (install! in out (wire/receive! in))
       (main/repl :prompt (constantly nil)
                  :read (fn [_ exit] (try (wire/receive! in) (catch EOFException _ exit)))
                  :eval (fn [[kind code]]
-                         (let [value (load-string code)]
-                           (if (= kind "init") initialized value)))
+                         (case kind
+                           "live" (do (finish! "result" (image/perform code)) delivered)
+                           "init" (do (load-string code) initialized)
+                           (load-string code)))
                  :print (fn [value]
-                          (if (identical? initialized value)
-                            (finish! "result" (helpers))
-                            (do (pr value) (finish! "result" (str buffer)))))
+                          (cond
+                            (identical? delivered value) nil
+                            (identical? initialized value) (finish! "result" (helpers))
+                            :else (do (pr value) (finish! "result" (str buffer)))))
                  :caught (fn [e]
                            (finish! "error" (str buffer "Error: " (or (:cause (Throwable->map e)) (str e)))))))
     (shutdown-agents)))
