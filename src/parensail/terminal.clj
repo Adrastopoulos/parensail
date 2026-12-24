@@ -19,7 +19,7 @@
   Closeable
   (close [_] (.close terminal)))
 
-(declare refresh!)
+(declare refresh! composer)
 
 (defn- follow-resize! [{:keys [^Terminal terminal ^LineReaderImpl input] :as ui}]
   ;; readLine owns WINCH for the duration of this read. Let it reflow the
@@ -37,6 +37,9 @@
           (reify Widget
             (apply [_]
               (.apply init)
+              ;; A decision can arrive after Enter but before readLine owns
+              ;; the input. Paint the latest state inside JLine's read lock.
+              (.setPrompt input (composer ui))
               (let [previous (volatile! nil)
                     handler (reify Terminal$SignalHandler
                               (handle [_ signal]
@@ -46,20 +49,23 @@
               true))))
   ui)
 
-(defn open [suggest decide! shortcut! view]
-  ;; A remote host may lack the terminfo of a newer xterm variant.
-  (when-let [type (System/getenv "TERM")]
-    (when (str/starts-with? type "xterm-")
-      (InfoCmp/setDefaultInfoCmp type ^String (InfoCmp/getDefaultInfoCmp "xterm-256color"))))
-  (let [panel (atom nil)
-        terminal (-> (TerminalBuilder/builder) (.system true)
-                     (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
-                     (.dumb false) .build)]
-    (try
-      (.enterRawMode terminal)
-      (follow-resize! (->Console terminal (editor/create terminal suggest decide! shortcut! panel) (atom nil)
-                                 (atom nil) panel (atom nil) view (nil? (System/getenv "NO_COLOR"))))
-      (catch Exception e (.close terminal) (throw e)))))
+(defn open
+  ([suggest decide! shortcut! view]
+   ;; A remote host may lack the terminfo of a newer xterm variant.
+   (when-let [type (System/getenv "TERM")]
+     (when (str/starts-with? type "xterm-")
+       (InfoCmp/setDefaultInfoCmp type ^String (InfoCmp/getDefaultInfoCmp "xterm-256color"))))
+   (open (-> (TerminalBuilder/builder) (.system true)
+             (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
+             (.dumb false) .build)
+         suggest decide! shortcut! view))
+  ([^Terminal terminal suggest decide! shortcut! view]
+   (let [panel (atom nil)]
+     (try
+       (.enterRawMode terminal)
+       (follow-resize! (->Console terminal (editor/create terminal suggest decide! shortcut! panel) (atom nil)
+                                  (atom nil) panel (atom nil) view (nil? (System/getenv "NO_COLOR"))))
+       (catch Exception e (.close terminal) (throw e))))))
 
 (defn- style [ui code text]
   (if (:color? ui) (str "\033[" code "m" text "\033[0m") text))
@@ -291,7 +297,7 @@
 (defn prompt! [{:keys [^LineReader input] :as ui}]
   (let [^Character mask nil]
     (try
-      (.readLine input ^String (composer ui) nil mask nil)
+      (.readLine input "" nil mask nil)
       (catch UserInterruptException e
         ;; Ctrl+C clears the composer, not the user's work. Like other input,
         ;; an unsent draft stays in JLine memory only, never in the journal.

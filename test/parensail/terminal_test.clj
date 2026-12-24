@@ -20,15 +20,12 @@
     (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" output
                                               StandardCharsets/UTF_8)]
       (.setSize term (Size. 80 24))
-      (.enterRawMode term)
       (let [choices (atom [])
             registry (commands/registry builtins/all false)
             suggest #(commands/completions registry % {:models (constantly ["example-1" "other"])
                                                        :recent recent
                                                        :files files})
-            panel (atom nil)
-            ui {:terminal term :input (editor/create term suggest #(swap! choices conj %) shortcut! panel)
-                :prompt (atom nil) :panel panel :activity (atom nil)}
+            ui (terminal/open term suggest #(swap! choices conj %) shortcut! nil)
             send! (fn [^String text] (.processInputBytes term (.getBytes text StandardCharsets/UTF_8)))]
         (f (assoc ui :output output) send! choices)))))
 

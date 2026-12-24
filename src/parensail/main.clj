@@ -60,6 +60,8 @@ A profile can set :api-key-env to the name of a credential variable.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
 :web true enables direct reads by approval and Exa search over MCP (keyless quota).
+Use /open URL to read a page without searching. To use your own Exa quota, set
+:web {:api-key-env \"EXA_API_KEY\"}. Only the approved search provider receives that key.
 Use :web {:search false} for reads only, or :web {:search {:server :name :tool \"search\"}}
 for an existing MCP tool accepting {:query text}. /search sends your query directly;
 /web on allows agent searches until reset. Never include confidential terms in queries.

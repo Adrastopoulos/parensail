@@ -150,6 +150,19 @@
       (is (= "engine/find search failed: bad Bearer [redacted]"
              (run #(assoc (text (str "bad " %)) :isError true)))))))
 
+(deftest an-optional-search-header-is-redacted-even-in-encoded-result-text
+  (let [web {:api-key-env "HOME"}
+        servers (web/servers web nil)
+        result (text (json/write-str [{:url "https://example.org/" :text (System/getenv "HOME")}]))]
+    (with-endpoint (constantly result)
+      (fn [url _]
+        (with-open [clients (mcp/open-session (assoc-in servers [::web/exa :url] url))]
+          (let [run (get-in (web/operations {:web web :clients clients :approve (constantly true)})
+                            ["web/search" :invoke])]
+            (is (= "[redacted]" (:snippet (first (run "query")))))))))
+    (doseq [options [{:search false} {:search {:server :local :tool "search"}} {:api-key-env ""}]]
+      (is (thrown? clojure.lang.ExceptionInfo (web/servers (merge web options) {:local {}}))))))
+
 (deftest search-uses-only-the-server-that-the-configuration-selects
   (let [mcp {:engine {:command "/unavailable"}}]
     (doseq [web [nil false {:search false} {:search nil}]]

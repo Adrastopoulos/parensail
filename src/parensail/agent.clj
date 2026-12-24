@@ -9,16 +9,14 @@
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables scratch?]}]
+                               guidance unattended? interrupted? executables]}]
   [{:role "system"
     :content (str instructions
                   "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
                   ". Use that exact ID when asked; it may be an endpoint alias."
-                  "\nWorkspace: " (pr-str (str workspace)) ". "
-                  (when scratch?
-                    "This is a private scratch directory, not the launch folder. If you need a project, ask the user to select it with /cd DIR. ")
+                  "\nWorking directory: " (pr-str (str workspace)) ". "
                   (if read-only? "Read-only review; do not edit files."
-                      "You can write within this workspace except .git.")
+                      "You can write within this directory except .git.")
                   " The worker is sandboxed and offline. Its HOME is not the user's home."
                   (when (seq executables)
                     (str "\nAdditional workspace commands: " (pr-str (mapv #(.getName (io/file %)) executables))))
