@@ -36,6 +36,32 @@
             (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
           (finally ((:close! s))))))))
 
+(deftest a-fresh-worker-can-recover-evicted-evidence-without-repeating-a-write
+  (let [root (.toFile (Files/createTempDirectory "recall" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "project") .mkdir)
+        settings {:workspace workspace :model "m" :interactive? true :save? true
+                  :state-dir (io/file root "sessions") :event! identity :tool-history-chars 50}]
+    (try
+      (http/with-provider :openai-chat
+        [(calls (cell "a" "(do (spit \"counter\" \"1\" :append true) (print \"trace T92\"))"))
+         (calls (cell "b" "(+ 2 3)"))
+         (answer "Found a trace.")
+         (calls (cell "c" "(-> (session/recall \"trace\" {:before 4 :role \"tool\"}) first :index session/recall :content)"))
+         (answer "T92")]
+        (fn [connection requests]
+          (let [opts (assoc settings :connection connection)
+                first-session (session/open-session opts)]
+            (try (session/prompt! first-session "Trace the write")
+                 (finally ((:close! first-session))))
+            (let [next-session (session/open-session (assoc opts :resume (:id first-session)))]
+              (try
+                (session/prompt! next-session "Which identifier?")
+                (is (not (str/includes? (pr-str (get-in @requests [3 :body :messages])) "T92")))
+                (is (str/includes? (:content (peek (get-in @requests [4 :body :messages]))) "trace T92"))
+                (is (= "1" (slurp (io/file workspace "counter"))))
+                (finally ((:close! next-session))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest an-interactive-persistent-task-keeps-working-after-an-ungranted-host-operation
   (let [root (.toFile (Files/createTempDirectory "unattended" (make-array FileAttribute 0)))
         file (io/file root "result")

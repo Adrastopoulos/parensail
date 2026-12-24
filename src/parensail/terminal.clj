@@ -109,25 +109,29 @@
     (print! ui (str (style ui "1;36" "Parensail") "  " label
                     (when (> space 3) (style ui "2" (str "   " (clip short-dir space))))))))
 
-(defn elapsed [started]
-  (let [s (quot (- (System/nanoTime) started) 1000000000)]
+(defn duration [nanos]
+  (let [s (quot nanos 1000000000)]
     (cond
       (>= s 3600) (format "%dh %02dm" (quot s 3600) (mod (quot s 60) 60))
       (>= s 60) (format "%dm %02ds" (quot s 60) (mod s 60))
       :else (str s "s"))))
 
+(defn elapsed [started]
+  (duration (- (System/nanoTime) started)))
+
 (defn- activity-label [ui]
-  (when-let [{:keys [started phase cells queue progress]} @(:activity ui)]
+  (when-let [{:keys [started phase cells queue progress paused]} @(:activity ui)]
     (let [n (min 82 (- (width ui) 5))
           queued (count queue)
           pending (if (pos? queued) (str " · " queued " pending") "")
           count-label (if (pos? cells) (str " · " cells (if (= cells 1) " cell" " cells")) "")
-          suffix (str pending count-label " · " (elapsed started))]
+          time (duration (- (or paused (System/nanoTime)) started))
+          suffix (str pending count-label " · " time)]
       (when (and (> n 8) (not= phase "Writing"))
-        (style ui (if (= phase "Approval") "1;33" "2")
+        (style ui (if paused "1;33" "2")
                (if (> n (+ (count suffix) 4))
                  (str (clip (if progress (str phase " · " progress) phase) (- n (count suffix))) suffix)
-                 (clip (str phase " · " (elapsed started)) n)))))))
+                 (clip (str phase " · " time) n)))))))
 
 (defn refresh! [{:keys [^LineReaderImpl input] :as ui}]
   (when (.isReading input)
@@ -137,6 +141,20 @@
 (defn status! [ui phase]
   (swap! (:activity ui) #(when % (assoc % :phase (one-line phase) :progress nil)))
   (refresh! ui))
+
+(defn await-approval! [ui label decision]
+  ;; Freeze elapsed work while consent is pending, including inside a cell.
+  (let [paused (System/nanoTime)
+        [before] (swap-vals! (:activity ui)
+                             #(when % (assoc % :paused paused :phase label :progress nil)))]
+    (try
+      (refresh! ui)
+      @decision
+      (finally
+        (swap! (:activity ui)
+               #(when % (-> % (dissoc :paused) (assoc :phase (:phase before))
+                            (update :started + (- (System/nanoTime) paused)))))
+        (refresh! ui)))))
 
 (defn progress! [ui text]
   ;; The UI ticker renders at most one sample per second, not one per write.

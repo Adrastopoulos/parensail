@@ -51,10 +51,13 @@ Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
 :init-file names a sandboxed prelude next to config.edn.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
-Parensail configuration directory). Workspace guidance lives in AGENTS.md and
-.agents/skills/NAME/SKILL.md. Root guidance and skill descriptions go to the model;
-subdirectory guidance and skill bodies load on demand.
-:tool-history-chars limits older tool exchanges sent to the model (default 131072).
+Parensail configuration directory). By default ~/.agents/skills is also searched;
+setting :guidance-dir explicitly replaces both user locations. Workspace guidance
+lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
+skill bodies load on demand. Only descriptions enter the initial skill catalog.
+:tool-history-chars (32768) limits tool exchanges; the latest always stays intact.
+:answer-history-chars (16384) limits earlier answers, in addition to the latest.
+Use /context to see omissions and /recall to search the full conversation.
 :command-timeout-seconds optionally bounds project/run and host/run commands.
 Saved sessions include prompts and tool results in local plaintext. Use --no-history
 for sensitive work. Resuming restores the conversation, not live variables or grants.")
@@ -120,7 +123,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
 
 (defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
-            (and resume (or action eval no-history)) (and ask (or yes auto budget)))
+            (and resume (or action eval no-history)) (and ask (or yes auto budget))
+            (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
   (let [env #(System/getenv %)
         workspace (System/getProperty "parensail.workspace" ".")
@@ -140,7 +144,12 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         (cond
           (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
           (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
-                           #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %)))
+                           #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %))
+                           :no-history no-history
+                           :list-sessions (fn [dir]
+                                            (let [cwd (sandbox/workspace (or dir workspace))]
+                                              (map #(assoc % :cwd cwd)
+                                                   (history/recent (assoc settings :workspace cwd))))))
           interactive? (console/run (assoc settings :workspace (sandbox/workspace workspace)))
           (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
                               (script settings (term/stdout-stream tty)))

@@ -39,6 +39,28 @@
               (is (= "Append once." (get-in messages [4 :reasoning_content])))))))
       (finally (io/delete-file log true) (io/delete-file root)))))
 
+(deftest provider-native-parts-only-follow-the-unchanged-projected-prefix
+  (let [call (fn [id]
+               (http/sse {:choices [{:delta {:reasoning_content (str "private-" id)
+                                             :tool_calls [{:index 0 :id id :type "function"
+                                                           :function {:name "repl" :arguments "{\"code\":\"1\"}"}}]}
+                                     :finish_reason "tool_calls"}]} "[DONE]"))
+        reply (apply http/sse (:openai-chat turns/text-turn))]
+    (http/with-provider :openai-chat [(call "a") (call "b") (call "c") (call "d") reply]
+      (fn [connection requests]
+        (let [session {:connection connection :model "model-a" :emit identity :tool-history-chars 32
+                       :evaluate (fn [_ _] "1")}
+              completed (agent/turn session [{:role "system" :content "Keep it short."}] "Investigate.")
+              sent #(get-in @requests [% :body :messages])
+              ids #(mapv :tool_call_id (filter :tool_call_id %))]
+          (is (= ["a" "b" "c" "d"] (ids completed)))
+          (is (= ["a" "b"] (ids (sent 2))))
+          (is (= ["c"] (ids (sent 3))))
+          (is (empty? (keep :reasoning_content (sent 3))))
+          (is (= ["c" "d"] (ids (sent 4))))
+          (is (= (sent 3) (subvec (sent 4) 0 (count (sent 3)))))
+          (is (= ["private-d"] (keep :reasoning_content (sent 4)))))))))
+
 (deftest one-shot-prompts-and-reviews-propagate-provider-errors
   (let [failure (http/respond 503 {} "")]
     (http/with-provider :openai-chat [failure failure]

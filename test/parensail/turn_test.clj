@@ -3,6 +3,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.history :as history]
             [parensail.provider.http :as http]
             [parensail.session :as session])
   (:import [java.nio.file Files]
@@ -70,6 +71,26 @@
                   (is (= ["op0" "op1"] (vec (keep :tool_call_id messages))))
                   (is (= "nil" (:content (nth messages 3))))
                   (is (= {:role "user" :content "Don't write the second file."} (last messages))))))))
+
+(deftest cancellation-as-a-result-arrives-keeps-the-completed-write-and-stops-the-batch
+  (doseq [another? [false true]]
+    (let [write "(do (spit \"a\" \"written\" :append true) 42)"
+          calls (cond-> [(tool 0 write)] another? (conj (tool 1 "(spit \"b\" \"never\")")))
+          stop (fn [{:keys [type]}] (when (= type :result) (.interrupt (Thread/currentThread))))]
+      (run-task [(apply response calls)] {:event! stop}
+                (fn [s ws requests]
+                  (try (is (thrown? InterruptedException (session/prompt! s "Write both.")))
+                       (finally (Thread/interrupted)))
+                  ((:close! s))
+                  (is (= 1 (count @requests)))
+                  (is (= "written" (slurp (io/file ws "a"))))
+                  (is (not (.exists (io/file ws "b"))))
+                  (with-open [store (history/open-session (:settings s) (:id s))]
+                    (let [{:keys [messages interrupted?]} (:snapshot store)]
+                      (is interrupted?)
+                      (is (= (mapv :id calls) (vec (keep :tool_call_id messages))))
+                      (is (= another? (boolean (:skipped? (peek messages)))))
+                      (is (= [{:code write :result "42"}] (history/recent-cells messages))))))))))
 
 (deftest a-refused-cell-is-not-replayed-after-a-mid-turn-checkpoint
   (run-task [(response (tool 0 "(spit \"file\" \"forbidden\")"))]

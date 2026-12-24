@@ -32,3 +32,42 @@
   (doseq [input ["exit" "quit" "/exit" "/quit"]]
     (is (= ["/exit"] (commands/parse input))))
   (is (= [nil "exit code"] (commands/parse "exit code"))))
+
+(deftest resume-filters-the-entire-workspace-catalog
+  (let [older {:id "abcdef01-1234-5678-9012-345678901234" :updated-at 1000
+               :title "Fix Invoice Rounding [v2].*" :interrupted? true}
+        newer (assoc older :id "abcdef01-9999-5678-9012-345678901234"
+                     :title "Invoice rounding follow-up" :interrupted? false)
+        items (concat (for [n (range 25)]
+                        {:id (format "%08d-1234-5678-9012-345678901234" n)
+                         :updated-at 3000 :title "Something else"})
+                      [newer older])
+        options {:recent (constantly items)}
+        matches #(commands/completions false (str "/resume " %) options)]
+    (is (= 27 (count (matches ""))))
+    (is (= (map :id [newer older]) (map first (matches "  INVOICE rounding  "))))
+    (is (= (map :id [newer older]) (map first (matches "ABcdEF01"))))
+    (is (= [(:id older)] (map first (matches "ABCDEF01-12"))))
+    (is (= [(:id older)] (map first (matches "[v2].*"))))
+    (is (empty? (matches "invoice.*rounding")))
+    (is (empty? (matches "bcdef01")))
+    (is (= (commands/sessions [older]) (str "abcdef01  " (second (first (matches "[v2]"))))))
+    (is (str/includes? (second (last (matches "invoice"))) "[interrupted] Fix Invoice Rounding"))
+    (is (not (str/includes? (second (first (matches "invoice"))) "[interrupted]")))
+    (is (empty? (commands/completions true "/resume invoice" options)))
+    (is (empty? (commands/completions false "/resume invoice" {:recent (constantly nil)})))
+    (is (empty? (commands/completions false "/resume invoice" {})))))
+
+(deftest trailing-file-mentions
+  (is (= {:start 0 :query "src"} (commands/mention "@src")))
+  (is (= {:start 3 :query "src/a b"} (commands/mention "🔎\n@\"src/a b")))
+  (let [path "a \"quote\" and \\backslash"]
+    (is (= {:start 0 :query path} (commands/mention (str "@" (apply str (butlast (pr-str path))))))))
+  (doseq [line ["x@y" "hello a@b.com" "/resume @src" "  /resume @src" "@a now" "@a " "@\"a b\"" "@\"a b\" next"]]
+    (is (nil? (commands/mention line)))))
+
+(deftest file-ranking-precedes-the-menu-limit
+  (let [paths (concat (for [i (range 150)] (str i "/a[1]x")) ["[1]/readme" "dir/[1]" "[1]"])
+        options (commands/completions false "read @[1]" {:files (constantly paths)})]
+    (is (= 100 (count options)))
+    (is (= ["@[1]" "@dir/[1]" "@[1]/readme"] (mapv first (take 3 options))))))

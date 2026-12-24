@@ -12,6 +12,31 @@
            [java.util.concurrent ThreadFactory ThreadPoolExecutor TimeUnit]
            [org.jline.terminal.impl LineDisciplineTerminal]))
 
+(deftest a-correction-during-consent-never-approves-or-waits-for-the-obsolete-action
+  (doseq [before? [true false]]
+    (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
+      (let [ui {:terminal term :input (editor/create term (constantly []) identity identity)
+                :prompt (atom "› ") :activity (atom nil)}
+            pending (atom nil)
+            app (interaction/begin ui pending {})
+            ready (promise) asked (promise) go (promise) result (promise)]
+        (add-watch pending :approval (fn [_ _ _ request] (when request (deliver asked (:token request)))))
+        (try
+          (interaction/enqueue! app "original" true
+                                #(do (deliver ready true) @go
+                                     (let [answer (try ((:approve app) {:cell "(spit \"draft\" \"work\")"})
+                                                       (catch clojure.lang.ExceptionInfo e
+                                                         (when (:redirected (ex-data e)) :redirected)))]
+                                       (deliver result [answer ((:steer! app))]))))
+          (is (= true (deref ready 5000 :timeout)))
+          (when-not before? (deliver go true) (is (string? (deref asked 5000 nil))))
+          (interaction/enqueue! app "Read only instead" true #(deliver result :ran-separately))
+          (deliver go true)
+          (is (= [:redirected "Read only instead"] (deref result 5000 :timeout)))
+          (is (nil? @pending))
+          (is (nil? (interaction/decide! pending (deref asked 1000 nil) true)))
+          (finally (deliver go true) (interaction/close! app)))))))
+
 (deftest a-command-stopped-before-the-worker-starts-cannot-change-the-saved-session
   (let [root (.toFile (Files/createTempDirectory "cancel" (make-array FileAttribute 0)))
         settings {:workspace (doto (io/file root "repo") .mkdir) :state-dir (io/file root "sessions")

@@ -1,11 +1,16 @@
 (ns parensail.console
   (:require [clojure.string :as str]
+            [parensail.activity :as activity]
             [parensail.commands :as commands]
+            [parensail.context :as context]
+            [parensail.editor :as editor]
             [parensail.history :as history]
+            [parensail.markdown :as markdown]
             [parensail.project :as project]
             [parensail.interaction :as interaction]
             [parensail.permissions :as permissions]
             [parensail.provider :as provider]
+            [parensail.recall :as recall]
             [parensail.session :as session]
             [parensail.terminal :as term]))
 
@@ -20,41 +25,73 @@
     (str/join "\n" (for [[id {:keys [model task job]}] @jobs]
                      (str (subs id 0 8) "  " (if (realized? job) "done" "running") "  " model "  " task)))))
 
+(defn- work [meter]
+  (let [{:keys [provider tool approval requests cells] :or {provider 0 tool 0 approval 0 cells 0 requests 0}}
+        (activity/snapshot meter)]
+    (when (pos? requests)
+      (str "\nWork: " (term/duration (+ provider tool))
+           " · model " (term/duration provider) " (" requests (if (= requests 1) " call)" " calls)")
+           " · tools " (term/duration tool) " (" cells (if (= cells 1) " cell)" " cells)")
+           (when (pos? approval) (str "\nWaiting for approval: " (term/duration approval)))))))
+
 (defn- summary [{:keys [id state store] :as session} active?]
   (let [{:keys [model effort interrupted? messages pending]} @state
         turns (+ (if pending 1 0) (count (filter #(= "user" (:role %)) messages)))]
     (str (when model (str "Model: " model (when effort (str " · " effort)) "\n"))
          "Session: " (if store (subs id 0 8) "not saved") " · " turns (if (= turns 1) " turn" " turns")
-         (cond active? " · active" interrupted? " · unfinished") "\n" (show-policy session))))
+         (cond active? " · active" interrupted? " · unfinished") (work (:meter session))
+         "\n" (show-policy session))))
 
-(defn- context [{:keys [sources skills settings state]}]
-  (let [{:keys [messages usage]} @state]
+(defn- token-summary [counts]
+  (str/join " · " (for [[key label] [[:input "input"] [:output "output"]
+                                     [:cache-read "cache read"] [:cache-write "cache write"]]
+                        :let [n (counts key)] :when n]
+                    (str n " " label))))
+
+(defn- context [{:keys [sources skills settings state meter]}]
+  (let [{:keys [messages usage projection]} @state
+        {:keys [reports requests] :as totals} (activity/snapshot meter)]
     (str (count messages) " messages · " (count (filter :tool_call_id messages)) " tool results"
-         (when usage (str "\nLast request: " (str/join " · " (keep (fn [k] (when-let [n (usage k)]
-                                                                             (str n " " (name k) " tokens")))
-                                                                   [:input :output]))))
-         "\nTool history budget: " (or (:tool-history-chars settings) 131072) " characters"
+         (when usage (str "\nLast request (tokens): " (token-summary usage)))
+         (when reports (str "\nReported tokens (" reports "/" requests " calls): " (token-summary totals)))
+         "\nTool history: " (when projection (str (:kept-tool-chars projection) " / "))
+         (or (:tool-history-chars settings) context/default-tool-budget) " characters"
+         (when projection (str " · " (:kept-rounds projection) " rounds kept · " (:omitted-rounds projection) " omitted"))
+         "\nAnswers: " (if projection (str (:kept-answer-chars projection) " characters kept · "
+                                           (:omitted-answers projection) " omitted · ") "")
+         (or (:answer-history-chars settings) context/default-answer-budget) " plus latest"
          "\nInstructions: " (if (seq sources) (str/join ", " sources) "none")
          "\nSkills: " (if (seq skills) (str/join ", " (keys skills)) "none"))))
 
 (defn- resume-info [ui {:keys [state id]}]
   (let [{:keys [messages pending interrupted? model]} @state
-        last-answer (some #(when (and (= "assistant" (:role %)) (not (str/blank? (:content %))))
-                             (:content %)) (rseq messages))]
+        latest (rseq messages)
+        request (when interrupted? (or pending (some #(when (= "user" (:role %)) (:content %)) latest)))
+        answer (peek messages)]
     (term/note! ui (str "Resumed " (subs id 0 8) " · " model " · fresh REPL"
                         (when interrupted? " · interrupted")))
-    (if pending
-      (term/trace! ui "  Pending  " pending)
-      (when last-answer
-        (term/answer! ui (if (> (count last-answer) 1200) (str (subs last-answer 0 1200) "…") last-answer))))))
+    (when request (term/trace! ui "  Unfinished  " request))
+    (when (and (not pending) (= "assistant" (:role answer)) (not (seq (:tool_calls answer))))
+      (let [{:keys [source truncated?]} (markdown/preview (:content answer))]
+        (term/answer! ui source)
+        (when truncated? (term/note! ui (str "  Full reply  /recall #" (count messages))))))))
 
 (defn- resume! [{:keys [ui current settings cells]} selector]
   (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
-  (let [old @current]
-    (if (and (string? selector) (str/starts-with? (:id old) selector))
-      (term/message! ui "Already in this session.")
-      (let [next-session (session/open-session (assoc settings :resume selector))]
+  (let [old @current
+        ;; The picker is a preview. Recheck the submitted selector, including
+        ;; ambiguous prefixes of the current session, against the workspace.
+        matches (when selector (commands/matching-sessions (history/recent settings) selector))
+        target (:id (first matches))]
+    (cond
+      (and selector (not target)) (term/note! ui "No matching session in this workspace.")
+      (next matches) (do (term/note! ui "Multiple matches. Select one with the arrow keys or use a longer filter.")
+                         (term/message! ui (commands/sessions (take 20 matches))))
+      (= (:id old) target) (term/message! ui "Already in this session.")
+      :else
+      (let [next-session (session/open-session (assoc settings :resume target))]
         (reset! current next-session)
+        (editor/restore-prompts! (:input ui) (:messages next-session) (:pending next-session))
         (reset! cells (history/recent-cells (:messages next-session)))
         ((:close! old))
         (if selector (resume-info ui next-session) (term/message! ui "New session."))))))
@@ -100,6 +137,21 @@
     (doseq [file (take 30 untracked)] (term/trace! ui "  new  " file "32"))
     (when (> (count untracked) 30) (term/note! ui (str "  … " (- (count untracked) 30) " more")))))
 
+(defn- recall! [ui messages arg]
+  (let [[_ number query] (re-matches #"(?s)#([0-9]+)(?:\s+(.+))?" arg)]
+    (if (and number (not query))
+      (let [{:keys [index role content]} (recall/read-message messages (parse-long number))]
+        (term/note! ui (str "#" index "  " role))
+        (if (= role "assistant") (term/answer! ui content) (term/message! ui content)))
+      (let [opts (if number {:before (parse-long number)} {})
+            hits (recall/search messages (or query arg) opts)]
+        (if (seq hits)
+          (doseq [{:keys [index role excerpt]} hits]
+            (term/prose! ui (str "#" index "  " role "  " excerpt)))
+          (term/note! ui "No matches in this conversation."))
+        (when (= 10 (count hits))
+          (term/note! ui (str "  Search earlier  /recall #" (:index (peek hits)) " TEXT")))))))
+
 (defn- live-command! [{:keys [ui settings current trace pending] :as app} cmd arg]
   (let [{:keys [skills operations state policy jobs] :as session} @current
         direct? (= :repl (:action settings))
@@ -107,9 +159,12 @@
     (case cmd
       "/stop" (interaction/stop! app)
       "/help" (term/prose! ui (commands/help direct? arg))
-      "/status" (do (say (str (summary session (interaction/busy? app)) (when-not direct? (str "\nTrace: " @trace))))
+      "/status" (do (term/prose! ui (str (summary session (interaction/busy? app)) (when-not direct? (str "\nTrace: " @trace))))
                     (term/trace! ui "Workspace: " (:workspace settings)))
-      "/tools" (say (str/join "\n" (cond-> (mapv :usage (vals operations))
+      "/tools" (say (str/join "\n" (cond-> (into ["(file/lines path first last) numbered lines, up to 100"
+                                                  "(file/edit path old new) or (file/edit path [[old new] ...])"
+                                                  "(file/write path text) replace or create a file"]
+                                                 (map :usage) (vals operations))
                                      (:helpers @state) (conj (:helpers @state)))))
       ("/allow" "/deny") (permission! app cmd arg)
       "/permissions" (if arg
@@ -120,7 +175,7 @@
                            (say (show-policy session)))
                        (say (str (show-policy session)
                                  (apply str (map #(str "\n  " (pr-str %)) (concat (:commands @policy) (:grants @policy)))))))
-      "/context" (say (context session))
+      "/context" (term/prose! ui (context session))
       "/skills" (cond
                   (empty? skills) (say "No skills discovered.")
                   arg (term/answer! ui (str/replace-first ((get-in operations ["skill/load" :invoke]) arg)
@@ -149,7 +204,7 @@
         busy? (interaction/busy? app)]
     (cond
       (or (nil? input) (= cmd "/exit")) :exit
-      (= input ::term/interrupt) (when busy? (interaction/stop! app))
+      (= input ::term/interrupt) (when (or busy? (seq @(:jobs session))) (interaction/stop! app))
       (str/blank? input) nil
       (#{"/stop" "/help" "/status" "/tools" "/permissions" "/allow" "/deny"} cmd) (live-command! app cmd arg)
       (and (not direct?) (or (#{"/jobs" "/context" "/skills" "/trace" "/last" "/sessions"} cmd)
@@ -162,6 +217,9 @@
         (say "Use /allow or /deny with the request ID.")
         (interaction/enqueue! app input true #(task input)))
       (and (not direct?) (= cmd "/queue")) (interaction/enqueue! app arg false #(task arg))
+      (and (not direct?) (= cmd "/recall"))
+      (if arg (interaction/inspect! app #(recall! ui (:messages @state) arg))
+          (say (commands/help false "recall")))
       (and (not direct?) (= cmd "/models"))
       (interaction/inspect! app #(say (str/join "\n" (model-list))))
       (and (not direct?) (= cmd "/diff"))
@@ -194,25 +252,25 @@
       :else (say (str "Unknown command: " cmd)))))
 
 (defn- lazy-options [load! client]
-  (let [options (atom nil)]
-    (fn []
-      (when-not @options
-        (reset! options (future
-                          (try (load!)
-                               (catch clojure.lang.ExceptionInfo _ []))))
-        ;; Redraw only after the result is visible to the input thread.
-        (future (deref @options) (when-let [ui (:ui @client)] (term/refresh! ui))))
-      (deref @options 0 []))))
+  (let [options (delay
+                  (let [result (promise)]
+                    (future
+                      (try (deliver result (load!))
+                           (catch clojure.lang.ExceptionInfo e
+                             (deliver result [])
+                             (when-let [ui (:ui @client)] (term/error! ui (ex-message e)))))
+                      (when-let [ui (:ui @client)] (term/refresh! ui)))
+                    result))]
+    #(deref (force options) 0 [])))
 
-(defn- suggestions [settings pending current models client]
-  (let [files (lazy-options #(project/candidates (:workspace settings)) client)
-        catalog (lazy-options models client)]
+(defn- suggestions [settings pending current models client recent files]
+  (let [catalog (lazy-options models client)]
     (fn [line]
       (commands/completions
        (= :repl (:action settings)) line
        {:pending (:token @pending) :skills (:skills @current)
-        :recent #(when (:save? settings) (take 20 (history/recent settings)))
-        :files files :models catalog}))))
+        :recent #(when (:save? settings) (force @recent))
+        :files #(@files) :models catalog}))))
 
 (defn run [settings]
   (let [pending (atom nil)
@@ -220,10 +278,18 @@
         models (memoize #(provider/models (:connection settings)))
         current (atom nil)
         shortcuts (atom nil)
-        suggest (suggestions settings pending current models shortcuts)]
+        recent (atom nil)
+        files (atom nil)
+        refresh-files! #(reset! files (lazy-options (fn [] (project/candidates (:workspace settings))) shortcuts))
+        suggest (suggestions settings pending current models shortcuts recent files)]
     (with-open [ui (term/open suggest #(interaction/decide! pending nil %) (partial shortcut! shortcuts))]
       (let [client (interaction/begin ui pending settings)
-            settings (merge settings (select-keys client [:event! :approve :steer!]) {:interactive? true})
+            emit! (:event! client)
+            settings (merge settings (select-keys client [:approve :steer!])
+                            {:interactive? true
+                             :event! (fn [event]
+                                       (when (= :edit (:type event)) (refresh-files!))
+                                       (emit! event))})
             app (assoc client :settings settings :current current :model-list models)]
         (try
           (let [session (session/open-session settings)]
@@ -231,9 +297,13 @@
             (when-not direct? (reset! shortcuts app))
             (term/intro! ui (:workspace settings) (:model @(:state session)) direct? (:mode @(:policy session)))
             (when (:resume settings)
+              (editor/restore-prompts! (:input ui) (:messages session) (:pending session))
               (reset! (:cells app) (history/recent-cells (:messages session)))
               (resume-info ui session)))
           (loop []
+            ;; One snapshot per editable line, never a directory read on redraw.
+            (reset! recent (delay (vec (history/recent settings))))
+            (refresh-files!)
             (let [input (term/prompt! ui)
                   outcome (try (submit! app input)
                                (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))]

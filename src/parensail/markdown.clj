@@ -309,6 +309,27 @@
        (map (comp (if color? ansi str) trim-end))
        (str/join "\n")))
 
+(defn preview
+  "Return up to 1200 UTF-16 units of complete Markdown blocks. Render :source
+  normally and show a separate recall hint if :truncated?, even for no text."
+  [source]
+  (cond
+    (str/blank? source) {:source "" :truncated? false}
+    (<= (count source) 1200) {:source source :truncated? false}
+    :else
+    ;; Look ahead to confirm a boundary even when the next line is huge.
+    ;; The final parsed block might still grow, so never include it.
+    (let [limit (min 2400 (count source))
+          sample (subs source 0 (if (Character/isHighSurrogate (.charAt ^String source (dec limit)))
+                                  (dec limit) limit))
+          blocks (children (.parse parser sample))
+          ends (for [^Node block (butlast blocks)
+                     :let [^SourceSpan span (last (.getSourceSpans block))]
+                     :when span]
+                 (+ (.getInputIndex span) (.getLength span)))
+          end (or (last (take-while #(<= % 1200) ends)) 0)]
+      {:source (subs source 0 end) :truncated? true})))
+
 (defn boundary
   "Index where the last block of a growing text starts, counting only whole lines.
   Later input cannot change how the text before it renders."

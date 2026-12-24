@@ -116,6 +116,36 @@
     (is (= (markdown/render text 60 true)
            (str/join "\n\n" (map #(markdown/render % 60 true) (conj chunks tail)))))))
 
+(deftest preview-leaves-complete-replies-alone
+  (doseq [source [nil "" " \r\n"]]
+    (is (= {:source "" :truncated? false} (markdown/preview source))))
+  (doseq [source [rich (str (apply str (repeat 1198 "界")) "🔎")]]
+    (is (= {:source source :truncated? false} (markdown/preview source)))))
+
+(deftest preview-never-splits-a-closing-fence
+  (let [prefix "Summary.\n\n```\n"
+        text (str prefix (apply str (repeat (- 1198 (count prefix)) "a")) "\n```\n\nNext.")]
+    (is (= \` (nth text 1199)))
+    (is (= {:source "Summary." :truncated? true} (markdown/preview text)))))
+
+(deftest preview-keeps-only-complete-top-level-blocks
+  (let [long-line (apply str (repeat 3000 "界"))
+        intro "**Done** 👩‍💻 &#27;[2J"]
+    (doseq [block [(str "```clj\nfirst\n\n" long-line "\n```")
+                   (str "~~~~\r\ntext\r\n\r\n" long-line "\r\n~~~~")
+                   (lines "- item" "" (str "  " long-line))
+                   (lines "| cost |" "|---|" "| 1 |" (str "|" long-line "|"))
+                   (str (apply str (repeat 2399 "x")) "🔎" long-line)
+                   (str (apply str (repeat 1199 "x")) "🔎" long-line)]]
+      (is (= {:source "" :truncated? true} (markdown/preview block)))
+      (is (= {:source intro :truncated? true} (markdown/preview (str intro "\r\n\r\n" block)))))
+    (let [complete (lines intro "" "```clj" "(inc 1)" "```")
+          {:keys [source truncated?]} (markdown/preview (lines complete "" long-line))]
+      (is truncated?)
+      (is (= complete source))
+      (doseq [color? [true false]]
+        (is (= "Done 👩‍💻 �[2J\n\nclj\n  (inc 1)" (unstyled (markdown/render source 60 color?))))))))
+
 (deftest unfinished-markdown-stays-readable
   (is (= "**bold unfin" (markdown/render "**bold unfin" 40 true)))
   (is (= "  (defn" (markdown/render "```\n(defn" 40 true)))

@@ -160,18 +160,40 @@
                                {:id id :type "function" :function {:name name :arguments arguments}})
                              calls))))
 
-(defn- measured-events [input observe]
-  ;; Only surface structured counters and phase transitions. Provider reasoning
-  ;; and signatures stay in the adapter and are never displayed or journaled.
-  (let [streaming-tool? (volatile! false)]
+(defn- counters [protocol report]
+  (let [anthropic? (= protocol :anthropic-messages)
+        input (or (:prompt_tokens report) (:input_tokens report))
+        output (or (:completion_tokens report) (:output_tokens report))
+        read (if anthropic?
+               (:cache_read_input_tokens report)
+               (or (get-in report [:prompt_tokens_details :cached_tokens])
+                   (get-in report [:input_tokens_details :cached_tokens])))
+        write (if anthropic?
+                (:cache_creation_input_tokens report)
+                (or (get-in report [:prompt_tokens_details :cache_write_tokens])
+                    (get-in report [:input_tokens_details :cache_write_tokens])))]
+    (cond-> {}
+      (nat-int? input) (assoc :input input)
+      (nat-int? output) (assoc :output output)
+      (nat-int? read) (assoc :cache-read read)
+      (nat-int? write) (assoc :cache-write write))))
+
+(defn- usage-event [protocol {:keys [input cache-read cache-write] :as counts}]
+  ;; Only Messages reports uncached input. Never feed this derived total back
+  ;; into the raw snapshots: later deltas may repeat or omit any counter.
+  (cond-> (assoc counts :type :usage)
+    (and (= protocol :anthropic-messages) input)
+    (assoc :input (+' input (or cache-read 0) (or cache-write 0)))))
+
+(defn- measured-events [protocol input observe]
+  (let [streaming-tool? (volatile! false)
+        snapshot (volatile! {})]
     (map (fn [{:keys [type usage message response choices content_block item] :as event}]
            (when-let [report (or usage (:usage message) (:usage response))]
-             (let [input (or (:prompt_tokens report) (:input_tokens report))
-                   output (or (:completion_tokens report) (:output_tokens report))]
-               (when (or (nat-int? input) (nat-int? output))
-                 (observe (cond-> {:type :usage}
-                            (nat-int? input) (assoc :input input)
-                            (nat-int? output) (assoc :output output))))))
+             (let [counts (merge @snapshot (counters protocol report))]
+               (when (not= counts @snapshot)
+                 (vreset! snapshot counts)
+                 (observe (usage-event protocol counts)))))
            (when (and (not @streaming-tool?)
                       (or (seq (get-in (first choices) [:delta :tool_calls]))
                           (and (= type "content_block_start") (= "tool_use" (:type content_block)))
@@ -183,7 +205,9 @@
 
 (defn complete
   "Streams one model turn: calls :emit with each piece of text, and returns the
-  assistant message.
+  assistant message. :observe receives changed :usage snapshots per request,
+  not increments. Replace prior counts; :input includes reported cache use.
+  Missing counters are unknown, not zero.
 
   The message's metadata holds the turn as the endpoint sent it, with reasoning
   that a tool loop must send back. Only the same protocol, endpoint, and model
@@ -199,6 +223,6 @@
                      messages)]
     (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
       (let [input (events connection stream)
-            turn (decode (if observe (measured-events input observe) input) #(when (seq %) (emit %)))]
+            turn (decode (if observe (measured-events (:protocol connection) input observe) input) #(when (seq %) (emit %)))]
         (with-meta (assistant-message stops turn)
           {::native {:source source :wire (:wire turn)}})))))

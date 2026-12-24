@@ -25,13 +25,19 @@
     (if (or path (.exists file))
       (let [config (edn/read-string (slurp file))]
         (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
-        (doseq [key [:tool-history-chars :command-timeout-seconds]]
+        (doseq [key [:tool-history-chars :answer-history-chars :command-timeout-seconds]]
           (when (and (contains? config key) (not (pos-int? (get config key))))
             (throw (ex-info (str "Expected a positive integer for " key ".") {}))))
         (if-let [init (:init-file config)]
           (assoc config :init (slurp (io/file (.getParentFile (.getAbsoluteFile file)) init)))
           config))
       {})))
+
+(defn- user-home [env]
+  (let [home (env "HOME")]
+    (if (and (string? home) (.isAbsolute (io/file home)))
+      (io/file home)
+      (io/file (System/getProperty "user.home")))))
 
 (defn settings [config opts env]
   (let [provider (or (:provider opts) (env "PARENSAIL_PROVIDER")
@@ -43,6 +49,7 @@
                    :base-url (env "PARENSAIL_BASE_URL")})]
     (assoc config
            :guidance-dir (guidance-root (:guidance-dir config))
+           :user-home (when-not (:guidance-dir config) (user-home env))
            :provider provider :profile profile
            :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))
