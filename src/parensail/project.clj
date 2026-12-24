@@ -1,9 +1,10 @@
 (ns parensail.project
-  "Local inspection for the editor, not a grant to the model. All subprocesses
-  run in the read-only project sandbox, including Git configured by the repo."
+  "All inspections, including Git configured by the repo, run in a separate
+  read-only project sandbox without any extra grants from the session."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.host :as host]))
+            [parensail.host :as host]
+            [parensail.search :as search]))
 
 (defn- git
   ([workspace args] (git workspace args nil))
@@ -40,17 +41,38 @@
 (defn- files [workspace flags paths]
   (git workspace (concat ["ls-files" "-z" "--exclude-standard"] flags ["--"] paths) read-paths))
 
+(defn- no-repository? [{:keys [exit out]}]
+  ;; A Git permission or index error is not permission to list ignored files.
+  (and (= 128 exit) (str/starts-with? out "fatal: not a git repository (or any of the parent directories)")))
+
 (defn candidates [workspace]
-  (let [{:keys [exit out] :as result} (files workspace ["--cached" "--others"] ["."])]
-    ;; Only fall back for a non-repository. A Git permission or index error
-    ;; is not permission to start listing the repository's ignored files.
-    (if (and (= 128 exit) (str/starts-with? out "fatal: not a git repository (or any of the parent directories)"))
+  (let [result (files workspace ["--cached" "--others"] ["."])]
+    (if (no-repository? result)
       (let [paths (listing (host/project {:workspace workspace :read-only? true :read-stdout read-paths}
                                          "/usr/bin/find" "-P" "." "-type" "d" "(" "-name" ".?*" "-o"
                                          "-name" "node_modules" "-o" "-name" "target" "-o" "-name" "build"
                                          "-o" "-name" "dist" ")" "-prune" "-o" "-type" "f" "-print0"))]
         (mapv #(subs % 2) paths))
       (listing result))))
+
+(defn search
+  "Literal search. The reported column is a one-based byte position, not a character index."
+  ([workspace text] (search workspace text "."))
+  ([workspace text path]
+   (when-not (and (string? text) (<= 1 (count text) 4096) (not (re-find #"[\u0000\r\n]" text)))
+     (throw (ex-info "Search for one literal line of text, up to 4096 characters." {})))
+   (when-not (and (string? path) (not (str/blank? path)) (<= (count path) 4096)
+                  (not (str/starts-with? path "/")) (not (str/includes? path "\u0000"))
+                  (not-any? #{".." ".git"} (str/split (str/lower-case path) #"/")))
+     (throw (ex-info "Search inside the workspace with a relative path." {})))
+   (let [run #(git workspace ["grep" % "--exclude-standard" "--no-textconv" "--no-ext-grep"
+                              "--no-color" "--no-heading" "--no-break" "--column" "-I" "-H" "-n" "-z" "-F"
+                              "-e" text "--" path] (fn [in] (search/read-matches in text)))
+         result (run "--untracked")
+         {:keys [exit stdout out]} (if (no-repository? result) (run "--no-index") result)]
+     (when-not (and (#{0 1} exit) stdout (str/blank? out))
+       (throw (ex-info (or (not-empty (str/trim out)) "Search did not finish.") {})))
+     stdout)))
 
 (defn diff [workspace path]
   (let [paths (if path [path] [])

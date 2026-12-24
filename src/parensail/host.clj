@@ -75,7 +75,8 @@
         scratch (str (.toRealPath (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))
                                   (make-array LinkOption 0)))]
     (try
-      (execute (sandbox/project-command workspace {:read-paths (when paths @paths) :read-only? read-only?}
+      (execute (sandbox/project-command workspace {:read-paths (when paths @paths) :read-only? read-only?
+                                                   :executables (:executables opts)}
                                         scratch argv) opts command-timeout-seconds)
       (finally (execute (sandbox/cleanup-command workspace scratch) nil 30)))))
 

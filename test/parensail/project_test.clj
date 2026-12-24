@@ -7,6 +7,37 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+(deftest literal-search-in-checkouts-and-exports-respects-ignore-rules-and-workspace-boundaries
+  (let [root (.toFile (Files/createTempDirectory "grep" (make-array FileAttribute 0)))
+        dir (doto (io/file root "workspace") .mkdir)
+        name "source files/:one [path].txt"
+        needle "-.*[a]β"
+        link (io/file dir "link")]
+    (try
+      (io/make-parents dir name)
+      (spit (io/file dir name) (str "first\r\n雪 " needle "!\r\n"))
+      (spit (io/file root "outside") needle)
+      (spit (io/file dir ".gitignore") "ignored\n")
+      (spit (io/file dir "ignored") needle)
+      (spit (io/file dir "binary") (str "\u0000" needle))
+      (spit (io/file dir "long") (str (.repeat "a" 300000) "last needle"))
+      (Files/createSymbolicLink (.toPath link) (.toPath (io/file root "outside")) (make-array FileAttribute 0))
+      (doseq [git? [false true]]
+        (when git? (is (zero? (:exit (sh "git" "init" "--quiet" :dir dir)))))
+        (let [result (project/search dir needle)]
+          (is (= {:matches [{:path name :line 2 :column 5 :excerpt (str "雪 " needle "!")}]
+                  :truncated? false} result))
+          (is (= result (project/search dir needle name))))
+        (is (= {:matches [] :truncated? false} (project/search dir "no match")))
+        (let [row (first (:matches (project/search dir "last needle" "long")))]
+          (is (= 300001 (:column row)))
+          (is (str/ends-with? (:excerpt row) "last needle"))))
+      (doseq [path ["../outside" ".git/config" "a/../../b" (str (.getCanonicalPath dir) "/long")]]
+        (is (thrown? clojure.lang.ExceptionInfo (project/search dir needle path))))
+      (doseq [bad ["" "a\nb" "\u0000" nil 4]]
+        (is (thrown? clojure.lang.ExceptionInfo (project/search dir bad))))
+      (finally (io/delete-file link true) (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest source-exports-complete-real-files-without-following-directory-links
   (let [root (.toFile (Files/createTempDirectory "source" (make-array FileAttribute 0)))
         dir (doto (io/file root "workspace") .mkdir)

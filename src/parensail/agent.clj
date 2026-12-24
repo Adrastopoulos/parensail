@@ -9,7 +9,7 @@
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted?]}]
+                               guidance unattended? interrupted? executables]}]
   [{:role "system"
     :content (str instructions
                   "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
@@ -18,6 +18,8 @@
                   (if read-only? "Read-only review; do not edit files."
                       "You can write within this workspace except .git.")
                   " The worker is sandboxed and offline. Its HOME is not the user's home."
+                  (when (seq executables)
+                    (str "\nAdditional workspace commands: " (pr-str (mapv #(.getName (io/file %)) executables))))
                   (when (seq read-paths)
                     (str "\nAdditional read-only paths (use slurp or sh directly): " (pr-str read-paths)))
                   (when restarted?

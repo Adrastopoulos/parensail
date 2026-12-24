@@ -9,6 +9,7 @@
             [parensail.history :as history]
             [parensail.mcp :as mcp]
             [parensail.permissions :as permissions]
+            [parensail.project :as project]
             [parensail.recall :as recall]
             [parensail.repl.host :as repl]
             [parensail.review :as review]
@@ -32,9 +33,9 @@
 
 (defn- worker! [{:keys [settings worker operations state paths]}]
   (or @worker
-      (let [{:keys [workspace read-only? init]} settings
+      (let [{:keys [workspace read-only? init executables]} settings
             process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
-                                           :read-only? read-only?})]
+                                           :read-only? read-only? :executables executables})]
         (try
           (when (and (not read-only?) init)
             (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
@@ -89,7 +90,7 @@
   (let [{:keys [messages model effort restarted? helpers interrupted? pending]} @state
         policy (:policy session)
         params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars
-                                             :answer-history-chars :guidance :steer!])
+                                             :answer-history-chars :executables :guidance :steer!])
                       :model model :effort effort :operations operations :helpers helpers
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy)
@@ -147,7 +148,9 @@
            model-override effort-override] :as settings}]
   (let [settings (assoc settings :workspace (sandbox/workspace workspace))
         guidance (when connection (guidance/discover settings))
-        settings (assoc settings :guidance (:instructions guidance))
+        settings (assoc settings :guidance (:instructions guidance)
+                        :executables (when-not read-only?
+                                       (mapv #(sandbox/executable (:workspace settings) %) (:executables settings))))
         paths (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings)))
         policy (permissions/policy settings)
         denied? (volatile! false)
@@ -178,7 +181,12 @@
                                        (if (authorize! action)
                                          (do (event! {:type :host :action action}) true)
                                          (do (vreset! denied? true) false)))))
-            operations (cond-> (into (sorted-map) (:operations guidance))
+            inspect (assoc (into (sorted-map) (:operations guidance))
+                           "project/search" {:usage (str "(project/search text [path]) literal workspace search."
+                                                         " Returns :matches with :path :line :column (byte) :excerpt,"
+                                                         " and :truncated? after 32 hits or incomplete data.")
+                                             :invoke (partial project/search (:workspace settings))})
+            operations (cond-> inspect
                          connection
                          (assoc "session/recall"
                                 {:usage (str "(session/recall n) read :content by number. (session/recall text) search literal text"
@@ -187,7 +195,7 @@
                                  :invoke (fn [& args] (apply recall/lookup (:messages @state) args))})
                          (not read-only?) (into (capabilities/operations broker))
                          (and (not read-only?) agents connection)
-                         (into (review/operations (assoc broker :guidance-ops (:operations guidance)) jobs)))
+                         (into (review/operations (assoc broker :inspection-ops inspect) jobs)))
             session {:id (or (:id store) (str (random-uuid))) :state state :store store :meter meter
                      :settings settings :paths paths :policy policy :worker worker :jobs jobs :cancel-reviews! cancel-reviews!
                      :operations operations :event! event! :authorize! authorize! :denied? denied?

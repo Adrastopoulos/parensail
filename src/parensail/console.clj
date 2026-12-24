@@ -14,9 +14,11 @@
             [parensail.session :as session]
             [parensail.terminal :as term]))
 
-(defn- show-policy [{:keys [policy paths]}]
-  (let [{:keys [mode grants commands]} @policy]
+(defn- show-policy [{:keys [policy paths settings]}]
+  (let [{:keys [mode grants commands]} @policy
+        tools (:executables settings)]
     (str "Mode: " (name mode) " · host grants: " (+ (count grants) (count commands))
+         (when (seq tools) (str "\nExecutables: " (str/join ", " tools)))
          (when (seq @paths) (str "\nRead-only: " (str/join ", " @paths))))))
 
 (defn- show-jobs [jobs]

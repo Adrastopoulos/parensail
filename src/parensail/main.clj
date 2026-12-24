@@ -27,6 +27,7 @@ Piped text is one prompt and cannot answer a permission request.
   --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
   --auto                No prompts. Run workspace cells; block ungranted host actions.
   --read PATH           Also mount a file or directory read-only (repeatable)
+  --tool FILE           Add a trusted executable to the workspace PATH (repeatable)
   --read-only           Block writes and disable host operations
   --ask                 Confirm every model-generated cell
   --yes                 Run sandboxed cells in scripts without prompting
@@ -50,6 +51,8 @@ A profile can set :api-key-env to the name of a credential variable.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
 :init-file names a sandboxed prelude next to config.edn.
+:executables lists additional absolute or ~/ tool paths. Only the named files are
+readable, not siblings or private libraries. System commands take precedence.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
 Parensail configuration directory). By default ~/.agents/skills is also searched;
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance
@@ -76,13 +79,14 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       "--resume" (if (or (nil? value) (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
-      ("--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--allow-command" "--trace")
+      ("--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace")
       (do (when (or (str/blank? value) (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
                         "--persist" (assoc opts :budget (commands/duration value))
                         "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
                         "--read" (update opts :read-paths (fnil conj []) value)
+                        "--tool" (update opts :executables (fnil conj []) value)
                         (assoc opts (keyword (subs arg 2)) value))))
       (if (str/starts-with? arg "-")
         (throw (ex-info (str "Unknown option: " arg) {}))
@@ -134,6 +138,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         interactive? (and tty? (not prompt) (not eval))
         settings (assoc (merge config opts) :workspace workspace :tty? tty?
                         :save? (and (not direct?) (not no-history) (or resume interactive? (:budget opts)))
+                        :executables (into (or (:executables config) []) (:executables opts))
                         :allowed-commands (:allowed-commands opts))]
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
       (throw (ex-info "Choose quiet, compact or full for --trace." {})))
