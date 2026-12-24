@@ -2,12 +2,14 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.activity :as activity]
+            [parensail.context :as context]
             [parensail.provider :as provider]))
 
 (def ^:private instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended?]}]
+                               guidance unattended? interrupted?]}]
   [{:role "system"
     :content (str instructions
                   "\nYou are Parensail. The configured model ID for this turn is " (pr-str model)
@@ -19,7 +21,9 @@
                   (when (seq read-paths)
                     (str "\nAdditional read-only paths (use slurp or sh directly): " (pr-str read-paths)))
                   (when restarted?
-                    "\nThis REPL was restarted. Prior definitions and jobs are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
+                    "\nThis REPL was restarted. Prior definitions are gone. Inspect files for completed or partial changes; never replay a tool call just to recover state.")
+                  (when interrupted?
+                    "\nEarlier work was interrupted. Only resume it if requested. Check for partial effects first and respect previous refusals.")
                   (when unattended?
                     "\nUnattended: unapproved host actions are blocked. Stay in the sandbox; finish all feasible work and report any blocked actions.")
                   guidance
@@ -32,11 +36,16 @@
   (let [{:keys [name arguments]} function
         {:strs [code title]} (when (= name "repl")
                                (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
-                                    (catch Exception _ nil)))]
-    {:role "tool" :tool_call_id id
-     :content (if (and (string? code) (not (str/blank? code)))
-                (evaluate code (when (and (string? title) (not (str/blank? title))) title))
-                "Invalid tool call. Use repl with a non-empty code string.")}))
+                                    (catch Exception _ nil)))
+        result {:role "tool" :tool_call_id id}]
+    (if (or (not (string? code)) (str/blank? code))
+      (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
+      (try
+        (assoc result :content (evaluate code (when (and (string? title) (not (str/blank? title))) title)))
+        (catch clojure.lang.ExceptionInfo e
+          (if (:redirected (ex-data e))
+            (assoc result :skipped? true :content (ex-message e))
+            (throw e)))))))
 
 (defn- skip-calls [completed calls reason]
   (into completed (map (fn [{:keys [id]}] {:role "tool" :tool_call_id id :content reason :skipped? true})) calls))
@@ -45,55 +54,41 @@
   ;; A new instruction can supersede an in-flight plan. Acknowledge all tool IDs
   ;; without executing superseded actions or leaving half a round on disk.
   (loop [completed messages, [call & more :as pending] calls]
-    (when (Thread/interrupted) (throw (InterruptedException.)))
+    ;; A stop between two calls must not erase the result just returned.
+    ;; The unstarted suffix still needs one acknowledgement per tool ID.
+    (when (Thread/interrupted)
+      (when checkpoint! (checkpoint! (skip-calls completed pending "Not run. Work stopped.")))
+      (throw (InterruptedException.)))
     (if-let [input (when steer! (steer!))]
       (conj (skip-calls completed pending "Not run. The user redirected this task.")
             {:role "user" :content input})
       (if-not call
         completed
         (do
-          ;; A hard process exit during a cell must not restore an unqualified
-          ;; pending prompt that could lead to replaying the write.
+            ;; Publish the last success before starting another write. Only the
+            ;; first pending call can be in flight if the process dies here.
           (when checkpoint!
-            (checkpoint! (skip-calls completed pending
-                                     "Interrupted. Inspect the workspace before retrying; effects may be partial.")))
+            (checkpoint! (-> completed
+                             (skip-calls [call] "Interrupted. Inspect the workspace before retrying; effects may be partial.")
+                             (skip-calls more "Not run. Previous call interrupted."))))
+          (when (Thread/interrupted) (throw (InterruptedException.)))
           (recur (conj completed (tool-result evaluate call)) more))))))
 
-(defn- tool-message? [{:keys [role tool_calls]}]
-  (or (= role "tool") (seq tool_calls)))
-
-(defn- recent-context
-  "Keep the full conversation on disk. Bound the repeated cost of old evaluations
-  on the wire, not the size or number of user requests. Never split a tool round."
-  [messages budget]
-  (loop [i (dec (count messages)), remaining budget, keep-from nil]
-    (if (neg? i)
-      messages
-      (let [{:keys [content tool_calls] :as message} (nth messages i)]
-        (if-not (tool-message? message)
-          (recur (dec i) remaining keep-from)
-          (let [left (- remaining (count content)
-                        (reduce + 0 (map #(count (get-in % [:function :arguments])) tool_calls)))]
-            (if (and (neg? left) keep-from (seq tool_calls))
-              ;; Native reasoning is bound to the original preceding messages.
-              (let [prefix (remove tool-message? (subvec messages 0 keep-from))]
-                (into [(update (first prefix) :content str
-                               "\nOlder tool exchanges omitted. Check current files before acting.")]
-                      (map #(with-meta % nil)) (concat (rest prefix) (subvec messages keep-from))))
-              (recur (dec i) left (if (seq tool_calls) i keep-from)))))))))
-
 (defn turn [{:keys [on-request checkpoint! turn-limit] :as session} history prompt]
-  (loop [messages (conj history {:role "user" :content prompt}), requests 0]
-    (when (Thread/interrupted) (throw (InterruptedException.)))
-    ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
-    (when (and turn-limit (>= requests turn-limit))
-      (throw (ex-info "Reviewer reached its request budget." {:turn-limit turn-limit})))
-    (when on-request (on-request))
-    (let [context (recent-context messages (or (:tool-history-chars session) 131072))
-          {:keys [tool_calls] :as reply} (provider/complete session context)
-          messages (conj messages reply)]
-      (if (seq tool_calls)
-        (let [round (tools session messages tool_calls)]
-          (when checkpoint! (checkpoint! round))
-          (recur round (inc requests)))
-        messages))))
+  (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)
+        answers-budget (or (:answer-history-chars session) context/default-answer-budget)
+        start (conj history {:role "user" :content prompt})]
+    (loop [messages start, projection (context/project start tools-budget answers-budget), requests 0]
+      (when (Thread/interrupted) (throw (InterruptedException.)))
+      ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
+      (when (and turn-limit (>= requests turn-limit))
+        (throw (ex-info "Reviewer reached its request budget." {:turn-limit turn-limit})))
+      (when on-request (on-request (dissoc projection :messages)))
+      (let [{:keys [tool_calls] :as reply} (activity/during (:meter session) :provider
+                                                            #(provider/complete session (:messages projection)))
+            answered (conj messages reply)]
+        (if (seq tool_calls)
+          (let [round (tools session answered tool_calls)]
+            (when checkpoint! (checkpoint! round))
+            (recur round (context/advance projection messages round tools-budget answers-budget) (inc requests)))
+          answered)))))

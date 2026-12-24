@@ -8,8 +8,9 @@
   so a list of sessions reads only the end of each file."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str])
-  (:import [java.io Closeable File IOException RandomAccessFile]
+            [clojure.string :as str]
+            [parensail.activity :as activity])
+  (:import [java.io BufferedReader Closeable File IOException RandomAccessFile]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
            [java.nio.file FileAlreadyExistsException Files]
@@ -100,32 +101,46 @@
               (and (zero? start) (pos? offset)) (recur (* 8 window))
               (seq text) (parse (str/trim-newline (subs text start))))))))))
 
-(defn- valid? [{:keys [messages model]}]
-  (and (string? model)
-       (every? (fn [{:keys [role content]}]
-                 (and (contains? #{"user" "assistant" "tool"} role) (string? content)))
-               messages)))
+(defn- valid-message? [{:keys [role content]}]
+  (and (contains? #{"user" "assistant" "tool"} role) (string? content)))
 
-(defn- replay [text]
-  (let [{:keys [messages state]}
-        (reduce (fn [{:keys [messages added]} text]
-                  (let [value (parse text)]
-                    (if (vector? value)
-                      {:messages messages :added value}
-                      {:messages (into (subvec messages 0 (:keep value)) added) :state value})))
-                {:messages []}
-                (str/split-lines text))
-        snapshot (assoc (select-keys state [:model :effort :pending :interrupted?]) :messages messages)]
-    (when-not (valid? snapshot) (throw (ex-info "Unexpected session state." {})))
-    snapshot))
+(defn- retain-prefix [messages kept]
+  (when-not (and (integer? kept) (<= 0 kept (count messages)))
+    (throw (ex-info "Invalid retained message count." {})))
+  ;; A completed tool replaces a short provisional suffix. Each message can
+  ;; be popped only once during replay, without copying or retaining old tails.
+  (loop [v messages]
+    (if (= kept (count v)) v (recur (pop v)))))
 
-(defn- recover [id ^File file]
-  ;; ASCII gives one character per byte, so the text length is a file offset.
-  (let [text (committed (slurp file :encoding "US-ASCII"))]
-    (try
-      {:snapshot (replay text) :end (count text)}
-      (catch Exception e
-        (throw (ex-info (str "Session " id " is malformed: " file) {} e))))))
+(defn- replay [^File file]
+  ;; Each ASCII record ends in one LF. readLine also returns a torn final
+  ;; line, so check its byte extent before treating it as a commit.
+  (with-open [^BufferedReader in (io/reader file :encoding "US-ASCII")]
+    (let [size (.length file)]
+      (loop [offset 0, end 0, messages [], state nil, added nil]
+        (let [text (.readLine in)
+              next-offset (+ offset (count text) 1)]
+          (cond
+            (or (nil? text) (> next-offset size))
+            (do
+              (when-not (and (string? (:model state)) (every? valid-message? messages))
+                (throw (ex-info "Unexpected session state." {})))
+              {:end end :snapshot (cond-> (assoc (select-keys state [:model :effort :pending :interrupted?])
+                                                 :messages messages)
+                                    (:activity state) (assoc :activity (activity/totals (:activity state))))})
+
+            ;; Don't apply a message array without its following state record.
+            (str/starts-with? text "[") (recur next-offset end messages state text)
+
+            :else
+            (let [state (parse text)
+                  prefix (retain-prefix messages (:keep state))]
+              (recur next-offset next-offset (if added (reduce conj prefix (parse added)) prefix) state nil))))))))
+
+(defn- recover [id file]
+  (try (replay file)
+       (catch Exception e
+         (throw (ex-info (str "Session " id " is malformed: " file) {} e)))))
 
 (defn- cell-code [{:keys [name arguments]}]
   (when (and (= name "repl") (string? arguments))
@@ -240,18 +255,31 @@
       (catch IOException e
         (throw (ex-info (str "Unable to open session storage: " e) {} e))))))
 
+(defn- common-prefix [previous messages]
+  ;; Equal lengths or a shared last message don't rule out an earlier edit.
+  (if (identical? previous messages)
+    (count messages)
+    (let [limit (min (count previous) (count messages))]
+      (loop [i 0]
+        (if (and (< i limit) (= (nth previous i) (nth messages i)))
+          (recur (inc i))
+          i)))))
+
 (defn save!
   "Replaces the session's saved state. Writes only the messages after the first
   one that differs from the last save. A session without a prompt has no file."
   [{:keys [^RandomAccessFile file saved]} {:keys [messages pending interrupted?] :as snapshot}]
-  (when-not (valid? snapshot)
-    (throw (ex-info "A session needs a model, and only user, assistant and tool messages." {})))
   (locking saved
     (let [{:keys [end] previous :messages} @saved
-          kept (count (take-while true? (map = previous messages)))
-          added (into [] (comp (drop kept) (map message)) messages)
-          state (assoc (select-keys snapshot [:model :effort :pending])
-                       :keep kept :title (title snapshot) :interrupted? (boolean interrupted?))
+          messages (if (vector? messages) messages (vec messages))
+          kept (common-prefix previous messages)
+          suffix (subvec messages kept)
+          _ (when-not (and (string? (:model snapshot)) (every? valid-message? suffix))
+              (throw (ex-info "A session needs a model, and only user, assistant and tool messages." {})))
+          added (mapv message suffix)
+          state (cond-> (assoc (select-keys snapshot [:model :effort :pending])
+                               :keep kept :title (title snapshot) :interrupted? (boolean interrupted?))
+                  (:activity snapshot) (assoc :activity (activity/totals (:activity snapshot))))
           data (.getBytes (str (when (seq added) (line added)) (line state)) StandardCharsets/US_ASCII)]
       (when (or (pos? end) (seq messages) pending)
         ;; An interrupt would close a FileChannel. It does not affect these calls.
@@ -261,6 +289,6 @@
           (.write file data)
           (.sync (.getFD file))
           (catch IOException e
-            (throw (ex-info (str "Unable to save the session: " e) {} e))))
+            (throw (ex-info (str "Unable to save the session: " e) {:storage true} e))))
         (vreset! saved {:messages messages :end (+ end (alength data))}))))
   nil)

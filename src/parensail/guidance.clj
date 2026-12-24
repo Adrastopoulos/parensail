@@ -95,16 +95,8 @@
       ;; The composer recurses once per nested collection, and has no depth limit.
       (catch StackOverflowError _ nil))))
 
-(defn- scan
-  "Finds the skills of one scope in name order. :omitted counts names beyond the limits."
-  [root dirs]
-  (let [names (visit root dirs
-                     #(into [] (comp (take entry-limit)
-                                     (map (fn [^Path p] (str (.getFileName p))))
-                                     (filter (fn [id] (and (<= (count id) 64)
-                                                           (re-matches #"[a-z0-9]+(?:-[a-z0-9]+)*" id)))))
-                            %))
-        [candidates more] (split-at skill-limit (sort names))
+(defn- scan [root dirs names]
+  (let [[candidates more] (split-at skill-limit (sort names))
         found (for [id candidates
                     :let [read! #(:text (read-file root (conj dirs id) "SKILL.md"))
                           desc (description id (read!))]
@@ -115,6 +107,35 @@
     {:skills (into {} (take listed) found)
      :omitted (+ (count more) (- (count found) listed))}))
 
+(defn- directory-key [^SecureDirectoryStream dir]
+  (let [view (.getFileAttributeView dir BasicFileAttributeView)]
+    (.fileKey (.readAttributes ^BasicFileAttributeView view))))
+
+(defn- scan-scope [found [scope root dirs]]
+  ;; Only an opened directory can claim a location. A rejected workspace
+  ;; symlink must never suppress a valid skill directory elsewhere.
+  (or (visit root dirs
+             (fn [dir]
+               (let [key (directory-key dir)]
+                 (when-not (and key (some #(= key (:key %)) (vals found)))
+                   (let [names (for [^Path path (take entry-limit dir)
+                                     :let [id (str (.getFileName path))]
+                                     :when (and (<= (count id) 64)
+                                                (re-matches #"[a-z0-9]+(?:-[a-z0-9]+)*" id))]
+                                 id)]
+                     (assoc found scope (assoc (scan root dirs names) :key key)))))))
+      found))
+
+(defn- scan-scopes [workspace guidance-dir user-home]
+  ;; Descend from the parent so NOFOLLOW_LINKS covers home itself too.
+  (let [home (when user-home (io/file user-home))
+        home (when (and home (.isAbsolute home)) (.toFile (.normalize (.toPath home))))]
+    (reduce scan-scope (sorted-map)
+            (cond-> [["workspace" workspace [".agents" "skills"]]]
+              guidance-dir (conj ["global" guidance-dir ["skills"]])
+              home (conj ["user" (or (.getParentFile home) home)
+                          [(or (not-empty (.getName home)) ".") ".agents" "skills"]])))))
+
 (defn- same-file? [a b]
   (= (.getCanonicalFile (io/file a)) (.getCanonicalFile (io/file b))))
 
@@ -122,7 +143,7 @@
   (or (when-let [read! (and (string? id) (get-in catalog [id :read!]))]
         (read!))
       (throw (ex-info (if (contains? shared id)
-                        (str "Two skills have this name. Use global:" id " or workspace:" id ".")
+                        (str "Multiple skills have this name. Use " (str/join " or " (get shared id)) ".")
                         "Unknown or unavailable skill.")
                       {}))))
 
@@ -133,8 +154,8 @@
 
 (defn discover
   "Reads root guidance and skill metadata. Skill bodies and nested guidance stay on
-  disk until an operation asks for them. :guidance-dir is the user's own directory."
-  [{:keys [workspace guidance-dir]}]
+  disk until requested. Optional :user-home contributes skills only, not AGENTS.md."
+  [{:keys [workspace guidance-dir user-home]}]
   (let [files (for [[label dir] [["Global" (when-not (and guidance-dir (same-file? guidance-dir workspace))
                                              guidance-dir)]
                                  ["Workspace" workspace]]
@@ -145,17 +166,13 @@
                 {:text text
                  :source (str (io/file dir "AGENTS.md")
                               (when-let [reason (:skipped file)] (str " (not loaded: " reason ")")))})
-        global (when (and guidance-dir
-                          (not (same-file? (io/file guidance-dir "skills")
-                                           (io/file workspace ".agents/skills"))))
-                 (scan guidance-dir ["skills"]))
-        local (scan workspace [".agents" "skills"])
-        shared (into #{} (filter #(contains? (:skills global) %)) (keys (:skills local)))
-        ;; A repository must not silently replace a skill that the user wrote.
-        catalog (into (sorted-map)
-                      (for [[scope {:keys [skills]}] [["global" global] ["workspace" local]]
-                            [id skill] skills]
-                        [(if (shared id) (str scope ":" id) id) skill]))]
+        scopes (scan-scopes workspace guidance-dir user-home)
+        entries (for [[scope {:keys [skills]}] scopes, [id skill] skills]
+                  [id (str scope ":" id) skill])
+        shared (into {} (for [[id matches] (group-by first entries) :when (next matches)]
+                          [id (mapv second matches)]))
+        catalog (into (sorted-map) (for [[id qualified skill] entries]
+                                     [(if (shared id) qualified id) skill]))]
     {:instructions
      (if (or (seq files) (seq catalog))
        (str/join "\n"
@@ -171,5 +188,5 @@
                :invoke (partial scoped workspace)}}
        (seq catalog)
        (assoc "skill/load"
-              {:usage (skill-usage catalog (+ (:omitted global 0) (:omitted local)))
+              {:usage (skill-usage catalog (reduce + (map :omitted (vals scopes))))
                :invoke (partial load-skill catalog shared)}))}))

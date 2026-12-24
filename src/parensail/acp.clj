@@ -6,6 +6,7 @@
             [clojure.string :as str])
   (:import [clojure.lang ExceptionInfo]
            [java.io Writer]
+           [java.time Instant]
            [java.util.concurrent ExecutorService Executors TimeUnit]))
 
 (defn- fail!
@@ -131,7 +132,8 @@
   (locking session
     (when-let [{:keys [^Thread thread]} (:turn @session)]
       (swap! session assoc-in [:turn :cancelled?] true)
-      (when thread (.interrupt thread)))))
+      (when thread (.interrupt thread)))
+    (when-let [cancel! (:cancel-reviews! @session)] (cancel!))))
 
 (defn- end-turn! [session]
   (locking session
@@ -177,7 +179,7 @@
 
 (defn- open! [{:keys [open-session sessions] :as connection} workspace resume]
   (let [session (atom nil)
-        {:keys [id messages close!] :as opened}
+        {:keys [id messages pending close!] :as opened}
         (try
           (open-session {:workspace workspace :resume resume
                          :event! #(event! connection session %)
@@ -185,8 +187,10 @@
           (catch ExceptionInfo e
             (if (:not-found (ex-data e)) (unknown-session! resume) (throw e))))]
     (try
-      (reset! session (select-keys opened [:id :prompt! :close!]))
+      (reset! session (select-keys opened [:id :prompt! :close! :cancel-reviews!]))
       (run! #(event! connection session %) (mapcat replay messages))
+      (when (and resume (string? pending))
+        (event! connection session {:type :user :text pending}))
       ;; sessions holds nil after the connection ends.
       (when-not (identical? session (get (swap! sessions #(if (or (nil? %) (contains? % id)) %
                                                               (assoc % id session)))
@@ -195,15 +199,15 @@
       id
       (catch Throwable e (close!) (throw e)))))
 
-(defn- initialize [{:strs [protocolVersion]}]
+(defn- initialize [{:keys [list-sessions no-history]} {:strs [protocolVersion]}]
   (when-not (integer? protocolVersion) (fail! -32602 "protocolVersion must be an integer."))
   ;; An agent answers a version that it does not support with its latest one.
   {:protocolVersion 1
    :agentInfo {:name "parensail" :title "Parensail" :version "dev"}
-   :agentCapabilities {:loadSession true
+   :agentCapabilities {:loadSession (not no-history)
                        :promptCapabilities {:image false :audio false :embeddedContext false}
                        :mcpCapabilities {:http false :sse false}
-                       :sessionCapabilities {:close {}}}
+                       :sessionCapabilities (cond-> {:close {}} list-sessions (assoc :list {}))}
    :authMethods []})
 
 (defn- workspace [{:strs [cwd] :as params}]
@@ -213,6 +217,27 @@
   (when-not (and (string? cwd) (.isAbsolute (io/file cwd)) (.isDirectory (io/file cwd)))
     (fail! -32602 "cwd must be the absolute path of an existing directory."))
   cwd)
+
+(def ^:private page-size 20)
+
+(defn- session-page [list-sessions {:strs [cwd cursor] :as params}]
+  (when (and (some? cursor) (not (and (string? cursor) (parse-uuid cursor))))
+    (fail! -32602 "Invalid session cursor."))
+  (let [path (when (some? cwd) (.getCanonicalPath (io/file (workspace params))))
+        entries (list-sessions path)
+        ;; Anchor the next page to a saved ID, not a shifting numeric offset.
+        start (if cursor
+                (if-let [tail (seq (drop-while #(not= cursor (:id %)) entries))]
+                  (rest tail)
+                  (fail! -32602 "Invalid session cursor."))
+                entries)
+        page (take page-size start)
+        fallback (or path (System/getProperty "parensail.workspace") (System/getProperty "user.dir"))]
+    (cond-> {:sessions (mapv (fn [{:keys [id cwd title updated-at]}]
+                               {:sessionId id :cwd (or cwd fallback) :title title
+                                :updatedAt (str (Instant/ofEpochMilli updated-at))})
+                             page)}
+      (seq (drop page-size start)) (assoc :nextCursor (:id (last page))))))
 
 (defn- content-text [{:strs [type text name uri]}]
   (case type
@@ -229,19 +254,24 @@
 (defn- prepare
   "Checks a request on the reader thread. Returns a function for the rest of the
   work, which can block, that returns the result."
-  [{:keys [sessions initialized?] :as connection} method {:strs [sessionId] :as params}]
+  [{:keys [sessions initialized? list-sessions] :as connection} method {:strs [sessionId] :as params}]
   (when-not (or @initialized? (= "initialize" method)) (fail! -32600 "Call initialize first."))
   (when-not (or (nil? params) (map? params)) (fail! -32602 "params must be an object."))
   (case method
-    "initialize" (let [result (initialize params)]
+    "initialize" (let [result (initialize connection params)]
                    (vreset! initialized? true)
                    (constantly result))
+    "session/list" (if list-sessions
+                     #(session-page list-sessions params)
+                     (fail! -32601 "Unknown method: session/list"))
     "session/new" (let [cwd (workspace params)]
                     (fn [] {:sessionId (open! connection cwd nil)}))
-    "session/load" (let [cwd (workspace params)]
-                     (when-not (and (string? sessionId) (parse-uuid sessionId))
-                       (unknown-session! sessionId))
-                     (fn [] (open! connection cwd sessionId) {}))
+    "session/load" (if (:no-history connection)
+                     (fail! -32601 "Session history is disabled.")
+                     (let [cwd (workspace params)]
+                       (when-not (and (string? sessionId) (parse-uuid sessionId))
+                         (unknown-session! sessionId))
+                       (fn [] (open! connection cwd sessionId) {})))
     "session/prompt" (let [session (or (get @sessions sessionId) (unknown-session! sessionId))
                            text (prompt-text params)]
                        (claim-turn! session)
@@ -282,21 +312,28 @@
   closes all sessions, and returns within 30 seconds.
 
   open-session takes {:workspace :resume :event! :approve}. :resume is a session
-  ID or nil. It returns {:id :messages :prompt! :close!}, or throws ex-info with
+  ID or nil. It returns {:id :messages :prompt! :close!} with optional :pending,
+  a user prompt saved before the first tool checkpoint, or throws ex-info with
   :not-found in its data for an unknown ID.
+
+  :list-sessions takes a canonical workspace path or nil and returns saved sessions
+  with :id, :title, :updated-at (millis) and optional :cwd. :no-history disables
+  both listing and loading.
 
   Each :prompt! runs on its own thread, and a cancel interrupts that thread.
   :event! takes {:type :delta :text}, {:type :cell :id :code}, {:type :host
   :action} for a host action that starts, and {:type :result :id :text :error?}.
   It ignores other types. :approve blocks until the client allows or rejects an
   action of the latest cell. It throws InterruptedException after a cancel."
-  [open-session]
+  [open-session & {:keys [list-sessions no-history]}]
   (let [^ExecutorService executor (Executors/newVirtualThreadPerTaskExecutor)
         stdout System/out
         sessions (atom {})
-        connection {:out *out* :open-session open-session :executor executor
+        connection {:out *out* :open-session open-session
+                    :no-history no-history :list-sessions (when-not no-history list-sessions)
+                    :executor executor
                     :sessions sessions :pending (atom {}) :initialized? (volatile! false)}]
-    ;; Only protocol messages can go to stdout, whatever Clojure or Java code prints.
+     ;; Only protocol messages can go to stdout, whatever Clojure or Java code prints.
     (binding [*out* *err*]
       (System/setOut System/err)
       (try

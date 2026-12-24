@@ -1,5 +1,6 @@
 (ns parensail.config-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is]]
             [parensail.config :as config]))
 
 (deftest credentials-for-the-environment-endpoint-never-follow-a-profile-switch
@@ -20,3 +21,12 @@
     (is (= "chosen" (:model (profile {:model "chosen"}))))
     (is (thrown? Exception (connection {:provider "missing"})))
     (is (thrown? Exception (config/connection-options (profile {:provider "b"}) {})))))
+
+(deftest discovery-home-is-absolute-and-optional
+  (let [home (.getAbsoluteFile (io/file "synthetic-home"))
+        env {"HOME" (str home)}
+        fallback (io/file (System/getProperty "user.home"))]
+    (is (= home (:user-home (config/settings {} {} env))))
+    (doseq [env [{} {"HOME" "relative"} {"HOME" ""}]]
+      (is (= fallback (:user-home (config/settings {} {} env)))))
+    (is (nil? (:user-home (config/settings {:guidance-dir (str home)} {} env))))))

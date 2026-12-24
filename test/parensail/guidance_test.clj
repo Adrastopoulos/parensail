@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.config :as config]
             [parensail.guidance :as guidance])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -24,7 +25,7 @@
   (io/delete-file file))
 
 (defn- with-dirs [f]
-  (let [root (.toFile (Files/createTempDirectory "guidance" attrs))
+  (let [root (.toFile (Files/createTempDirectory (.toAbsolutePath (.toPath (io/file "."))) "guidance" attrs))
         workspace (io/file root "repo")
         config (io/file root "config")]
     (try
@@ -183,3 +184,62 @@
         (is (= (conj (mapv #(format "skill-%03d" %) (range 16)) "zz-mine") (keys (:skills found))))
         (is (str/includes? usage "84 more"))
         (is (< (count usage) 18000))))))
+
+(defn- home-settings [workspace global home]
+  ;; Substitute a private native config directory before any discovery.
+  (assoc (config/settings {} {} {"HOME" (str home)})
+         :workspace (str workspace) :guidance-dir global))
+
+(deftest shared-home-skills-have-independent-names-and-lazy-bodies
+  (with-dirs
+    (fn [workspace global]
+      (let [home (io/file (.getParentFile workspace) "home")
+            settings (home-settings workspace global home)
+            path ".agents/skills/check/SKILL.md"]
+        (write! home "AGENTS.md" "Not global guidance.")
+        (write! home "nested/.agents/skills/ignored/SKILL.md" (skill "ignored" "Nested."))
+        (write! (.getParentFile workspace) ".agents/skills/ignored/SKILL.md" (skill "ignored" "Ancestor."))
+        (write! home path (skill "check" "Shared." "private body"))
+        (let [found (guidance/discover settings)]
+          (is (= {"check" "Shared."} (:skills found)))
+          (is (empty? (:sources found)))
+          (is (not (str/includes? (pr-str found) "private body")))
+          (write! home path (skill "check" "Shared." "updated"))
+          (is (str/ends-with? (invoke found "skill/load" "check") "updated")))
+        (let [explicit (config/settings {:guidance-dir (str global)} {} {"HOME" (str home)})]
+          (is (empty? (:skills (guidance/discover (assoc explicit :workspace (str workspace)))))))
+        (write! workspace path (skill "check" "Project."))
+        (refused #"user:check or workspace:check"
+                 (invoke (guidance/discover settings) "skill/load" "check"))
+        (write! global "skills/check/SKILL.md" (skill "check" "Native."))
+        (let [found (guidance/discover settings)]
+          (is (= {"global:check" "Native." "user:check" "Shared." "workspace:check" "Project."}
+                 (:skills found)))
+          (refused #"global:check or user:check or workspace:check" (invoke found "skill/load" "check"))
+          (doseq [[id desc] (:skills found)]
+            (is (str/includes? (invoke found "skill/load" id) desc))))))))
+
+(deftest linked-scopes-cannot-hide-skills-or-redirect-body-reads
+  (with-dirs
+    (fn [workspace global]
+      (let [root (.getParentFile workspace)
+            home (io/file root "home")
+            settings (home-settings workspace global home)
+            path ".agents/skills/check/SKILL.md"]
+        (write! home path (skill "check" "Shared."))
+        (link! workspace ".agents" (io/file home ".agents"))
+        (is (= {"check" "Shared."} (:skills (guidance/discover settings))))
+        (is (= {"check" "Shared."} (:skills (guidance/discover (assoc settings :workspace (str home)
+                                                                      :guidance-dir (io/file home ".agents"))))))
+        (doseq [part ["" ".agents" ".agents/skills" ".agents/skills/check" path]]
+          (let [other (io/file root "other")
+                target (io/file home part)]
+            (write! other path (skill "check" "Other."))
+            (let [found (guidance/discover settings)]
+              (delete-tree! target)
+              (link! home part (io/file other part))
+              (refused #"unavailable" (invoke found "skill/load" "check"))
+              (is (empty? (:skills (guidance/discover settings))))
+              (is (empty? (:skills (guidance/discover (assoc settings :user-home (io/file home "."))))))
+              (io/delete-file target)
+              (write! home path (skill "check" "Shared.")))))))))

@@ -9,7 +9,12 @@
            [org.jline.terminal Size]
            [org.jline.terminal.impl LineDisciplineTerminal]))
 
-(defn- with-console [f]
+(def ^:private invoices
+  [{:id "abcdef01-1234-5678-9012-345678901234" :updated-at 2000 :title "Invoice rounding draft"}
+   {:id "abcdef01-4321-5678-9012-345678901234" :updated-at 1000 :interrupted? true
+    :title "Invoice rounding fix /exit"}])
+
+(defn- with-picker [recent files shortcut! f]
   (let [output (ByteArrayOutputStream.)]
     (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" output
                                               StandardCharsets/UTF_8)]
@@ -17,11 +22,36 @@
       (.enterRawMode term)
       (let [choices (atom [])
             suggest #(commands/completions false % {:models (constantly ["example-1" "other"])
-                                                    :files (constantly ["lib/first.clj" "lib/second.clj"])})
-            ui {:terminal term :input (editor/create term suggest #(swap! choices conj %) identity)
+                                                    :recent recent
+                                                    :files files})
+            ui {:terminal term :input (editor/create term suggest #(swap! choices conj %) shortcut!)
                 :prompt (atom "› ") :activity (atom nil)}
             send! (fn [^String text] (.processInputBytes term (.getBytes text StandardCharsets/UTF_8)))]
         (f (assoc ui :output output) send! choices)))))
+
+(defn- with-catalog [recent f]
+  (with-picker recent (constantly ["lib/first.clj" "lib/second.clj"]) identity f))
+
+(defn- with-console [f]
+  (with-catalog (constantly invoices) f))
+
+(deftest arrow-history-on-resume-is-conversation-local-and-never-recalls-executable-commands
+  (with-console
+    (fn [ui send! _]
+      (let [history [{:role "assistant" :content "never show this"}
+                     {:role "user" :content "inspect twice"}
+                     {:role "tool" :content "overwrite the draft"}
+                     {:role "user" :content " /allow 1111 session"}
+                     {:role "user" :content "hidden\033[2J"}]]
+        (editor/restore-prompts! (:input ui) history "ask me first")
+        (send! "\033[A!\r")
+        (is (= "ask me first!" (terminal/prompt! ui)))
+        (editor/restore-prompts! (:input ui) history nil)
+        (send! "\033[A again\r")
+        (is (= "inspect twice again" (terminal/prompt! ui)))
+        (editor/restore-prompts! (:input ui) [] nil)
+        (send! "\033[Aclean\r")
+        (is (= "clean" (terminal/prompt! ui)))))))
 
 (deftest pasted-approval-text-cannot-execute-a-shortcut-or-submit-another-turn
   (with-console
@@ -59,6 +89,32 @@
       (is (= ["/trace" "full"] (commands/parse (terminal/prompt! ui))))
       (send! "Check @lib\033[B\rand fix it\r")
       (is (= "Check @lib/second.clj and fix it" (terminal/prompt! ui))))))
+
+(deftest resume-selection-replaces-the-whole-filter-with-only-the-chosen-id
+  (with-console
+    (fn [ui send! _]
+      (let [older (:id (second invoices))
+            submit (fn [keys] (send! (str keys "\r")) (commands/parse (terminal/prompt! ui)))]
+        (is (= ["/resume"] (submit "/resume")))
+        (is (= ["/resume"] (submit "/res\t")))
+        (is (= ["/resume" "ABCDEF01"] (submit "/resume ABCDEF01")))
+        (is (= ["/resume" "invoice rounding"] (submit "/resume invoice rounding")))
+        (is (= ["/resume" older] (submit "/resume  INVOICE rounding  \033[B")))
+        (is (= ["/resume" older] (submit "/resume ABCDEF01\033[A")))
+        (is (= ["/resume" "rounding fix"] (submit "/resume rounding fix")))
+        (is (= ["/resume" older] (submit "/resume invoice rounding\033[B\t\t")))
+        (is (= ["/resume" "ABCDEF01-4321"] (submit "/resume ABCDEF01-4321  ")))
+        (is (= ["/resume" (str older " extra")] (submit "/resume invoice rounding\033[B\textra")))
+        (is (= ["/resume" "unmatched title"] (submit "/resume unmatched title")))))))
+
+(deftest resume-can-select-an-older-session-beyond-the-first-page
+  (let [items (concat (for [i (range 25)]
+                        {:id (format "%08d-1234-5678-9012-345678901234" i)
+                         :updated-at 3000 :title "Newer"}) invoices)]
+    (with-catalog (constantly items)
+      (fn [ui send! _]
+        (send! "/resume \033[A\r")
+        (is (= ["/resume" (:id (last items))] (commands/parse (terminal/prompt! ui))))))))
 
 (deftest a-stream-commits-each-formatted-block-once-without-losing-the-next-prompt
   (with-console
@@ -102,3 +158,84 @@
         (is (re-find #"tail" (output)))
         (send! "next\r")
         (is (= "next" (terminal/prompt! ui)))))))
+
+(deftest only-launched-model-cells-count-and-only-results-are-remembered
+  (with-console
+    (fn [ui _ _]
+      (let [{:keys [event! cells]} (interaction/events ui false)
+            evaluating! #(event! {:type :status :text "Evaluating"})
+            launched #(:cells @(:activity ui))]
+        (terminal/begin! ui nil)
+        (event! {:type :cell :code "redirected"})
+        (is (zero? (launched)))
+        (event! {:type :result :text "Not run." :error? true})
+        (evaluating!) ; direct /repl after a correction
+        (is (zero? (launched)))
+        (is (empty? @cells))
+        (event! {:type :cell :code "(/ 1 0)"})
+        (evaluating!)
+        (evaluating!)
+        (is (= 1 (launched)))
+        (event! {:type :result :text "Error: Divide by zero"})
+        (event! {:type :cell :code "blocked"})
+        (event! {:type :result :error? true :text "Cell declined."})
+        (is (= 1 (launched)))
+        (event! {:type :cell :code "host request"})
+        (evaluating!)
+        (event! {:type :result :error? true :text "Host request declined."})
+        (is (= 2 (launched)))
+        (event! {:type :cell :code "interrupted"})
+        (evaluating!)
+        (event! {:type :result :error? true :text "Interrupted"})
+        (evaluating!)
+        (is (= 3 (launched)))
+        (is (= [{:code "(/ 1 0)" :result "Error: Divide by zero"}] @cells))))))
+
+(deftest approval-pauses-work-and-shows-code-even-in-quiet-mode
+  (with-console
+    (fn [ui _ _]
+      (let [pending (atom nil)
+            {:keys [approve event!] :as app} (interaction/begin ui pending {:trace "quiet"})
+            activity (:activity ui)
+            code "(inc 1234)"]
+        (try
+          (terminal/begin! ui nil)
+          (event! {:type :cell :code code})
+          (let [waiting (promise)
+                started (:started @activity)]
+            (add-watch activity :approval
+                       (fn [_ _ _ state] (when (:paused state) (deliver waiting state))))
+            (let [answer (future (approve {:cell code}))]
+              (try
+                (let [state (deref waiting 3000 nil)]
+                  (is (= "Cell approval" (:phase state)))
+                  (is (= 0 (:cells state)))
+                  (is (= 1 (count (re-seq #"inc 1234" (str (:output ui))))))
+                  (is (interaction/decide! pending nil true))
+                  (is (true? (deref answer 3000 nil)))
+                  (is (nil? (:paused @activity)))
+                  (is (= "Working" (:phase @activity)))
+                  (is (< started (:started @activity))))
+                (finally (future-cancel answer)))))
+          (finally (interaction/close! app)))))))
+
+(deftest file-picker-replaces-the-entire-quoted-span
+  (let [path "src/a b/🔎 \"quote\" \\file.clj"
+        paths (concat (for [i (range 120)] (str i "/src/a b.clj")) [path])]
+    (with-picker nil (constantly paths) identity
+      (fn [ui send! _]
+        (send! "🔎 check\033\rhere @\"src/a b\tand fix it\r")
+        (is (= (str "🔎 check\nhere @" (pr-str path) " and fix it") (terminal/prompt! ui)))))))
+
+(deftest refreshed-file-menu-never-reuses-a-selected-position
+  ;; Use the shortcut callback to publish a snapshot between key presses.
+  (doseq [[fresh key expected] [[["b" "c"] "\r" "@b "]
+                                [["b" "c"] "\t" "@b "]
+                                [["a" "c"] "\r" "@"]
+                                [["a" "c"] "\t" "@"]
+                                [[] "\r" "@"]]]
+    (let [files (atom ["a" "b"])]
+      (with-picker nil #(deref files) (fn [_] (reset! files fresh))
+        (fn [ui send! _]
+          (send! (str "Check @\033[B\024" key "next\r"))
+          (is (= (str "Check " expected "next") (terminal/prompt! ui))))))))
