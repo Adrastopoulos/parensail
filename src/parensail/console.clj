@@ -81,22 +81,30 @@
 (defn- resume! [{:keys [ui current settings cells]} selector]
   (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
   (let [old @current
+        fork? (= :fork selector)
         ;; The picker is a preview. Recheck the submitted selector, including
         ;; ambiguous prefixes of the current session, against the workspace.
-        matches (when selector (commands/matching-sessions (history/recent settings) selector))
+        matches (when (string? selector) (commands/matching-sessions (history/recent settings) selector))
         target (:id (first matches))]
     (cond
-      (and selector (not target)) (term/note! ui "No matching session in this workspace.")
+      (and fork? (not (or (:pending @(:state old)) (seq (:messages @(:state old))))))
+      (term/note! ui "Nothing to fork yet.")
+      (and (string? selector) (not target)) (term/note! ui "No matching session in this workspace.")
       (next matches) (do (term/note! ui "Multiple matches. Select one with the arrow keys or use a longer filter.")
                          (term/message! ui (commands/sessions (take 20 matches))))
       (= (:id old) target) (term/message! ui "Already in this session.")
       :else
-      (let [next-session (session/open-session (assoc settings :resume target))]
+      (let [options (cond-> (assoc settings :resume target)
+                      fork? (assoc :fork (:id old) :source ((:fork-snapshot old))))
+            next-session (session/open-session options)]
         (reset! current next-session)
         (editor/restore-prompts! (:input ui) (:messages next-session) (:pending next-session))
         (reset! cells (history/recent-cells (:messages next-session)))
         ((:close! old))
-        (if selector (resume-info ui next-session) (term/message! ui "New session."))))))
+        (cond
+          fork? (term/note! ui (str "Forked " (subs (:id old) 0 8) " → " (subs (:id next-session) 0 8) " · fresh REPL"))
+          target (resume-info ui next-session)
+          :else (term/message! ui "New session."))))))
 
 (defn- permission! [{:keys [pending ui]} command arg]
   (let [[id scope & extra] (when arg (str/split arg #"\s+"))
@@ -235,12 +243,13 @@
         (start #(do (session/set-effort! session (when-not (= arg "default") arg)) (say (str "Effort: " arg))))
         (say "Usage: /effort LEVEL"))
       (and busy? (= cmd "/continue")) (say "Already running.")
-      (and busy? (#{"/read" "/new" "/reload" "/resume" "/persist"} cmd)) (say "Session busy.")
+      (and busy? (#{"/read" "/new" "/reload" "/resume" "/fork" "/persist"} cmd)) (say "Session busy.")
       (= cmd "/read") (if arg (say (str "Read-only: " (session/add-read! session arg) " · fresh REPL"))
                           (say "Usage: /read PATH"))
       direct? (say "Unknown REPL command.")
       (= cmd "/reload") (reload! session)
       (= cmd "/new") (resume! app nil)
+      (= cmd "/fork") (if arg (say (commands/help false "fork")) (resume! app :fork))
       (= cmd "/resume") (resume! app arg)
       (= cmd "/continue") (if interrupted?
                             (start #(task (or pending "Continue the interrupted task. Check current state first.")))

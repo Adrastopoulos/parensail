@@ -196,8 +196,11 @@
 (defn launch
   "Starts a worker. Validate :read-paths with read-path and :executables with executable."
   [dir access]
-  (let [command [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
-                 "-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"]]
+  (let [cache (System/getProperty "parensail.worker-cache")
+        access (cond-> access cache (update :read-paths conj cache))
+        command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
+                        (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
+                        ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
     (-> (builder (workspace dir) access nil command)
         (.redirectError ProcessBuilder$Redirect/INHERIT)
         .start)))

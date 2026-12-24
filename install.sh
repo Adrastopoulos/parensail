@@ -47,12 +47,37 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
     export CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @../clojure.jvm"
     mkdir classes
     clojure -Srepro -P -M:test
-    clojure -Srepro -P -M:installed:run
-    clojure -Srepro -J-Dclojure.compile.path=classes -M:installed -e \
-        '(doseq [ns (quote [parensail.main parensail.repl.worker parensail.acp])] (compile ns))'
-    clojure -Srepro -M:installed:run --help >/dev/null
+    clojure -Srepro -J-Dclojure.compile.path=classes -M:compile -e \
+        '(doseq [ns (quote [parensail.main parensail.repl.worker parensail.acp])] (compile ns))
+         (spit ".parensail-install" (System/getProperty "java.home"))'
+    jdk=$(cat .parensail-install)
+    "$jdk/bin/jar" --create --file parensail.jar -C classes . -C resources .
+    mv classes src resources "$stage/"
+    # Installed clients may be launched by an editor without the shell PATH.
+    # Resolve once. Quote each Java argument, including classpaths with spaces.
+    cli=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
+    clojure -Srepro "-J-Dparensail.clojure=$cli" -M:installed -e '
+        (require (quote clojure.edn) (quote clojure.string))
+        (let [run (get-in (clojure.edn/read-string (slurp "deps.edn")) [:aliases :run])
+              cp (System/getProperty "java.class.path")
+              args (concat (:jvm-opts run)
+                           [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure"))
+                            "-Dparensail.deps=../deps" "-cp" cp "clojure.main"] (:main-opts run))]
+          (spit "launch.args" (clojure.string/join "\n" (map pr-str args)))
+          (spit "../classpath" cp))'
+    cp=$(cat ../classpath)
+    # AOT caches require a jar-only classpath and identical module permissions.
+    # Train without opening any project, session or configured endpoint. The
+    # worker has its own cache so it never needs the terminal's native access.
+    if "$jdk/bin/java" -XX:+PrintFlagsFinal -version 2>&1 | grep -q ' AOTCacheOutput '; then
+        "$jdk/bin/java" --enable-native-access=ALL-UNNAMED -XX:AOTCacheOutput=client.aot \
+            -cp "$cp" clojure.main -e '(require (quote parensail.main) (quote parensail.acp))
+            (.close (:client (parensail.provider/connect {:protocol :openai-chat :base-url "http://127.0.0.1"})))' >/dev/null
+        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism -XX:AOTCacheOutput=worker.aot \
+            -cp "$cp" clojure.main -e '(require (quote parensail.repl.worker))' >/dev/null
+    fi
+    "$jdk/bin/java" @launch.args --help >/dev/null
 )
-touch "$stage/app/.parensail-install"
 if [ -d "$app" ]; then mv "$app" "$stage/old"; fi
 if ! mv "$stage/app" "$app"; then
     if [ -d "$stage/old" ]; then mv "$stage/old" "$app"; fi

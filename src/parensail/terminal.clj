@@ -190,7 +190,12 @@
             line (.readLine input ^String @prompt ^String right mask nil)]
         (when-not (str/blank? line) (echo! ui line))
         line)
-      (catch UserInterruptException _ ::interrupt)
+      (catch UserInterruptException e
+        ;; Ctrl+C clears the composer, not the user's work. Like other input,
+        ;; an unsent draft stays in JLine memory only, never in the journal.
+        (let [draft (.getPartialLine e)]
+          (when-not (str/blank? draft) (.add (.getHistory input) ^String draft)))
+        ::interrupt)
       (catch EndOfFileException _ nil))))
 
 (defn- render [ui source]

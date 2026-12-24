@@ -150,7 +150,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
           (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
           (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
                            #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %))
-                           :no-history no-history
+                           :no-history no-history :fork? true
                            :list-sessions (fn [dir]
                                             (let [cwd (sandbox/workspace (or dir workspace))]
                                               (map #(assoc % :cwd cwd)

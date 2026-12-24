@@ -4,30 +4,53 @@ set -eu
 # Resolve the agent's dependencies, never the target project's deps.edn.
 workspace=$(pwd -P)
 app=$(dirname "$(realpath "$0")")/..
-cd "$app"
-data=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
-if [ -x "$data/clojure/bin/clojure" ]; then
-    PATH=$data/clojure/bin:$PATH
-    export PATH
-fi
-clj_root=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
-run=-M:run
-if [ -f .parensail-install ]; then run=-M:installed:run; fi
-if [ ! -t 0 ] || [ ! -t 1 ]; then
-    exec clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" \
-        "-J-Dparensail.deps=$data/deps" "$run" "$@"
-fi
+launch() {
+    cd "$app" || exit 1
+    if [ -f .parensail-install ]; then
+        jdk=$(cat .parensail-install)
+        java=${JAVA_CMD:-${JAVA_HOME:+$JAVA_HOME/bin/java}}
+        if [ -z "$java" ]; then
+            if [ -x "$jdk/bin/java" ]; then java=$jdk/bin/java; else java=java; fi
+        fi
+        set -- "-Dparensail.workspace=$workspace" @launch.args "$@"
+        if [ -n "$restart" ]; then
+            set -- "-Dparensail.restart=$restart/id" "-Dparensail.resume=$resume" "$@"
+        fi
+        # Caches are specific to the training JDK. Diagnostics must never
+        # enter ACP stdout, even if the JDK has been upgraded in place.
+        if [ "$java" -ef "$jdk/bin/java" ] && [ client.aot -nt "$jdk/release" ] && [ -f worker.aot ]; then
+            set -- -Xlog:all=off:stdout -Xlog:all=warning:stderr -XX:AOTCache=client.aot \
+                "-Dparensail.worker-cache=$(pwd -P)/worker.aot" "$@"
+        fi
+        set -- "$java" "$@"
+    else
+        data=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
+        if [ -x "$data/clojure/bin/clojure" ]; then
+            PATH=$data/clojure/bin:$PATH
+            export PATH
+        fi
+        cli=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
+        set -- -M:run "$@"
+        if [ -n "$restart" ]; then
+            set -- "-J-Dparensail.restart=$restart/id" "-J-Dparensail.resume=$resume" "$@"
+        fi
+        set -- clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$cli" \
+            "-J-Dparensail.deps=$data/deps" "$@"
+    fi
+    if [ -z "$restart" ]; then exec "$@"; fi
+    "$@"
+}
+
+restart=
+if [ ! -t 0 ] || [ ! -t 1 ]; then launch "$@"; fi
 
 # /reload exits the JVM first. Only a session ID crosses the restart; never eval code.
 restart=$(mktemp -d)
 trap 'rm -rf -- "$restart"' EXIT
 resume=
 while :; do
-    cd "$app"
     code=0
-    clojure -Srepro "-J-Dparensail.workspace=$workspace" "-J-Dparensail.clojure=$clj_root" \
-        "-J-Dparensail.deps=$data/deps" "-J-Dparensail.restart=$restart/id" \
-        "-J-Dparensail.resume=$resume" "$run" "$@" || code=$?
+    launch "$@" || code=$?
     if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
     resume=$(cat "$restart/id")
     rm "$restart/id"

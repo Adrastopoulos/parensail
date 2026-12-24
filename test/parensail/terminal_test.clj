@@ -63,6 +63,15 @@
         (send! "next\r")
         (is (= "next" (terminal/prompt! ui)))))))
 
+(deftest an-interrupted-draft-can-be-recalled-and-edited-without-submitting-it
+  (with-console
+    (fn [ui send! choices]
+      (send! "half\033\r  a draft\003")
+      (is (= ::terminal/interrupt (terminal/prompt! ui)))
+      (send! "\033[A!\r")
+      (is (= "half\n  a draft!" (terminal/prompt! ui)))
+      (is (empty? @choices)))))
+
 (deftest deciding-on-a-request-preserves-the-draft-and-keeps-history-clean
   (with-console
     (fn [ui send! choices]

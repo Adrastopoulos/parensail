@@ -23,6 +23,7 @@
    ["Chat"
     [["/new" "Start a new conversation"]
      ["/resume [ID or title]" "List or filter workspace sessions; arrows select, Enter opens"]
+     ["/fork" "Branch this conversation with a fresh REPL and independent history"]
      ["/continue" "Continue interrupted work"]
      ["/reload" "Restart the installed runtime and resume"]]]
    ["Work"

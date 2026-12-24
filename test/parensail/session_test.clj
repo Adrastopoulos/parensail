@@ -86,6 +86,54 @@
               (finally ((:close! s)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest branching-a-live-or-closed-session-preserves-history-but-never-inherits-authority
+  (let [root (.toFile (Files/createTempDirectory "branch" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "work") .mkdir)
+        other (doto (io/file root "other") .mkdir)
+        settings {:workspace workspace :state-dir (io/file root "state") :model "m" :save? true
+                  :interactive? true :event! identity :commands true :approve (constantly :session)}]
+    (try
+      (http/with-provider :openai-chat
+        [(http/sse {:choices [{:delta {:content "Parent" :reasoning_content "not-for-a-fork"}
+                               :finish_reason "stop"}]} "[DONE]")
+         (answer "Child") (answer "Original")]
+        (fn [connection requests]
+          (let [opts (assoc settings :connection connection)
+                parent (session/open-session opts)
+                id (:id parent)
+                branch (assoc opts :fork id :approve (constantly false))]
+            (try
+              (session/prompt! parent "Initial question")
+              (session/evaluate! parent "(def parent-only 1) (host/run \"/bin/pwd\")")
+              (let [source ((:fork-snapshot parent))
+                    child (session/open-session (assoc branch :source source))]
+                (try
+                  (is (not= id (:id child)))
+                  (is (= 1 (count @requests)))
+                  (is (nil? (:requests @(:meter child))))
+                  (is (= "nil" (session/evaluate! child "(resolve 'parent-only)")))
+                  (is (thrown-with-msg? Exception #"declined" (session/evaluate! child "(host/run \"/bin/pwd\")")))
+                  (is (thrown? clojure.lang.ExceptionInfo (session/open-session (assoc branch :source source :workspace other))))
+                  (session/prompt! child "Alternative")
+                  (session/prompt! parent "Keep going")
+                  (is (= ["Initial question" "Parent" "Alternative"]
+                         (mapv :content (rest (get-in @requests [1 :body :messages])))))
+                  (is (not (str/includes? (pr-str (get-in @requests [1 :body])) "not-for-a-fork")))
+                  (is (= ["Initial question" "Parent" "Keep going"]
+                         (mapv :content (rest (get-in @requests [2 :body :messages])))))
+                  (finally ((:close! child)))))
+              (finally ((:close! parent))))
+            (let [other-fork (session/open-session branch)]
+              (try
+                (is (= ["Initial question" "Parent" "Keep going" "Original"]
+                       (mapv :content (:messages other-fork))))
+                (finally ((:close! other-fork))))
+              (let [resumed (session/open-session (assoc opts :resume (:id other-fork)))]
+                (try (is (= (:messages other-fork) (:messages resumed)))
+                     (is (= 3 (count @requests)))
+                     (finally ((:close! resumed)))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest resuming-after-a-host-refusal-never-replays-a-completed-write
   (let [root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))
         project (io/file root "project")
