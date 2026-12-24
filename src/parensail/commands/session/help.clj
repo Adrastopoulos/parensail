@@ -2,16 +2,20 @@
   (:require [parensail.commands :as commands]
             [parensail.terminal :as term]))
 
-(defn- shortcuts [direct? fullscreen?]
+(defn- shortcuts [direct? {:keys [mouse?] :as screen}]
   (str "Tab             Complete selection\n"
        "Alt+Enter       New line\n"
        "Ctrl+R          Search history\n"
        "Ctrl+C          Interrupt\n"
        "Ctrl+D          Exit on empty input"
-       (when fullscreen?
+       (when screen
          (str "\nPgUp / PgDn     Scroll · Esc or Ctrl+Down returns to live output\n"
               "Ctrl+F          Search visible history · arrows select, Enter visits, Esc returns\n"
-              "Alt+C           Copy reply, open panel or matching line via terminal (OSC 52)"))
+              "Alt+C           Copy " (when mouse? "selection, ") "reply, open panel or matching line via terminal (OSC 52)\n"
+              (if mouse?
+                (str "Mouse drag      Select text · Alt+C copies, Esc or a click clears; new output waits below\n"
+                     "Mouse wheel     Scroll, also to extend a drag · Shift+drag usually selects with your terminal")
+                "Mouse drag      Select and copy with your terminal · --mouse adds wheel scrolling and in-app selection")))
        (when-not direct?
          (str "\nEsc             Dismiss a view or stop work · empty draft restores the last pending message\n"
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"

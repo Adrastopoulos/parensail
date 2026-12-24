@@ -161,19 +161,21 @@
       (.add history ^String line))
     (.setHistory reader history)))
 
-(defn- screen-keys! [^LineReaderImpl reader keys shortcut! finding?]
+(defn- screen-keys! [^LineReaderImpl reader keys shortcut! point! finding?]
   (bind! keys ["\006"] #(shortcut! :search))
   (bind! keys ["\033c"] #(shortcut! :copy))
   (bind! keys ["\014"] #(shortcut! :repaint))
   (bind! keys ["\033[1;5B" "\033[1;5F"] #(shortcut! :live))
   (bind! keys ["\003"] #(if @finding? (shortcut! :interrupt) (.callWidget reader LineReader/SEND_BREAK)))
   (bind! keys (vec (MouseSupport/keys (.getTerminal reader)))
-         #(let [button (.getButton (.readMouseEvent reader))]
+         #(let [event (.readMouseEvent reader)
+                button (.getButton event)]
             (cond
               (= button MouseEvent$Button/WheelUp) (shortcut! :up)
-              (= button MouseEvent$Button/WheelDown) (shortcut! :down)))))
+              (= button MouseEvent$Button/WheelDown) (shortcut! :down)
+              (= button MouseEvent$Button/Button1) (point! event)))))
 
-(defn create [^Terminal terminal suggest decide! shortcut! {:keys [screen draw!]}]
+(defn create [^Terminal terminal suggest decide! shortcut! {:keys [screen draw! point!]}]
   (let [selected (volatile! nil)
         finding? (:draft screen)
         visible (fn [line]
@@ -212,7 +214,7 @@
     (bind! keys ["\017"] #(shortcut! :inspect))
     (bind! keys ["\024"] #(shortcut! :trace))
     (bind! keys ["\033[Z"] #(shortcut! :effort))
-    (when screen
-      (.setOpt reader LineReader$Option/MOUSE)
-      (screen-keys! reader keys shortcut! finding?))
+    ;; Leave JLine's MOUSE option off: the terminal then selects text itself.
+    ;; Opt-in reports start in screen/track!, with the drag events it lacks.
+    (when screen (screen-keys! reader keys shortcut! point! finding?))
     reader))

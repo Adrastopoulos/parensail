@@ -9,8 +9,11 @@
 (defn empty-view [width color?]
   {:width width :color? color? :blocks [] :rows [] :chars 0})
 
+(defn- indent [kind]
+  (case kind (:user :reply :continuation) 2 :panel 4 0))
+
 (defn- lines [{:keys [width color?]} {:keys [kind text]}]
-  (let [indent (if (#{:user :reply :continuation} kind) 2 0)
+  (let [indent (indent kind)
         room (max 1 (- width indent))
         body (case kind
                (:reply :continuation :markdown) (markdown/render text (min 108 room) color?)
@@ -100,13 +103,82 @@
       :else (let [p (max 0 (+ (start view height) delta))]
               (assoc view :top (when (< p (- (count rows) height)) p))))))
 
-(defn visible [{:keys [rows search] :as view} height]
-  (let [from (start view height)
-        to (min (count rows) (+ from height))
+(defn- page [{:keys [rows] :as view} height]
+  (let [from (start view height)]
+    [from (min (count rows) (+ from height))]))
+
+(defn freeze
+  "A still copy of one painted page. Output that arrives during a selection
+  cannot move or replace the text under it. The tail is a live preview (:reply)
+  or an open panel (:panel), painted below height rows of history."
+  [{:keys [rows blocks] :as view} height tail kind]
+  (let [[from to] (page view height)]
+    (if (empty? tail)
+      {:rows rows :blocks blocks :top (when (< to (count rows)) from)}
+      {:rows (into (subvec rows 0 to) tail)
+       ;; A panel's first row is its heading, without a gutter.
+       :blocks (cond-> (filterv #(< (:start %) to) blocks)
+                 (= :panel kind) (conj {:kind :heading :start to} {:kind :panel :start (inc to)})
+                 (not= :panel kind) (conj {:kind kind :start to}))})))
+
+(defn locate
+  "The [row column] at a line of the bottom-aligned page. Above or below the
+  page is the nearest end of its text; inside? tells them apart."
+  [view height x y]
+  (let [[from to] (page view height)
+        row (- (+ y to) height)]
+    (cond
+      (<= to from) nil
+      (< row from) {:cell [from 0]}
+      (>= row to) {:cell [(dec to) Integer/MAX_VALUE]}
+      :else {:cell [row (max 0 x)] :inside? true})))
+
+(defn- prefix ^AttributedString [^AttributedString row column]
+  (.columnSubSequence row 0 (int column)))
+
+(defn- span
+  "Selected UTF-16 offsets of a row, without the gutter that the display added.
+  Both end cells are included, and a wide character is never split."
+  [{:keys [blocks anchor head]} i ^AttributedString row]
+  (when head
+    (let [[[first-row left] [last-row right]] (sort [anchor head])]
+      (when (<= first-row i last-row)
+        (let [width (.columnLength row)
+              gutter (indent (:kind (last (take-while #(<= (:start %) i) blocks))))
+              left (min width (max gutter (if (= i first-row) left 0)))
+              right (if (= i last-row) (min width (inc right)) width)
+              start (.length (prefix row left))
+              whole (prefix row right)
+              end (if (< (.columnLength whole) right) (.length (prefix row (inc right))) (.length whole))]
+          (when (< start end) [start end]))))))
+
+(defn selected
+  "Exactly the highlighted text, without trailing padding."
+  [{:keys [rows anchor head] :as view}]
+  (when head
+    (let [[[from] [to]] (sort [anchor head])]
+      (str/join "\n" (map (fn [i]
+                            (let [^AttributedString row (nth rows i)
+                                  [start end] (span view i row)]
+                              (if start (str/trimr (str (.subSequence row (int start) (int end)))) "")))
+                          (range from (inc to)))))))
+
+(defn- highlight [view i ^AttributedString row]
+  (if-let [[start end] (span view i row)]
+    (-> (AttributedStringBuilder.)
+        (.append (.subSequence row 0 (int start)))
+        (.append (str (.subSequence row (int start) (int end))) AttributedStyle/INVERSE)
+        (.append (.subSequence row (int end) (.length row))) .toAttributedString)
+    row))
+
+(defn visible [{:keys [rows search head] :as view} height]
+  (let [[from to] (page view height)
         shown (subvec rows from to)
         index (hit view)]
-    {:lines (if (and index (<= from index) (< index to))
+    {:lines (cond
+              head (into [] (map-indexed (fn [i row] (highlight view (+ from i) row))) shown)
+              (and index (<= from index) (< index to))
               (assoc shown (- index from) (AttributedString. (str (nth rows index)) AttributedStyle/INVERSE))
-              shown)
+              :else shown)
      :below (- (count rows) to)
      :matches (when search (str (inc (:index search)) "/" (count (:hits search))))}))

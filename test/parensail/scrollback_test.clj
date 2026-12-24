@@ -1,6 +1,6 @@
 (ns parensail.scrollback-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [parensail.scrollback :as scroll])
   (:import [org.jline.utils AttributedString]))
 
@@ -39,6 +39,32 @@
     (is (= (body before 4) (body (scroll/move finding :cancel 4) 4)))
     (is (= "line 13" (nth (body (scroll/move next :accept 4) 4) 2)))
     (is (= "0/0" (:matches (scroll/visible (scroll/search before "not here") 4))))))
+
+(deftest a-frozen-page-shows-the-same-rows-and-copies-only-the-text-between-the-pointer-cells
+  (let [view (-> (scroll/empty-view 40 false)
+                 (scroll/append :styled "  indented 界x   \nplain")
+                 (scroll/append :reply "one\n\ntwo"))
+        copy (fn [view anchor head] (scroll/selected (assoc view :anchor anchor :head head)))
+        still (scroll/freeze view 10 nil :reply)]
+    (is (= (body view 10) (body still 10)))
+    (doseq [[anchor head text] [[[0 0] [0 99] "  indented 界x"]
+                                [[0 11] [0 11] "界"]
+                                [[0 12] [0 12] "界"]
+                                [[0 13] [0 13] "x"]
+                                [[0 20] [1 0] "\np"]
+                                [[1 4] [0 2] "indented 界x\nplain"]
+                                [[3 0] [5 99] "one\n\ntwo"]
+                                [[2 0] [2 5] ""]]]
+      (is (= text (copy still anchor head)) (pr-str anchor head))))
+  (testing "a page above live output or a panel keeps its rows when more output arrives"
+    (let [view (transcript 20)
+          panel (mapv #(AttributedString. ^String %) ["  Heading" "  ┃ body"])
+          still (scroll/freeze (scroll/move view :back 5) 3 panel :panel)]
+      (is (= ["line 11" "line 12" "line 13" "  Heading" "  ┃ body"] (body still 5)))
+      (is (= {:cell [14 2] :inside? true} (scroll/locate still 5 2 3)))
+      (is (= {:cell [15 Integer/MAX_VALUE]} (scroll/locate still 5 2 9)))
+      (is (= "line 13\n  Heading\nbody"
+             (scroll/selected (assoc still :anchor [13 0] :head [15 20])))))))
 
 (deftest old-scrollback-expires-without-losing-new-results-or-replaying-hidden-control-characters
   (let [view (-> (transcript 1400)

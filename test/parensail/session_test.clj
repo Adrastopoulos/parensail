@@ -171,7 +171,9 @@
           (let [[app current able :as facts] (edn/read-string (cell))]
             (is (= ["source" "unknown" false false]
                    (map app [:mode :revision :workspace-source? :reload?])))
-            (is (= {:id (:id s) :model "m" :effort "low" :mode "workspace" :saved? false} current))
+            (is (= {:id (:id s) :model "m" :effort "low" :mode "workspace" :saved? false}
+                   (select-keys current [:id :model :effort :mode :saved?])))
+            (is (= (.getCanonicalPath workspace) (:workspace current)))
             (is (= [1 "ask"] (map able [:grants :web-search])))
             (is (not (str/includes? (pr-str facts) (System/getProperty "user.dir")))))
           (session/set-model! s "n")

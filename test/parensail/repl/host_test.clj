@@ -26,12 +26,44 @@
           (is (= "\"42\"" (cell "(:out (sh \"cat\" \"answer\"))")))
           (is (= "nil" (cell "(System/getenv \"PARENSAIL_API_KEY\")")))
           (is (= "0" (cell "(:exit (sh \"git\" \"--version\"))")))
+          (is (= "\"42 42\"" (cell "(:out (sh/sh \"printf '%s ' $(cat answer); cat answer\"))")))
+          (is (= "\"$(cat answer)\"" (cell "(:out (sh \"printf\" \"%s\" \"$(cat answer)\"))")))
           (is (str/starts-with? (cell "(slurp \"../private\")") "Error:"))
           (is (str/starts-with? (cell "(spit \".git/config\" \"no\")") "Error:"))
           (is (not (.exists (io/file git "config"))))
           (is (str/ends-with? (cell "(apply str (repeat 20000 \\x))") "[output truncated]"))))
       (finally
         (doseq [f (reverse (file-seq root))] (io/delete-file f))))))
+
+(deftest offered-operations-are-discoverable-under-the-names-that-call-them
+  (let [calls (atom [])
+        operation (fn [usage f] {:usage usage :invoke (fn [& args] (swap! calls conj (vec args)) (apply f args))})
+        operations {"session/info" (operation "(session/info) current session" (fn [] {:id "s1"}))
+                    "session/recall" (operation "(session/recall n) read one" (fn [n] {:index n}))
+                    "runtime/info" (operation "(runtime/info) running code" (fn [] {:mode "test"}))
+                    "project/run" (operation "(project/run command & args)"
+                                             (fn [& _] (throw (ex-info "Declined." {}))))}]
+    (with-open [worker (repl/start "." {:operations operations})]
+      (let [cell #(repl/evaluate worker %)]
+        (is (= "([project (run)] [runtime (info)] [session (info recall)])"
+               (cell "(for [n '[project runtime session]] [(ns-name (find-ns n)) (sort (keys (ns-publics n)))])")))
+        (is (= "#'session/info" (cell "(resolve 'session/info)")))
+        (is (= "\"(session/info) current session\"" (cell "(:doc (meta #'session/info))")))
+        (is (str/includes? (cell "(require 'clojure.repl) (clojure.repl/doc session/recall)")
+                           "(session/recall n) read one"))
+        (is (= "session" (cell "(ns-name (get (ns-aliases 'user) 'session))")))
+        (is (= "[nil nil]" (cell "[(find-ns 'web) (resolve 'session/delete)]")))
+        (is (empty? @calls) "Discovery does not reach the host.")
+        (is (= "[{:id \"s1\"} {:index 3} {:mode \"test\"}]"
+               (cell "[(session/info) ((ns-resolve 'session 'recall) 3) (runtime/info)]")))
+        (is (= "[{:index \"session/info\"} {:index \"session/info\"} {:index \"a.b/c\"}]"
+               (cell "[(session/recall session/info) (session/recall #'session/info) (session/recall 'a.b/c)]")))
+        (is (= "[{:index \"sh\"} {:index \"file/edit\"}]" (cell "(mapv session/recall [sh file/edit])")))
+        (is (= "{:id \"s1\"}" (cell "(ns elsewhere) (session/info)")))
+        (is (= "Error: Usage: (session/recall n) read one" (cell "(session/recall)")))
+        (is (= "Error: Declined." (cell "(project/run \"true\")")))
+        (is (= [[] [3] [] ["session/info"] ["session/info"] ["a.b/c"] ["sh"] ["file/edit"] [] [] ["true"]]
+               @calls))))))
 
 (deftest closing-a-worker-cleans-private-scratch-even-after-the-worktree-disappears
   (let [dir (.toFile (Files/createTempDirectory "detached" (make-array FileAttribute 0)))

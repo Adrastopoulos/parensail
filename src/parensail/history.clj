@@ -10,11 +10,11 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.activity :as activity])
-  (:import [java.io BufferedReader Closeable File IOException RandomAccessFile]
+  (:import [java.io BufferedReader Closeable File InputStream IOException RandomAccessFile]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.nio.file FileAlreadyExistsException Files]
-           [java.nio.file.attribute FileAttribute PosixFilePermissions]
+           [java.nio.file FileAlreadyExistsException Files LinkOption Path StandardOpenOption]
+           [java.nio.file.attribute BasicFileAttributes FileAttribute PosixFilePermissions]
            [java.security MessageDigest]
            [java.util HexFormat]))
 
@@ -24,18 +24,55 @@
                  (io/file (System/getProperty "user.home") ".local" "state"))
              "parensail" "sessions")))
 
-(defn- store
-  "Returns the directory for the sessions of one workspace, without creating it."
+(def ^:private ^"[Ljava.nio.file.LinkOption;" no-follow
+  (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
+
+(defn- canonical ^File [workspace] (.getCanonicalFile (io/file workspace)))
+
+(defn- digest [^File workspace]
+  (.formatHex (HexFormat/of)
+              (.digest (MessageDigest/getInstance "SHA-256")
+                       (.getBytes (.getPath workspace) StandardCharsets/UTF_8))))
+
+(defn- inside? [^File file ^File dir]
+  ;; Compare identity, not names: macOS can give one directory several paths.
+  (let [dir (.toPath dir)]
+    (when (Files/exists dir (make-array LinkOption 0))
+      (some #(and (Files/exists % (make-array LinkOption 0)) (Files/isSameFile % dir))
+            (take-while some? (iterate Path/.getParent (.toPath file)))))))
+
+(defn- root
+  "Returns the directory that holds the store of each workspace. Its own path can
+  contain links. Nothing below it can be a link."
   ^File [{:keys [workspace state-dir]}]
-  (let [root (.getCanonicalFile (io/file workspace))
-        digest (.digest (MessageDigest/getInstance "SHA-256")
-                        (.getBytes (.getPath root) StandardCharsets/UTF_8))
-        dir (.getCanonicalFile (io/file (or state-dir (default-root))
-                                        (.formatHex (HexFormat/of) digest)))]
+  (let [dir (.getCanonicalFile (io/file (or state-dir (default-root))))
+        workspace (canonical workspace)]
     ;; The sandboxed worker can change everything in the workspace.
-    (when (.startsWith (.toPath dir) (.toPath root))
+    (when (or (inside? dir workspace) (inside? workspace dir))
       (throw (ex-info "Session storage must be outside the workspace." {})))
     dir))
+
+(defn check-storage!
+  "Throws if a worker in the workspace of settings could change saved sessions.
+  Call it before an open session moves to that workspace."
+  [settings]
+  (root settings)
+  nil)
+
+(defn storage-directory
+  "Returns the private directory of one workspace, without creating it. Throws if
+  it is a link, or if a worker in the workspace could change it."
+  ^File [{:keys [workspace] :as settings}]
+  (let [dir (io/file (root settings) (digest (canonical workspace)))]
+    (when (Files/isSymbolicLink (.toPath dir))
+      (throw (ex-info (str "Session storage must be a directory, not a link: " dir) {})))
+    dir))
+
+(defn- stores [settings]
+  (filter (fn [^File file]
+            (and (re-matches #"[0-9a-f]{64}" (.getName file))
+                 (Files/isDirectory (.toPath file) no-follow)))
+          (.listFiles (root settings))))
 
 (defn- private! [^File file mode create]
   (let [permissions (PosixFilePermissions/fromString mode)
@@ -49,6 +86,20 @@
 
 (defn- private-file! [file]
   (private! file "rw-------" #(Files/createFile %1 %2)))
+
+(defn- private-store! [^File dir]
+  (run! private-directory! [(.getParentFile dir) dir]))
+
+(defn- storage-error [e]
+  (ex-info (str "Unable to open session storage: " e) {} e))
+
+(defn storage-directory!
+  "Returns `storage-directory`. Creates it if necessary, for only this user."
+  ^File [settings]
+  (let [dir (storage-directory settings)]
+    (try (private-store! dir)
+         (catch IOException e (throw (storage-error e))))
+    dir))
 
 ;; When a process closes any descriptor of a file, POSIX drops all its locks on
 ;; that file. So the lock is not on the session file, which `recent` reads, and
@@ -64,7 +115,11 @@
         [before] (swap-vals! held conj file)]
     (when (contains? before file) (throw (in-use)))
     (try
-      (let [lock (.getChannel (RandomAccessFile. file "rw"))]
+      (let [lock (FileChannel/open
+                  (.toPath file)
+                  #{StandardOpenOption/CREATE StandardOpenOption/WRITE LinkOption/NOFOLLOW_LINKS}
+                  (into-array FileAttribute [(PosixFilePermissions/asFileAttribute
+                                              (PosixFilePermissions/fromString "rw-------"))]))]
         (when-not (.tryLock lock)
           (.close lock)
           (throw (in-use)))
@@ -86,20 +141,27 @@
         start (inc (.lastIndexOf text "\n" (- end 2)))]
     (subs text 0 (if (.startsWith text "[" start) start end))))
 
-(defn- last-state [^File file]
-  (with-open [in (RandomAccessFile. file "r")]
-    (let [size (.length in)]
-      (loop [window 4096]
-        (let [offset (max 0 (- size window))
-              data (byte-array (- size offset))]
-          (.seek in offset)
-          (.readFully in data)
-          (let [text (committed (String. data StandardCharsets/US_ASCII))
-                start (inc (.lastIndexOf text "\n" (- (count text) 2)))]
-            (cond
-              ;; The first line in the window can be incomplete.
-              (and (zero? start) (pos? offset)) (recur (* 8 window))
-              (seq text) (parse (str/trim-newline (subs text start))))))))))
+(defn- input ^InputStream [^File file]
+  (Files/newInputStream (.toPath file) no-follow))
+
+(defn- last-record
+  "Returns the state line of the last complete save, and the offset of its end."
+  [^File file]
+  (let [size (.length file)]
+    (loop [window 4096]
+      (let [offset (max 0 (- size window))
+            ^String text
+            (with-open [in (input file)]
+              (.skipNBytes in offset)
+              (committed (String. (.readNBytes in (- size offset)) StandardCharsets/US_ASCII)))
+            start (inc (.lastIndexOf text "\n" (- (count text) 2)))]
+        (cond
+          ;; The first line in the window can be incomplete.
+          (and (zero? start) (pos? offset)) (recur (* 8 window))
+          (seq text) {:text (str/trim-newline (subs text start)) :end (+ offset (count text))})))))
+
+(defn- last-state [file]
+  (some-> (last-record file) :text parse))
 
 (defn- valid-message? [{:keys [role content]}]
   (and (contains? #{"user" "assistant" "tool"} role) (string? content)))
@@ -120,28 +182,25 @@
       (seq reported) (assoc :usage reported)
       (:activity state) (assoc :activity (activity/totals (:activity state))))))
 
-(defn- replay [^File file]
-  ;; Each ASCII record ends in one LF. readLine also returns a torn final
-  ;; line, so check its byte extent before treating it as a commit.
-  (with-open [^BufferedReader in (io/reader file :encoding "US-ASCII")]
-    (let [size (.length file)]
-      (loop [offset 0, end 0, messages [], state nil, added nil]
-        (let [text (.readLine in)
-              next-offset (+ offset (count text) 1)]
-          (cond
-            (or (nil? text) (> next-offset size))
-            (do
-              (when-not (and (string? (:model state)) (every? valid-message? messages))
-                (throw (ex-info "Unexpected session state." {})))
-              {:end end :snapshot (assoc (session-fields state) :messages messages)})
-
-            ;; Don't apply a message array without its following state record.
-            (str/starts-with? text "[") (recur next-offset end messages state text)
-
-            :else
-            (let [state (parse text)
-                  prefix (retain-prefix messages (:keep state))]
-              (recur next-offset next-offset (if added (reduce conj prefix (parse added)) prefix) state nil))))))))
+(defn- replay [file]
+  ;; A live session only changes what follows its last complete save. So a reader
+  ;; without the lock stops there. Each ASCII record ends in one LF.
+  (let [end (:end (last-record file) 0)]
+    (with-open [^BufferedReader in (io/reader (input file) :encoding "US-ASCII")]
+      (loop [offset 0, messages [], state nil, added nil]
+        (if (< offset end)
+          (let [text (.readLine in)
+                offset (+ offset (count text) 1)]
+            (if (str/starts-with? text "[")
+              ;; Don't apply a message array without its following state record.
+              (recur offset messages state text)
+              (let [state (parse text)
+                    prefix (retain-prefix messages (:keep state))]
+                (recur offset (if added (reduce conj prefix (parse added)) prefix) state nil))))
+          (do
+            (when-not (and (string? (:model state)) (every? valid-message? messages))
+              (throw (ex-info "Unexpected session state." {})))
+            {:end end :state state :snapshot (assoc (session-fields state) :messages messages)}))))))
 
 (defn- recover [id file]
   (try (replay file)
@@ -192,7 +251,7 @@
                                       :function select-keys [:name :arguments])
                              tool_calls))))
 
-(defrecord Session [id snapshot ^File path ^RandomAccessFile file ^File lock-path ^FileChannel lock saved]
+(defrecord Session [id workspace snapshot ^File path ^RandomAccessFile file ^File lock-path ^FileChannel lock saved]
   Closeable
   (close [_]
     (locking saved
@@ -205,61 +264,139 @@
         (.close file)
         (unlock! lock-path lock)))))
 
-(defn- files [settings]
-  (for [^File file (.listFiles (store settings))
-        :let [[_ id] (re-matches #"(\p{XDigit}{8}(?:-\p{XDigit}{4}){3}-\p{XDigit}{12})\.jsonl"
-                                 (.getName file))]
-        :when (and id (pos? (.length file)) (not (Files/isSymbolicLink (.toPath file))))]
-    {:id id :file file :updated-at (.lastModified file)}))
+(defn- attributes ^BasicFileAttributes [^File file]
+  ;; Another process deletes a session without a save when it closes.
+  (try (Files/readAttributes (.toPath file) BasicFileAttributes no-follow)
+       (catch IOException _ nil)))
+
+(defn- files
+  "Returns the saved sessions in stores, newest first, without reading them."
+  [stores]
+  (sort-by (juxt (comp - :updated-at) :id :file)
+           (for [^File dir stores
+                 ^File file (.listFiles dir)
+                 :let [[_ id] (re-matches #"(\p{XDigit}{8}(?:-\p{XDigit}{4}){3}-\p{XDigit}{12})\.jsonl"
+                                          (.getName file))
+                       found (when id (attributes file))]
+                 :when (and found (.isRegularFile found) (pos? (.size found)))]
+             {:id id :file file :updated-at (.toMillis (.lastModifiedTime found))})))
+
+(defn- metadata [{:keys [id updated-at]} {:keys [title model interrupted?]}]
+  {:id id :model model :title title :updated-at updated-at :interrupted? (boolean interrupted?)})
+
+(defn- summary [{:keys [file]}]
+  (try (last-state file)
+       (catch Exception _ {:title "[unreadable session]"})))
+
+(defn- global-metadata
+  "Returns a function of a session file and its state. It adds the directory of
+  the last save as :workspace. That is text for a person, never a path to open.
+  Older saves have none, but the store of this workspace has a known directory."
+  [{:keys [workspace]}]
+  (let [here (canonical workspace)
+        path (.getPath here)
+        own (digest here)]
+    (fn [{:keys [^File file] :as session} state]
+      (let [own? (= own (.getName (.getParentFile file)))
+            recorded (:workspace state)
+            known (cond (string? recorded) recorded own? path)]
+        (assoc (metadata session state) :workspace known :local? (or own? (= path known)))))))
 
 (defn recent
   "Returns a lazy sequence of the workspace's saved sessions, newest first."
   [settings]
-  (->> (files settings)
-       (sort-by :updated-at >)
-       (keep (fn [{:keys [id file updated-at]}]
-               (let [{:keys [title model interrupted?]}
-                     (try (last-state file)
-                          (catch Exception _ {:title "[unreadable session]"}))]
-                 (when title
-                   {:id id :model model :title title :updated-at updated-at
-                    :interrupted? (boolean interrupted?)}))))))
+  (->> (files [(storage-directory settings)])
+       (map #(metadata % (summary %)))
+       (filter :title)))
 
-(defn- find-id [settings selector]
-  (if (= :latest selector)
-    (or (:id (first (recent settings)))
-        (throw (ex-info "No saved session in this workspace." {:not-found true})))
-    (let [prefix (str/lower-case selector)
-          [id & others] (when-not (str/blank? prefix)
-                          (filter #(str/starts-with? % prefix) (map :id (files settings))))]
-      (cond
-        (nil? id) (throw (ex-info (str "No session in this workspace matches " (pr-str selector) ".")
-                                  {:not-found true}))
-        others (throw (ex-info (str "More than one session matches " (pr-str selector) ".") {}))
-        :else id))))
+(defn all-recent
+  "Returns a lazy sequence of the saved sessions of all workspaces, newest first,
+  for a person to choose from. Each also has :workspace, the last known directory
+  or nil, and :local?, true if the session started or continued in this one."
+  [settings]
+  (let [describe (global-metadata settings)]
+    (->> (files (stores settings))
+         (map #(describe % (summary %)))
+         (filter :title))))
+
+(defn- id-prefix
+  "Returns the selector in lower case if a session ID can start with it."
+  [selector]
+  (let [prefix (str/lower-case (str selector))
+        blank "00000000-0000-0000-0000-000000000000"]
+    (when (and (<= 1 (count prefix) (count blank))
+               (re-matches #"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+                           (str prefix (subs blank (count prefix)))))
+      prefix)))
+
+(defn- find-file [files selector scope]
+  (let [prefix (id-prefix selector)
+        matches (when prefix (filter #(str/starts-with? (:id %) prefix) files))
+        ids (distinct (map :id matches))]
+    (cond
+      (empty? matches) (throw (ex-info (str "No session" scope " matches " (pr-str selector) ".") {:not-found true}))
+      (next ids) (throw (ex-info (str "More than one session matches " (pr-str selector) ". Use a longer ID: "
+                                      (str/join ", " (take 5 ids))) {}))
+      ;; A copied store. The copies can differ, so a person must choose.
+      (next matches) (throw (ex-info (str "More than one session matches " (pr-str selector) ". Keep one of these files: "
+                                          (str/join ", " (map :file matches))) {}))
+      :else (first matches))))
+
+(defn- find-anywhere [settings selector]
+  (find-file (files (stores settings)) selector ""))
+
+(defn- find-session [{:keys [global-resume?] :as settings} selector]
+  (cond
+    (= :latest selector) (or (first (filter (comp :title summary) (files [(storage-directory settings)])))
+                             (throw (ex-info "No saved session in this workspace." {:not-found true})))
+    global-resume? (find-anywhere settings selector)
+    :else (find-file (files [(storage-directory settings)]) selector " in this workspace")))
+
+(defn locate
+  "Returns the `all-recent` metadata of the one session of any workspace whose ID
+  starts with selector. Takes no lock. The error has :not-found if there is none."
+  [settings selector]
+  (let [session (find-anywhere settings selector)]
+    ((global-metadata settings) session (summary session))))
+
+(defn read-snapshot
+  "Returns the metadata of `locate` with the :messages and other state of the last
+  complete save. Takes no lock and changes no file, so it also reads a session in
+  use. The caller needs a person's consent: the session can be from any workspace."
+  [settings selector]
+  (let [{:keys [id file] :as session} (find-anywhere settings selector)
+        {:keys [state snapshot]} (recover id file)]
+    (merge ((global-metadata settings) session state) snapshot)))
 
 (defn open-session
   "Opens a session for this process only, until close. A nil selector starts a
   session; :latest, an ID, or the start of an ID resumes one from the same
-  workspace. :snapshot holds the last complete save of a resumed session. The
-  error for a session that does not exist has :not-found in its data."
-  ^Closeable [settings selector]
-  (let [dir (store settings)
-        id (if selector (find-id settings selector) (str (random-uuid)))
-        path (io/file dir (str id ".jsonl"))
+  workspace. With :global-resume? an ID can be from any workspace. That session
+  stays in its store, and later saves record this workspace as its directory.
+  :snapshot holds the last complete save of a resumed session. The error for a
+  session that does not exist has :not-found in its data."
+  ^Closeable [{:keys [workspace] :as settings} selector]
+  (let [{:keys [id ^File file]} (if selector
+                                  (find-session settings selector)
+                                  (let [id (str (random-uuid))]
+                                    {:id id :file (io/file (storage-directory settings) (str id ".jsonl"))}))
+        dir (.getParentFile file)
         lock-path (io/file dir (str id ".lock"))]
     (try
-      (run! private-directory! [(.getParentFile dir) dir])
-      (private-file! lock-path)
+      (cond
+        (nil? selector) (private-store! dir)
+        ;; Don't leave a lock file next to a damaged session that had none.
+        (not (.exists lock-path)) (recover id file))
       (let [lock (lock! lock-path id)]
         (try
-          (private-file! path)
-          (let [{:keys [snapshot end]} (if selector (recover id path) {:end 0})]
-            (->Session id snapshot path (RandomAccessFile. path "rw") lock-path lock
+          (let [{:keys [snapshot end]} (if selector (recover id file) {:end 0})]
+            (when selector (private-store! dir))
+            (run! private-file! [lock-path file])
+            (->Session id (.getPath (canonical workspace)) snapshot file (RandomAccessFile. file "rw") lock-path lock
                        (volatile! {:messages (:messages snapshot) :end end})))
           (catch Throwable e (unlock! lock-path lock) (throw e))))
       (catch IOException e
-        (throw (ex-info (str "Unable to open session storage: " e) {} e))))))
+        (throw (storage-error e))))))
 
 (defn fork-state
   "Copy only what could be recovered from a journal in the same workspace.
@@ -267,7 +404,7 @@
   [{:keys [workspace] :as settings} id source]
   (when (and source (or (not= (:workspace source) workspace) (not= id (:id source))))
     (throw (ex-info "No such session in this workspace." {:not-found true})))
-  (let [snapshot (or source (with-open [store (open-session settings id)] (:snapshot store)))]
+  (let [snapshot (or source (with-open [store (open-session (dissoc settings :global-resume?) id)] (:snapshot store)))]
     (-> (select-keys snapshot [:model :effort :pending :interrupted?])
         (assoc :messages (if source (mapv #(with-meta (message %) nil) (:messages source))
                              (:messages snapshot))))))
@@ -284,8 +421,9 @@
 
 (defn save!
   "Replaces the session's saved state. Writes only the messages after the first
-  one that differs from the last save. A session without a prompt has no file."
-  [{:keys [^RandomAccessFile file saved]} {:keys [messages pending interrupted?] :as snapshot}]
+  one that differs from the last save. A session without a prompt has no file.
+  The :workspace of a session that moved replaces the one that opened it."
+  [{:keys [^RandomAccessFile file workspace saved]} {:keys [messages pending interrupted?] :as snapshot}]
   (locking saved
     (let [{:keys [end] previous :messages} @saved
           messages (if (vector? messages) messages (vec messages))
@@ -295,7 +433,8 @@
               (throw (ex-info "A session needs a model, and only user, assistant and tool messages." {})))
           added (mapv message suffix)
           state (assoc (session-fields snapshot) :keep kept :title (title snapshot)
-                       :interrupted? (boolean interrupted?))
+                       :interrupted? (boolean interrupted?)
+                       :workspace (or (:workspace snapshot) workspace))
           data (.getBytes (str (when (seq added) (line added)) (line state)) StandardCharsets/US_ASCII)]
       (when (or (pos? end) (seq messages) pending)
         ;; An interrupt would close a FileChannel. It does not affect these calls.

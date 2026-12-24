@@ -28,6 +28,15 @@
                 :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
                              :code {:type "string"}}}})
 
+(defn tool
+  "Assemble the actual callable names once per turn. Documentation stays
+  available through the runtime instead of being repeated on every call."
+  [functions]
+  (if (seq functions)
+    (update repl-tool :description str "\nBindings: " (str/join " " (keys functions))
+            (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
+    repl-tool))
+
 ;; Models can reason for minutes before the first token, so this limits silence
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
 (def ^:private silence-limit-ms (* 10 60 1000))
@@ -282,14 +291,14 @@
   receive it. That reasoning is valid only after the messages that produced it,
   so a caller that changes or removes earlier messages must remove the metadata
   from the assistant messages that follow."
-  [{:keys [connection model effort emit observe]} messages]
+  [{:keys [connection model effort emit observe tool]} messages]
   (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        turn (with-open [stream (open connection path (body {:model model :effort effort :tool repl-tool} wire))]
+        turn (with-open [stream (open connection path (body {:model model :effort effort :tool (or tool repl-tool)} wire))]
                (let [input (events connection stream)]
                  (decode (if observe (measured-events (:protocol connection) input observe) input)
                          #(when (seq %) (emit %)))))]

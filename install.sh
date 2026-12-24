@@ -60,7 +60,11 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
     clojure -Srepro -P -M:test
     clojure -Srepro -J-Dclojure.compile.path=classes -M:compile -e \
         '(doseq [ns (quote [parensail.main parensail.repl.worker parensail.acp])] (compile ns))
-         (spit ".parensail-install" (System/getProperty "java.home"))'
+         (spit ".parensail-install" (System/getProperty "java.home"))
+         ;; Package the sources as data. As .clj files in the JAR they could load
+         ;; in place of the compiled classes.
+         (require (quote parensail.introspection))
+         (spit "resources/parensail/sources.edn" (pr-str (parensail.introspection/snapshot "src")))'
     jdk=$(cat .parensail-install)
     "$jdk/bin/jar" --create --file parensail.jar -C classes . -C resources .
     mv classes src resources "$stage/"

@@ -3,7 +3,9 @@
   its queue at tool boundaries, but never interrupts a write to apply one."
   (:require [clojure.string :as str]
             [parensail.approval :as approval]
-            [parensail.terminal :as term])
+            [parensail.live :as live]
+            [parensail.terminal :as term]
+            [parensail.views :as views])
   (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
 
 (defn decide! [pending id answer]
@@ -195,13 +197,13 @@
   (.shutdown runner)
   (.awaitTermination runner 5 TimeUnit/SECONDS))
 
-(defn- report! [{:keys [started cells files added removed]} ui]
+(defn- report! [{:keys [started cells files added removed]} ui image]
   (when (pos? cells)
-    (term/note! ui (str "  " (term/elapsed started) " · " cells (if (= 1 cells) " cell" " cells")
-                        (when (seq files) (str " · " (count files) (if (= 1 (count files)) " file" " files")
-                                               " · +" added " −" removed))))))
+    (term/note! ui (str "  " (live/render image #'views/turn-summary
+                                          {:elapsed (term/elapsed started) :cells cells :files (count files)
+                                           :added (or added 0) :removed (or removed 0)})))))
 
-(defn- run-job! [{:keys [ui runner active finish! trace] :as app} generation f]
+(defn- run-job! [{:keys [ui runner active finish! trace current] :as app} generation f]
   (when (locking active
           (when (= generation (:generation @active))
             (swap! active assoc :thread (Thread/currentThread))))
@@ -215,10 +217,15 @@
         (when (:declined (ex-data e)) (.clear (.getQueue ^ThreadPoolExecutor runner)))
         (term/error! ui (ex-message e)))
       (finally
-        (locking active (swap! active dissoc :thread))
-        (finish!)
-        (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
-        (term/finish! ui)))))
+        (try
+          (finish!)
+          (try
+            (when-not (= "quiet" @trace) (report! @(:activity ui) ui (some-> current deref :live)))
+            ;; Esc after the work is done only skips the summary.
+            (catch InterruptedException _))
+          (finally
+            (locking active (swap! active dissoc :thread))
+            (term/finish! ui)))))))
 
 (defn enqueue! [{:keys [ui ^ThreadPoolExecutor runner active] :as app} label kind f]
   (let [generation (:generation @active)]
