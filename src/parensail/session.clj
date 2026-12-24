@@ -106,7 +106,7 @@
         policy (:policy session)
         params (assoc (select-keys settings [:connection :workspace :read-only? :tool-history-chars
                                              :answer-history-chars :executables :guidance :steer!])
-                      :model model :effort effort :operations operations :scratch? (boolean (:scratch-origin settings))
+                      :model model :effort effort :operations operations
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy)
                       :evaluate (partial evaluate-cell session)

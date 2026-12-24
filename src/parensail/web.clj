@@ -29,10 +29,16 @@
   "Returns the servers for mcp/open-session: the configured ones, and Exa when
   :web uses it. Give the mcp/* operations the configured map instead."
   [web mcp]
-  (cond
-    (not= ::exa (:server (provider web mcp))) mcp
-    (contains? mcp ::exa) (throw (ex-info (str "The MCP server name " ::exa " is reserved.") {}))
-    :else (assoc mcp ::exa {:url "https://mcp.exa.ai/mcp"})))
+  (let [exa? (= ::exa (:server (provider web mcp)))
+        key-env (:api-key-env web)]
+    (when (and (some? key-env)
+               (not (and exa? (string? key-env) (re-matches #"[A-Za-z_][A-Za-z_0-9]*" key-env))))
+      (throw (ex-info ":web :api-key-env must name an environment variable for Exa search." {})))
+    (cond
+      (not exa?) mcp
+      (contains? mcp ::exa) (throw (ex-info (str "The MCP server name " ::exa " is reserved.") {}))
+      :else (assoc mcp ::exa (cond-> {:url "https://mcp.exa.ai/mcp"}
+                               key-env (assoc :api-key-env key-env))))))
 
 (defn- clean [text]
   ;; Format characters include bidi controls and invisible tags. Joiners are
@@ -119,7 +125,12 @@
     (when-not (and (int? limit) (<= 1 limit 8))
       (throw (ex-info "Expected a limit from 1 to 8." {})))
     (host/approve! approve {:search query :provider label :limit limit})
-    (let [response (mcp/call clients server tool (arguments query limit))]
+    (let [response (try (mcp/call clients server tool (arguments query limit))
+                        (catch clojure.lang.ExceptionInfo e
+                          (if-let [status (:http-status (ex-data e))]
+                            (throw (ex-info (str label (if (= 429 status) " search rate limit reached" " search failed")
+                                                 " (HTTP " status ").") (ex-data e)))
+                            (throw e))))]
       (when (:error? response)
         (throw (ex-info (str label " search failed: "
                              (clip (one-line (str/join " " (keep :text (:content (redact response))))) 1000))
@@ -161,7 +172,8 @@
   "Returns the web/search operation, or {} when search is off."
   [{:keys [web mcp] :as session}]
   (if-let [{:keys [server label] :as provider} (provider web mcp)]
-    (let [redact (if-let [config (get mcp server)] #(mcp/redact config %) identity)
+    (let [config (if (= ::exa server) web (get mcp server))
+          redact #(mcp/redact config %)
           run (partial search session provider redact)]
       {"web/search"
        {:usage (str "(web/search query [limit]) searches the web with " label ". Returns up to limit (1-8, default 5)"

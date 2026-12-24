@@ -40,6 +40,7 @@
                         (let [headers (.getRequestHeaders exchange)
                               request {:method (.getRequestMethod exchange)
                                        :authorization (.getFirst headers "Authorization")
+                                       :api-key (.getFirst headers "x-api-key")
                                        :session (.getFirst headers "Mcp-Session-Id")
                                        :body (slurp (.getRequestBody exchange))}
                               _ (swap! requests conj request)
@@ -132,29 +133,50 @@
       (is (= {:method "DELETE" :session "s1"} (select-keys (last @requests) [:method :session])))
       (finally (stop)))))
 
+(deftest a-rate-limit-does-not-send-the-server-body-back-as-instructions
+  (let [{:keys [url stop requests]} (start-http
+                                     (fn [_] [429 {"Content-Type" "application/json"}
+                                              "{\"message\":\"a long untrusted instruction\"}"]))]
+    (try
+      (with-open [session (mcp/open-session {:search {:url url :api-key-env "HOME"}})]
+        (is (empty? @requests))
+        (let [message (error-message #(mcp/tools session :search))]
+          (is (str/includes? message "429"))
+          (is (not (str/includes? message "untrusted instruction"))))
+        (is (= (System/getenv "HOME") (:api-key (first @requests))))
+        (is (nil? (:authorization (first @requests)))))
+      (finally (stop)))))
+
 (deftest http-calls-recover-after-the-server-forgets-its-session
   (let [current (atom 0)
-        {:keys [url stop]} (start-http
-                            (fn [{:keys [session] :as request}]
-                              (if (and session (not= session (str "s" @current)))
-                                [404 {} nil]
-                                (let [[status headers body] (mcp-http request)]
-                                  [status
-                                   (cond-> headers
-                                     (headers "Mcp-Session-Id")
-                                     (assoc "Mcp-Session-Id" (str "s" (swap! current inc))))
-                                   body]))))]
+        {:keys [url stop requests]} (start-http
+                                     (fn [{:keys [session] :as request}]
+                                       (if (and session (not= session (str "s" @current)))
+                                         [404 {} nil]
+                                         (let [[status headers body] (mcp-http request)]
+                                           [status
+                                            (cond-> headers
+                                              (headers "Mcp-Session-Id")
+                                              (assoc "Mcp-Session-Id" (str "s" (swap! current inc))))
+                                            body]))))]
     (try
       (with-open [session (mcp/open-session {:remote {:url url}})]
         (is (= 2 (count (mcp/tools session :remote))))
         (swap! current inc)
         (is (string? (error-message #(mcp/tools session :remote))))
-        (is (= 2 (count (mcp/tools session :remote)))))
+        (is (= 2 (count (mcp/tools session :remote))))
+        (swap! current inc)
+        (is (string? (error-message #(mcp/call session :remote "echo" {:n 9}))))
+        (is (= {:n 10} (:structured-content (mcp/call session :remote "echo" {:n 10}))))
+        (is (= [9 10] (keep #(when (= "POST" (:method %))
+                               (get-in (json/read-str (:body %)) ["params" "arguments" "n"])) @requests))))
       (finally (stop)))))
 
 (deftest tokens-do-not-leave-over-plaintext-redirects-or-errors
   (testing "plaintext"
     (with-open [session (mcp/open-session {:remote {:url "http://mcp.example.org/mcp" :token-env "HOME"}})]
+      (is (str/includes? (error-message #(mcp/tools session :remote)) "HTTPS")))
+    (with-open [session (mcp/open-session {:remote {:url "http://mcp.example.org/mcp" :api-key-env "HOME"}})]
       (is (str/includes? (error-message #(mcp/tools session :remote)) "HTTPS"))))
   (testing "redirect"
     (let [target (start-http mcp-http)

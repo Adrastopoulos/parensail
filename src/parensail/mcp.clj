@@ -99,16 +99,17 @@
       (closeGracefully [_] (Mono/fromRunnable #(stop-process process)))
       (unmarshalFrom [_ data type] (.convertValue mapper data ^TypeRef type)))))
 
-(defn- http-transport [{:keys [^String url token-env]}]
+(defn- http-transport [{:keys [^String url token-env api-key-env]}]
   ;; The transport's HTTP client does not follow redirects, so the token stays here.
   (let [uri (URI/create url)
         request (HttpRequest/newBuilder)]
-    (when token-env
+    (when (or token-env api-key-env)
       (when-not (or (= "https" (.getScheme uri))
                     (and (= "http" (.getScheme uri))
                          (#{"localhost" "127.0.0.1" "[::1]"} (.getHost uri))))
-        (throw (ex-info "Use an HTTPS or loopback address with a token." {})))
-      (.header request "Authorization" (str "Bearer " (host-env token-env))))
+        (throw (ex-info "Use an HTTPS or loopback address with credentials." {})))
+      (when token-env (.header request "Authorization" (str "Bearer " (host-env token-env))))
+      (when api-key-env (.header request "x-api-key" (host-env api-key-env))))
     (-> (HttpClientStreamableHttpTransport/builder url)
         (.endpoint url)
         (.requestBuilder request)
@@ -139,8 +140,9 @@
                              (first (reset-vals! connections nil)))))))
 
 (defn open-session
-  "Takes a map of server keyword to {:command :args :env} or {:url :token-env}.
-  :env maps a server variable to the name of ours. :token-env names a bearer token's."
+  "Takes a map of server keyword to a stdio command or HTTP URL. :env maps a
+  subprocess variable to one of ours. HTTP :token-env and :api-key-env name the
+  environment variables for a bearer token and an x-api-key header respectively."
   [servers]
   (->Session servers (atom {})))
 
@@ -159,8 +161,8 @@
 (defn redact
   "Remove configured environment values before an MCP response leaves the host,
   including after parsing a structured result embedded in a text block."
-  [{:keys [token-env env]} response]
-  (let [values (->> (cond-> (vals env) token-env (conj token-env))
+  [{:keys [token-env api-key-env env]} response]
+  (let [values (->> (cond-> (vals env) token-env (conj token-env) api-key-env (conj api-key-env))
                     (keep #(System/getenv %)) (remove str/blank?) (sort-by count >))]
     (if (seq values)
       (walk/postwalk (fn [x]
@@ -174,21 +176,28 @@
         message (cond (instance? TimeoutException cause) "The server did not answer in time."
                       (ex-message cause) (ex-message cause)
                       :else (.getSimpleName (class cause)))
-        message (redact config message)]
+        ;; The SDK's streamable HTTP transport puts the status only in this
+        ;; prefix. Never derive it from arbitrary JSON or server instructions.
+        status (when (:url config)
+                 (some-> (re-find #"^Received unexpected status code: (\d{3})(?:,|$)" message) second parse-long))
+        message (if (= 429 status) "HTTP 429 (rate limited)." (redact config message))]
     ;; The cause can hold the request headers, so do not attach it.
     (ex-info (str "MCP server " server ": " (subs message 0 (min 4000 (count message))))
-             {:server server})))
+             (cond-> {:server server} status (assoc :http-status status)))))
 
 (defn- request [{:keys [servers connections]} server send]
   (let [config (or (get servers server)
                    (throw (ex-info (str "Unknown MCP server: " server) {})))]
     (try
-      (let [{:keys [^McpAsyncClient client ended] :as connection} (connection connections server config)]
+      (let [{:keys [^McpAsyncClient client ended] :as connection} (connection connections server config)
+            initialized? (.isInitialized client)]
         (try
           (->edn (.block (^[Iterable] Mono/firstWithSignal [(send client) ended])))
           (catch Exception e
-            ;; The SDK cannot repeat a failed handshake on the same transport.
-            (when (or (::ended (ex-data e)) (not (.isInitialized client)))
+            ;; A failed initial handshake needs a fresh transport. For an
+            ;; expired session the SDK already owns re-initialization; closing
+            ;; it here races that handshake. Never replay the failed request.
+            (when (or (::ended (ex-data e)) (and (not initialized?) (not (.isInitialized client))))
               (discard connections server connection))
             (throw e))))
       (catch Exception e
