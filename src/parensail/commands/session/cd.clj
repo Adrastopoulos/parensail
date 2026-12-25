@@ -1,6 +1,5 @@
 (ns parensail.commands.session.cd
-  (:require [clojure.string :as str]
-            [parensail.workspace :as workspace]))
+  (:require [clojure.string :as str]))
 
 (def command
   {:repl? true :args "DIR" :required? true :lane :idle
@@ -14,7 +13,4 @@
                                   :when (and (or (not (str/starts-with? name ".")) (str/starts-with? partial "."))
                                              (str/starts-with? (str/lower-case name) partial))]
                               [(str prefix name "/") nil {:replace-argument? true :directory? true}])))))
-   :run (fn [{:keys [settings change-directory! say]} path]
-          (if-let [options (workspace/change settings path)]
-            (change-directory! options)
-            (say "Already in this workspace.")))})
+   :run (fn [{:keys [change-directory!]} path] (change-directory! path))})

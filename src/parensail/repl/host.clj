@@ -27,9 +27,9 @@
       worker
       (catch Exception e (.close worker) (throw e)))))
 
-(defn- receive [output timeout-ms]
+(defn- receive [output]
   (let [response (future (try (wire/receive! output) (catch EOFException _ ::closed)))
-        message (deref response timeout-ms ::timeout)]
+        message (deref response 120000 ::timeout)]
     (case message
       ::timeout (throw (ex-info "REPL timed out. Restarting without previous bindings." {:reset-worker true}))
       ::closed (throw (ex-info "REPL process exited. Restarting without previous bindings." {:reset-worker true}))
@@ -66,7 +66,7 @@
 (defn- exchange [{:keys [input output operations event!]} kind code on-error]
   (wire/send! input [kind code])
   (loop []
-    (let [[op payload] (receive output (if (= kind "live") (if (= "define" (first code)) 10000 2000) 120000))]
+    (let [[op payload] (receive output)]
       (case op
         "result" (if (string? payload) payload (throw (ex-info "Malformed REPL result." {})))
         "error" (on-error payload)

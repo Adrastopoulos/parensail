@@ -1,14 +1,11 @@
 (ns parensail.workbench
-  "Session-local sources for the composer. Painting a frame performs no I/O."
+  "What the status line shows. Painting a frame performs no I/O."
   (:require [parensail.config :as config]
-            [parensail.project :as project]
-            [parensail.provider :as provider]
-            [parensail.ribbon :as ribbon]
-            [parensail.runtime :as runtime])
+            [parensail.ribbon :as ribbon])
   (:import [java.util.concurrent ArrayBlockingQueue ThreadPoolExecutor
             ThreadPoolExecutor$DiscardPolicy TimeUnit]))
 
-(defn- workspace-info [initial refresh!]
+(defn- workspace-info [initial read-status refresh!]
   ;; Each job reads the current worktree, not a snapshot of the triggering
   ;; edit. Keep exactly one pending read if edits arrive during an inspection.
   (let [worker (ThreadPoolExecutor. 0 1 1 TimeUnit/SECONDS (ArrayBlockingQueue. 1)
@@ -17,30 +14,32 @@
         read! (fn []
                 (try
                   (let [{:keys [workspace] :as before} @status
-                        after (merge (select-keys before [:workspace :dir]) (project/status workspace))]
+                        after (merge (select-keys before [:workspace :dir]) (read-status workspace))]
                     (when (and (not (.isShutdown worker)) (not= before after)
                                (compare-and-set! status before after))
                       (refresh!)))
+                  (catch clojure.lang.ExceptionInfo _)
                   (catch InterruptedException _ (.interrupt (Thread/currentThread)))))]
     {:state status
      :refresh! (fn [dir]
                  (when-not (= dir (:workspace @status))
                    (reset! status {:workspace dir :dir (ribbon/path dir)}))
                  (.execute worker read!))
-     ;; shutdownNow only requests cancellation. Join the process and pipe readers
-     ;; before the launcher shuts down Clojure's future executor.
+     ;; shutdownNow only requests cancellation. Join the running read.
      :close! #(do (.shutdownNow worker) (.close worker))}))
 
-(defn- model-info [connection]
+(defn- model-info [catalog]
   (try
-    (let [models (provider/catalog connection)]
+    (let [models (catalog)]
       {:ids (mapv :id models) :windows (into {} (map (juxt :id :context-window)) models)})
     (catch clojure.lang.ExceptionInfo e {:error e})))
 
-(defn open [{:keys [connection workspace] :as settings} current refresh!]
-  (let [direct? (= :repl (:action settings))
-        repository (workspace-info workspace refresh!)
-        build (runtime/info)
+(defn open
+  "session is an atom with the open session. status reads the Git state of a
+  directory, and catalog lists the models."
+  [{:keys [session direct? refresh! status catalog]}]
+  (let [workspace #(get-in @session [:settings :workspace])
+        repository (workspace-info (workspace) status refresh!)
         closed? (atom false)
         entries (atom nil)
         flight (atom nil)
@@ -52,12 +51,12 @@
                              (or (not @flight) (and explicit? (:error @entries))))
                     (reset! entries nil)
                     (reset! flight
-                            (future (reset! entries (model-info connection))
+                            (future (reset! entries (model-info catalog))
                                     (when-not @closed? (refresh!)))))
                   @flight))
-        capacity #(or (config/context-window settings %) (get-in @entries [:windows %]))]
+        capacity #(or (config/context-window (:settings @session) %) (get-in @entries [:windows %]) (get-in @session [:windows %]))]
     {:view (fn []
-             (when-let [{:keys [id state store policy settings]} @current]
+             (when-let [{:keys [id state store policy settings build]} @session]
                (let [{:keys [model effort usage running-effort previous-input interrupted? projection]} @state]
                  (assoc @(:state repository) :scratch? (boolean (:scratch-origin settings))
                         :session (when (and id store) (subs id 0 8)) :build build
@@ -66,10 +65,10 @@
                         :omitted (+ (:omitted-rounds projection 0) (:omitted-answers projection 0))
                         :mode (:mode @policy) :direct? direct? :unsaved? (and (not direct?) (not store))
                         :interrupted? (and interrupted? (not running-effort))))))
-     :workspace! #((:refresh! repository) (or (get-in @current [:settings :workspace]) workspace))
+     :workspace! #((:refresh! repository) (workspace))
      :window capacity
      :discover! (fn []
-                  (when (and connection (not @closed?) (not (capacity (:model @(:state @current)))))
+                  (when (and (not direct?) (not @closed?) (not (capacity (:model @(:state @session)))))
                     (load! false)))
      :models (fn [] (load! false) (:ids @entries))
      :list! (fn []

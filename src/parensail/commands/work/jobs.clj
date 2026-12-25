@@ -1,11 +1,13 @@
 (ns parensail.commands.work.jobs
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [parensail.client :as client]))
 
 (def command
   {:help "Show reviewer status"
-   :run (fn [{:keys [session say]} _]
-          (let [jobs @(:jobs session)]
+   :run (fn [{:keys [say]} _]
+          (client/call! :refresh)
+          (let [jobs @(:jobs @client/current)]
             (say (if (empty? jobs) "No reviewers."
-                     (str/join "\n" (for [[id {:keys [model task job]}] jobs]
-                                      (str (subs id 0 8) "  " (if (realized? job) "done" "running")
+                     (str/join "\n" (for [[id {:keys [model task done?]}] jobs]
+                                      (str (subs id 0 8) "  " (if done? "done" "running")
                                            "  " model "  " task)))))))})

@@ -1,6 +1,6 @@
 (ns parensail.commands.chat.history
   (:require [clojure.string :as str]
-            [parensail.history :as history]
+            [parensail.client :as client]
             [parensail.recall :as recall]
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
@@ -23,7 +23,7 @@
           (if-not (:save? settings)
             (say "Session history is disabled.")
             (let [[selector query] (str/split arg #"\s+" 2)
-                  {:keys [id messages]} (history/read-snapshot settings selector)
+                  {:keys [id messages]} (client/read-chat selector)
                   items (select-messages messages query)]
               (if (seq items)
                 (term/browse! ui (str "Chat " (subs id 0 8) " · local only")

@@ -24,12 +24,9 @@
       (str/starts-with? line "/") (str/split line #"\s+" 2)
       :else [nil input])))
 
-(defn- menu [registry pending]
-  (remove #(and (:approval? %) (not pending)) (vals registry)))
-
 (defn help [registry topic]
   (if (str/blank? topic)
-    (let [sections (group-by :section (menu registry false))]
+    (let [sections (group-by :section (vals registry))]
       (str/join "\n" (for [[section commands] (sort-by first sections)]
                        (format "%-9s %s" section (str/join "  " (map :name commands))))))
     (let [key (str "/" (str/replace-first (str/trim topic) #"^/" ""))]
@@ -40,13 +37,13 @@
 (defn matching [prefix values]
   (for [value values :when (str/starts-with? value prefix)] [value nil]))
 
-(defn completions [registry input {:keys [pending files] :as options}]
+(defn completions [registry input {:keys [files] :as options}]
   (if-let [{:keys [query]} (when files (mention/active input))]
     (mention/options query (files))
     (when (and (str/starts-with? input "/") (not (str/includes? input "\n")))
       (let [[command arg] (str/split input #"\s+" 2)]
         (if (nil? arg)
-          (for [{:keys [name help required? args]} (menu registry pending) :when (str/starts-with? name command)]
+          (for [{:keys [name help required? args]} (vals registry) :when (str/starts-with? name command)]
             (cond-> [name help]
               required? (conj {:required? true :label (str name " " args)})))
           (when-let [suggest (:suggest (registry command))]

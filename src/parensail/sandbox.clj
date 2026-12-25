@@ -223,6 +223,17 @@
   (builder jdk {:read-only? true} scratch
            ["/bin/sh" "-c" "chmod -R u+rwx \"$HOME\"; rm -rf \"$HOME\""]))
 
+(defn launch-image
+  "Starts the live image. It can read only the application and the JDK. It has no
+  workspace, credentials, writable directory or network."
+  ^Process []
+  (let [cache (System/getProperty "parensail.image-cache")
+        command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
+                         "-Dorg.jline.utils.disableAlternateCharset=true"]
+                        (when cache ["-Xlog:all=off:stdout" "-Xlog:all=off:stderr" (str "-XX:AOTCache=" cache)])
+                        ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.main"])]
+    (.start ^ProcessBuilder (builder jdk {:read-only? true :read-paths (cond-> classpath cache (conj cache))} nil command))))
+
 (defn launch
   "Starts a worker. Validate :read-paths with read-path and :executables with executable."
   [dir access]

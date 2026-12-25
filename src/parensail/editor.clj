@@ -5,12 +5,12 @@
             [parensail.draft :as draft]
             [parensail.mention :as mention])
   (:import [org.jline.keymap KeyMap]
-           [org.jline.reader Highlighter LineReader LineReader$Option Reference Widget]
-           [org.jline.reader.impl DefaultHighlighter LineReaderImpl]
+           [org.jline.reader LineReader LineReader$Option Reference Widget]
+           [org.jline.reader.impl LineReaderImpl]
            [org.jline.reader.impl.history DefaultHistory]
-           [org.jline.terminal MouseEvent$Button Terminal]
+           [org.jline.terminal MouseEvent$Button Terminal Terminal$Signal]
            [org.jline.terminal.impl MouseSupport]
-           [org.jline.utils AttributedString AttributedStringBuilder AttributedStyle]))
+           [org.jline.utils AttributedString AttributedStyle]))
 
 (defn- choices [suggest line]
   (when (or (str/starts-with? line "/") (str/includes? line "@"))
@@ -50,17 +50,6 @@
                     (AttributedString. (str (if (= index i) "› " "  ") (row width (nth options i)))
                                        ^AttributedStyle (if (= index i) accent plain)))
                   (range start (min (count options) (+ start limit))))))))))
-
-(defn- decorate [options]
-  (let [base (DefaultHighlighter.)]
-    (reify Highlighter
-      (highlight [_ reader line]
-        (let [source (.highlight base reader line)]
-          (if-let [rows (when (.isReading reader) (options reader))]
-            (let [out (doto (AttributedStringBuilder.) (.append source))]
-              (doseq [^AttributedString row rows] (.append out "\n") (.append out row))
-              (.toAttributedString out))
-            source))))))
 
 (defn- bind! [^KeyMap keys sequences f]
   (.bind keys (reify Widget (apply [_] (f) true)) ^Iterable sequences))
@@ -166,7 +155,7 @@
   (bind! keys ["\033c"] #(shortcut! :copy))
   (bind! keys ["\014"] #(shortcut! :repaint))
   (bind! keys ["\033[1;5B" "\033[1;5F"] #(shortcut! :live))
-  (bind! keys ["\003"] #(if @finding? (shortcut! :interrupt) (.callWidget reader LineReader/SEND_BREAK)))
+  (bind! keys ["\003"] #(if @finding? (shortcut! :interrupt) (.raise (.getTerminal reader) Terminal$Signal/INT)))
   (bind! keys (vec (MouseSupport/keys (.getTerminal reader)))
          #(let [event (.readMouseEvent reader)
                 button (.getButton event)]
@@ -175,25 +164,39 @@
               (= button MouseEvent$Button/WheelDown) (shortcut! :down)
               (= button MouseEvent$Button/Button1) (point! event)))))
 
-(defn create [^Terminal terminal suggest decide! shortcut! {:keys [screen draw! point!]}]
+(defn bind-keys!
+  "Installs every key of a reader from `create`. Safe to repeat: a new
+  definition of a function here takes effect after the next call."
+  [^LineReaderImpl reader {:keys [suggest shortcut! selected screen point!]}]
+  (let [^KeyMap keys (.get (.getKeyMaps reader) LineReader/MAIN)]
+    (navigation! reader keys suggest selected shortcut! (:caret screen))
+    (doseq [[key action] {"C" LineReader/FORWARD_CHAR "D" LineReader/BACKWARD_CHAR}]
+      (.bind keys (Reference. action) ^Iterable [(str "\033[" key) (str "\033O" key)]))
+    (bind! keys ["\033\r" "\033\n" "\033[13;2u" "\033[27;2;13~" "\n"]
+           #(.write (.getBuffer reader) "\n"))
+    ;; A pasted string is inserted as text by JLine, never interpreted as a chord.
+    (bind! keys ["\017"] #(shortcut! :inspect))
+    (bind! keys ["\024"] #(shortcut! :trace))
+    (bind! keys ["\033[Z"] #(shortcut! :effort))
+    (screen-keys! reader keys shortcut! point! (:draft screen))))
+
+(defn create
+  "Returns a line reader that draws through :draw!, with its :bindings."
+  [^Terminal terminal suggest shortcut! {:keys [screen draw! point!]}]
   (let [selected (volatile! nil)
         finding? (:draft screen)
         visible (fn [line]
-                  (when-not (or (and finding? @finding?) (= (:dismissed @selected) line))
+                  (when-not (or @finding? (= (:dismissed @selected) line))
                     (when (:dismissed @selected) (vreset! selected nil))
                     (suggest line)))
-        options (partial menu terminal visible selected)
+        bindings {:suggest visible :shortcut! shortcut! :selected selected :screen screen :point! point!}
+        ;; JLine calls redisplay while holding its reader lock, also for
+        ;; incremental history search. Don't paint the erased draft between reads.
         ^LineReaderImpl reader
-        (if screen
-          ;; JLine calls redisplay while holding its reader lock, also for
-          ;; incremental history search. Don't paint the erased draft between
-          ;; reads. Its normal cleanup still restores paste/keypad/mouse modes.
-          (proxy [LineReaderImpl] [terminal "Parensail"]
-            (redisplay
-              ([] (draw! (options this)) true)
-              ([flush?] (when flush? (draw! (options this))))))
-          (doto (LineReaderImpl. terminal "Parensail") (.setHighlighter (decorate options))))
-        ^KeyMap keys (.get (.getKeyMaps reader) LineReader/MAIN)]
+        (proxy [LineReaderImpl] [terminal "Parensail"]
+          (redisplay
+            ([] (draw! (menu terminal visible selected this)) true)
+            ([flush?] (when flush? (draw! (menu terminal visible selected this))))))]
     (doto reader
       (.setOpt LineReader$Option/DISABLE_EVENT_EXPANSION)
       (.setOpt LineReader$Option/ERASE_LINE_ON_FINISH)
@@ -202,19 +205,7 @@
       (.setOpt LineReader$Option/BRACKETED_PASTE)
       (.setVariable LineReader/SECONDARY_PROMPT_PATTERN "  ")
       (.setVariable LineReader/BELL_STYLE "none")
+      ;; Leave JLine's MOUSE option off. The core alone controls mouse reports.
       (.setVariable LineReader/AMBIGUOUS_BINDING (int 100)))
-    (navigation! reader keys visible selected shortcut! (:caret screen))
-    (doseq [[key action] {"C" LineReader/FORWARD_CHAR "D" LineReader/BACKWARD_CHAR}]
-      (.bind keys (Reference. action) ^Iterable [(str "\033[" key) (str "\033O" key)]))
-    (bind! keys ["\033\r" "\033\n" "\033[13;2u" "\033[27;2;13~" "\n"]
-           #(.write (.getBuffer reader) "\n"))
-    ;; A pasted string is inserted as text by JLine, never interpreted as a chord.
-    (doseq [[key choice] {"y" true "n" false "a" :session}]
-      (bind! keys [(str "\033" key)] #(decide! choice)))
-    (bind! keys ["\017"] #(shortcut! :inspect))
-    (bind! keys ["\024"] #(shortcut! :trace))
-    (bind! keys ["\033[Z"] #(shortcut! :effort))
-    ;; Leave JLine's MOUSE option off: the terminal then selects text itself.
-    ;; Opt-in reports start in screen/track!, with the drag events it lacks.
-    (when screen (screen-keys! reader keys shortcut! point! finding?))
-    reader))
+    (bind-keys! reader bindings)
+    {:reader reader :bindings bindings}))

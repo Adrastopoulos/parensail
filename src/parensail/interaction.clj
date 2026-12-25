@@ -1,40 +1,12 @@
 (ns parensail.interaction
-  "JLine is the only input reader. The serial worker can take corrections from
-  its queue at tool boundaries, but never interrupts a write to apply one."
+  "Runs one job at a time beside the editor, and shows what each job reports.
+  A running agent takes corrections from the queue at tool boundaries, but a
+  correction never interrupts a write."
   (:require [clojure.string :as str]
-            [parensail.approval :as approval]
-            [parensail.live :as live]
+            [parensail.client :as client]
             [parensail.terminal :as term]
             [parensail.views :as views])
   (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
-
-(defn decide! [pending id answer]
-  (when-let [{:keys [token decision action] :as request} @pending]
-    (when (and (or (nil? id) (= id token))
-               (or (not= answer :session) (approval/reusable? action))
-               (compare-and-set! pending request nil))
-      (deliver decision answer)
-      true)))
-
-(defn- redirect! [pending queue]
-  ;; A correction never authorizes a request. Check both when the request
-  ;; appears and when a message arrives so neither can miss the other.
-  (when-let [{:keys [action token]} @pending]
-    (when (and (not (:operator? action)) (= :steer (:kind (.peek ^LinkedBlockingQueue queue))))
-      (decide! pending token :redirect))))
-
-(defn- ask! [ui pending queue action]
-  (let [token (subs (str (random-uuid)) 0 4)
-        request {:token token :decision (promise) :action action}]
-    (reset! pending request)
-    (try
-      (redirect! pending queue)
-      (case (if (realized? (:decision request)) @(:decision request) (term/await-approval! ui request))
-        :redirect (throw (ex-info "Not run. The user redirected the task." {:redirected true}))
-        :skip (throw (ex-info "Skipped by the user. Continue without this action." {}))
-        false (if (:operator? action) (throw (ex-info "Page read declined." {})) false)
-        @(:decision request))
-      (finally (compare-and-set! pending request nil)))))
 
 (defn- preview-result [ui text]
   (when-not (or (#{"nil" "\"\""} text) (str/blank? text))
@@ -54,114 +26,127 @@
                    :since-edit? (boolean (:path item)))
       trim? (update :omitted (fnil inc 0)))))
 
+(defn finish!
+  "Ends the reply that is being shown, if any."
+  [{:keys [partial]}]
+  (when-let [flush @partial] (vreset! partial nil) (flush nil)))
+
+(defn handle-event!
+  "Shows one event of the running job. Called for each event by name, so a new
+  definition applies to the next one."
+  [{:keys [ui trace partial cells cell receipt command reported?] :as events}
+   {:keys [type code title text error? action args exit out] :as event}]
+  (when-not (#{:delta :output :usage} type) (finish! events))
+  (let [compact? (= "compact" @trace)
+        full? (= "full" @trace)]
+    (when (and compact? (:title @cell) (not @reported?) (#{:command :edit :sources} type))
+      (term/cell! ui (:title @cell) (:code @cell)))
+    (case type
+      :delta (do (when-not @partial
+                   (term/status! ui "Writing")
+                   (vreset! partial (term/stream ui)))
+                 (@partial text))
+      ;; The composer shows input, not each increment of generated tokens.
+      :usage (when (and (:input event) (not= (:input event) (:input @(:activity ui))))
+               (swap! (:activity ui) #(when % (assoc % :input (:input event))))
+               (term/refresh! ui))
+      :cell (do (vreset! cell {:code code :title title})
+                (vreset! reported? false)
+                (cond full? (do (when title (term/note! ui title)) (term/message! ui (str "  clj  " code)))
+                      (and compact? (not title)) (term/cell! ui nil code)))
+      :edit (do (vreset! reported? true)
+                (swap! receipt record-event (select-keys event [:path :line :added :removed]))
+                (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
+                                           (update :added (fnil + 0) (:added event))
+                                           (update :removed (fnil + 0) (:removed event))))
+                (when (or compact? full?) (term/change! ui event)))
+      :command (let [label (str/join " " args)]
+                 (vreset! command (term/compact-label label 240))
+                 (term/status! ui (str "Running " (first args)))
+                 (when compact? (term/trace! ui "    $  " label)))
+      :output (when-not (= "quiet" @trace) (term/progress! ui text))
+      :sources (do (vreset! reported? true)
+                   (when (or (nil? @cell) (not= "quiet" @trace))
+                     (term/sources! ui (:sources event) (nil? @cell))))
+      :exit (do (vreset! reported? true)
+                (swap! receipt record-event {:exit exit :command @command})
+                (vreset! command nil)
+                (when compact?
+                  (term/command-result! ui exit
+                                        (if (and (not (zero? exit)) (:workspace event))
+                                          (str/replace out (str (:workspace event) "/") "")
+                                          out))))
+      :result (let [{:keys [code running? title]} @cell]
+                (vreset! cell nil)
+                (when-not error?
+                  (when running? (swap! cells remember {:code code :result text}))
+                  (cond
+                    full? (term/message! ui (str "    →  " text))
+                    (and compact? (str/starts-with? text "Error:"))
+                    (do (when (and title (not @reported?)) (term/cell! ui title code))
+                        (preview-result ui text))
+                    (and compact? (not @reported?))
+                    (if title (term/completed! ui title code text) (preview-result ui text)))))
+      :host (term/status! ui (cond (:outside-sandbox action) "Host command"
+                                   (:search action) (str "Searching " (:provider action))
+                                   (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
+      :notice (term/note! ui text)
+      :status (do
+                ;; Only model evaluations have a preceding proposal.
+                (when (and (= text "Evaluating") @cell (not (:running? @cell)))
+                  (vswap! cell assoc :running? true)
+                  (swap! (:activity ui) update :cells inc))
+                (term/status! ui (cond
+                                   (and compact? title) (str "Preparing · " title)
+                                   (and compact? (= text "Evaluating") (:title @cell)) (:title @cell)
+                                   :else text)))
+      nil)))
+
 (defn events [ui verbose]
-  (let [trace (atom (if verbose "full" "compact"))
-        partial (volatile! nil)
-        cells (atom [])
-        cell (volatile! nil)
-        receipt (atom {})
-        command (volatile! nil)
-        reported? (volatile! false)
-        finish (fn [] (when-let [flush @partial] (vreset! partial nil) (flush nil)))]
-    {:trace trace :cells cells :receipt receipt :finish! finish
-     :event!
-     (fn [{:keys [type code title text error? action args exit out] :as event}]
-       (when-not (#{:delta :output :usage} type) (finish))
-       (let [compact? (= "compact" @trace)
-             full? (= "full" @trace)]
-         (when (and compact? (:title @cell) (not @reported?) (#{:command :edit :sources} type))
-           (term/cell! ui (:title @cell) (:code @cell)))
-         (case type
-           :delta (do (when-not @partial
-                        (term/status! ui "Writing")
-                        (vreset! partial (term/stream ui)))
-                      (@partial text))
-           ;; The composer shows input, not each increment of generated tokens.
-           :usage (when (and (:input event) (not= (:input event) (:input @(:activity ui))))
-                    (swap! (:activity ui) #(when % (assoc % :input (:input event))))
-                    (term/refresh! ui))
-           :cell (do (vreset! cell {:code code :title title})
-                     (vreset! reported? false)
-                     (cond full? (do (when title (term/note! ui title)) (term/message! ui (str "  clj  " code)))
-                           (and compact? (not title)) (term/cell! ui nil code)))
-           :edit (do (vreset! reported? true)
-                     (swap! receipt record-event (select-keys event [:path :line :added :removed]))
-                     (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
-                                                (update :added (fnil + 0) (:added event))
-                                                (update :removed (fnil + 0) (:removed event))))
-                     (when (or compact? full?) (term/change! ui event)))
-           :command (let [label (str/join " " args)]
-                      (vreset! command (term/compact-label label 240))
-                      (term/status! ui (str "Running " (first args)))
-                      (when compact? (term/trace! ui "    $  " label)))
-           :output (when-not (= "quiet" @trace) (term/progress! ui text))
-           :sources (do (vreset! reported? true)
-                        (when (or (nil? @cell) (not= "quiet" @trace))
-                          (term/sources! ui (:sources event) (nil? @cell))))
-           :exit (do (vreset! reported? true)
-                     (swap! receipt record-event {:exit exit :command @command})
-                     (vreset! command nil)
-                     (when compact?
-                       (term/command-result! ui exit
-                                             (if (and (not (zero? exit)) (:workspace event))
-                                               (str/replace out (str (:workspace event) "/") "")
-                                               out))))
-           :result (let [{:keys [code running? title]} @cell]
-                     (vreset! cell nil)
-                     (when-not error?
-                       (when running? (swap! cells remember {:code code :result text}))
-                       (cond
-                         full? (term/message! ui (str "    →  " text))
-                         (and compact? (str/starts-with? text "Error:"))
-                         (do (when (and title (not @reported?)) (term/cell! ui title code))
-                             (preview-result ui text))
-                         (and compact? (not @reported?))
-                         (if title (term/completed! ui title code text) (preview-result ui text)))))
-           :host (term/status! ui (cond (:outside-sandbox action) "Host command"
-                                        (:search action) (str "Searching " (:provider action))
-                                        (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
-           :notice (term/note! ui text)
-           :status (do
-                     ;; Only model evaluations have a preceding proposal.
-                     (when (and (= text "Evaluating") @cell (not (:running? @cell)))
-                       (vswap! cell assoc :running? true)
-                       (swap! (:activity ui) update :cells inc))
-                     (term/status! ui (cond
-                                        (and compact? title) (str "Preparing · " title)
-                                        (and compact? (= text "Evaluating") (:title @cell)) (:title @cell)
-                                        :else text))))))}))
+  (let [state {:ui ui :trace (atom (if verbose "full" "compact")) :partial (volatile! nil) :cells (atom [])
+               :cell (volatile! nil) :receipt (atom {}) :command (volatile! nil) :reported? (volatile! false)}]
+    (assoc state :event! #(handle-event! state %))))
 
 (defrecord Task [label kind f]
   Runnable
   (run [_] (f)))
 
-(defn- follow-ups [queue]
+(defn queue [{:keys [^ThreadPoolExecutor runner]}]
+  (.getQueue runner))
+
+(defn steer!
+  "Takes the corrections that the person sent since the agent's last action."
+  [app]
   ;; Only consume ordinary prompts before the next explicitly queued task.
   ;; If the model is already finishing, the executor runs them as new turns.
-  (loop [parts []]
-    (let [item (.peek ^LinkedBlockingQueue queue)]
-      (if (and (= :steer (:kind item)) (.remove ^LinkedBlockingQueue queue item))
-        (recur (conj parts (:label item)))
-        (when (seq parts) (str/join "\n\n" parts))))))
+  (let [^LinkedBlockingQueue items (queue app)]
+    (loop [parts []]
+      (let [item (.peek items)]
+        (if (and (= :steer (:kind item)) (.remove items item))
+          (recur (conj parts (:label item)))
+          (when (seq parts) (str/join "\n\n" parts)))))))
 
-(defn begin [ui pending {:keys [verbose trace]}]
-  (let [queue (LinkedBlockingQueue.)
-        executor (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS queue (.factory (Thread/ofVirtual)))
+(defn begin [ui {:keys [verbose trace]}]
+  (let [executor (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS (LinkedBlockingQueue.) (.factory (Thread/ofVirtual)))
         ticker (Thread/startVirtualThread
                 (fn []
                   (try (while (not (.isShutdown executor))
-                         (Thread/sleep (if (and (:screen ui) @(:activity ui)) 160 500))
+                         (Thread/sleep (if @(:activity ui) 160 500))
                          (term/tick! ui))
                        (catch InterruptedException _))))
         client (events ui verbose)]
     (when trace (reset! (:trace client) trace))
-    (assoc client :ui ui :runner executor :ticker ticker :active (atom {:generation 0})
-           :inspection (atom nil)
-           :pending pending :approve (partial ask! ui pending queue)
-           :steer! #(follow-ups queue))))
+    (assoc client :runner executor :ticker ticker :active (atom {:generation 0}) :inspection (atom nil))))
 
-(defn queue [{:keys [^ThreadPoolExecutor runner]}]
-  (.getQueue runner))
+(defn- withdraw-for-correction!
+  "A correction never authorizes a request. It ends one that is still open."
+  [{:keys [ui] :as app}]
+  (when (and (:paused @(:activity ui)) (= :steer (:kind (.peek ^LinkedBlockingQueue (queue app)))))
+    (client/tell! :withdraw :redirect)))
+
+(defn pause! [{:keys [ui] :as app} on?]
+  (term/pause! ui on?)
+  (when on? (withdraw-for-correction! app)))
 
 (defn dequeue! [app]
   ;; A task already taken by the runner can no longer be edited. A successful
@@ -181,15 +166,16 @@
                                   (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))))
   nil)
 
-(defn stop! [{:keys [^ThreadPoolExecutor runner active inspection current]}]
+(defn stop! [{:keys [^ThreadPoolExecutor runner active inspection]}]
   (when-let [pending @inspection] (future-cancel pending))
   (locking active
     ;; The executor may already have taken a task which hasn't yet registered
     ;; its thread. Invalidate those tasks as well as clearing the pending queue.
     (swap! active update :generation inc)
     (.clear (.getQueue runner))
-    (when-let [^Thread thread (:thread @active)] (.interrupt thread))
-    (when-let [cancel! (some-> current deref :cancel-reviews!)] (cancel!))))
+    (when-let [^Thread thread (:thread @active)] (.interrupt thread)))
+  (when (seq (some-> @client/current :jobs deref)) (client/call! :cancel-reviews))
+  nil)
 
 (defn close! [{:keys [^ThreadPoolExecutor runner ^Thread ticker] :as app}]
   (.interrupt ticker)
@@ -197,13 +183,12 @@
   (.shutdown runner)
   (.awaitTermination runner 5 TimeUnit/SECONDS))
 
-(defn- report! [{:keys [started cells files added removed]} ui image]
+(defn- report! [{:keys [started cells files added removed]} ui]
   (when (pos? cells)
-    (term/note! ui (str "  " (live/render image #'views/turn-summary
-                                          {:elapsed (term/elapsed started) :cells cells :files (count files)
-                                           :added (or added 0) :removed (or removed 0)})))))
+    (term/note! ui (str "  " (views/turn-summary {:elapsed (term/elapsed started) :cells cells :files (count files)
+                                                  :added (or added 0) :removed (or removed 0)})))))
 
-(defn- run-job! [{:keys [ui runner active finish! trace current] :as app} generation f]
+(defn- run-job! [{:keys [ui runner active trace] :as app} generation f]
   (when (locking active
           (when (= generation (:generation @active))
             (swap! active assoc :thread (Thread/currentThread))))
@@ -211,18 +196,17 @@
     (try
       (f)
       (catch InterruptedException _
-        (finish!) (term/note! ui "Stopped."))
+        (finish! app) (term/note! ui "Stopped."))
       (catch clojure.lang.ExceptionInfo e
-        (finish!)
+        (finish! app)
         (when (:declined (ex-data e)) (.clear (.getQueue ^ThreadPoolExecutor runner)))
         (term/error! ui (ex-message e)))
       (finally
         (try
-          (finish!)
-          (try
-            (when-not (= "quiet" @trace) (report! @(:activity ui) ui (some-> current deref :live)))
-            ;; Esc after the work is done only skips the summary.
-            (catch InterruptedException _))
+          (finish! app)
+          (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
+          ;; Esc after the work is done only skips the summary.
+          (catch InterruptedException _)
           (finally
             (locking active (swap! active dissoc :thread))
             (term/finish! ui)))))))
@@ -230,5 +214,5 @@
 (defn enqueue! [{:keys [ui ^ThreadPoolExecutor runner active] :as app} label kind f]
   (let [generation (:generation @active)]
     (.execute runner (->Task label kind (bound-fn [] (run-job! app generation f))))
-    (when (and (= :steer kind) @(:pending app)) (redirect! (:pending app) (queue app)))
+    (when (= :steer kind) (withdraw-for-correction! app))
     (term/refresh! ui)))

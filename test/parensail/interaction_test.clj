@@ -1,51 +1,52 @@
 (ns parensail.interaction-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
-            [parensail.editor :as editor]
+            [parensail.client :as client]
             [parensail.history :as history]
             [parensail.interaction :as interaction]
-            [parensail.live :as live]
-            [parensail.session :as session])
-  (:import [java.io ByteArrayOutputStream]
-           [java.nio.charset StandardCharsets]
-           [java.nio.file Files]
+            [parensail.session :as session]
+            [parensail.terminal :as terminal]
+            [parensail.views :as views])
+  (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
-           [java.util.concurrent ThreadFactory ThreadPoolExecutor TimeUnit]
-           [org.jline.terminal.impl LineDisciplineTerminal]))
+           [java.util.concurrent ThreadFactory ThreadPoolExecutor TimeUnit]))
 
-(deftest a-correction-during-consent-never-approves-or-waits-for-the-obsolete-action
-  (doseq [before? [true false]]
-    (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-      (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
-                :prompt (atom "› ") :activity (atom nil)}
-            pending (atom nil)
-            app (interaction/begin ui pending {})
-            ready (promise) asked (promise) go (promise) result (promise)]
-        (add-watch pending :approval (fn [_ _ _ request] (when request (deliver asked (:token request)))))
+(defn- interface []
+  (terminal/open (terminal/virtual 80 24) (constantly []) (constantly nil) (constantly nil)
+                 {:inline? true :paint! (constantly nil) :print! (constantly nil)}))
+
+(deftest a-correction-withdraws-an-open-request-and-reaches-the-same-turn
+  (doseq [correction-first? [true false]]
+    (with-open [ui (interface)]
+      (let [app (interaction/begin ui {})
+            told (atom []) ready (promise) go (promise) result (promise)]
         (try
-          (interaction/enqueue! app "original" :steer
-                                #(do (deliver ready true) @go
-                                     (let [answer (try ((:approve app) {:cell "(spit \"draft\" \"work\")"})
-                                                       (catch clojure.lang.ExceptionInfo e
-                                                         (when (:redirected (ex-data e)) :redirected)))]
-                                       (deliver result [answer ((:steer! app))]))))
-          (is (= true (deref ready 5000 :timeout)))
-          (when-not before? (deliver go true) (is (string? (deref asked 5000 nil))))
-          (interaction/enqueue! app "Read only instead" :steer #(deliver result :ran-separately))
-          (deliver go true)
-          (is (= [:redirected "Read only instead"] (deref result 5000 :timeout)))
-          (is (nil? @pending))
-          (is (nil? (interaction/decide! pending (deref asked 1000 nil) true)))
+          (with-redefs [client/tell! (fn [& message] (swap! told conj (vec message)))]
+            (interaction/enqueue! app "original" :steer
+                                  #(do (deliver ready true) @go (deliver result (interaction/steer! app))))
+            (is (true? (deref ready 5000 :timeout)))
+            (interaction/enqueue! app "a command" :command (constantly nil))
+            (is (empty? @told))
+            (interaction/dequeue! app)
+            (.clear (interaction/queue app))
+            (when-not correction-first?
+              (interaction/pause! app true)
+              (is (empty? @told)))
+            (interaction/enqueue! app "Read only instead" :steer #(deliver result :ran-separately))
+            (when correction-first?
+              (is (empty? @told))
+              (interaction/pause! app true))
+            (is (= [[:withdraw :redirect]] @told))
+            (deliver go true)
+            (is (= "Read only instead" (deref result 5000 :timeout))))
           (finally (deliver go true) (interaction/close! app)))))))
 
 (deftest stopping-during-the-closing-summary-leaves-the-client-usable
-  (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-    (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
-              :prompt (atom nil) :activity (atom nil)}
-          app (interaction/begin ui (atom nil) {})
+  (with-open [ui (interface)]
+    (let [app (interaction/begin ui {})
           summary (promise) after (promise)]
       (try
-        (with-redefs [live/render (fn [& _] (deliver summary true) (Thread/sleep 5000) "late")]
+        (with-redefs [views/turn-summary (fn [& _] (deliver summary true) (Thread/sleep 5000) "late")]
           (interaction/enqueue! app "work" :command #(swap! (:activity ui) assoc :cells 1))
           (is (= true (deref summary 5000 :timeout)))
           (interaction/stop! app)
@@ -53,32 +54,9 @@
           (is (= :ran (deref after 2000 :timeout))))
         (finally (interaction/close! app))))))
 
-(deftest a-typed-follow-up-does-not-consent-to-or-interrupt-a-manual-page-open
-  (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-    (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
-              :prompt (atom nil) :activity (atom nil)}
-          pending (atom nil)
-          app (interaction/begin ui pending {})
-          shown (promise) result (promise) ran (promise)]
-      (add-watch pending :test (fn [_ _ _ ask] (when ask (deliver shown (:token ask)))))
-      (try
-        (interaction/enqueue! app "open" :command
-                              #(deliver result ((:approve app) {:operator? true :GET "https://example.org/"})))
-        (let [token (deref shown 3000 nil)]
-          (is (string? token))
-          (interaction/enqueue! app "Compare next" :steer #(deliver ran :done))
-          (is (= token (:token @pending)))
-          (is (nil? (interaction/decide! pending token :session)))
-          (is (true? (interaction/decide! pending token true)))
-          (is (true? (deref result 3000 :timeout)))
-          (is (= :done (deref ran 3000 :timeout))))
-        (finally (interaction/close! app))))))
-
 (deftest taking-back-a-follow-up-removes-only-that-message-and-never-runs-it
-  (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-    (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
-              :prompt (atom nil) :activity (atom nil)}
-          {:keys [^ThreadPoolExecutor runner] :as app} (interaction/begin ui (atom nil) {})
+  (with-open [ui (interface)]
+    (let [{:keys [^ThreadPoolExecutor runner] :as app} (interaction/begin ui {})
           ready (promise) go (promise) ran (atom [])]
       (try
         (interaction/enqueue! app "first" :steer #(do (deliver ready true) @go))
@@ -99,10 +77,8 @@
                   :model "original" :effort "low" :save? true}
         gate (promise)]
     (try
-      (with-open [term (LineDisciplineTerminal. "test" "xterm" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-        (let [ui {:terminal term :input (editor/create term (constantly []) identity identity nil)
-                  :prompt (atom "› ") :activity (atom nil)}
-              app (interaction/begin ui (atom nil) settings)
+      (with-open [ui (interface)]
+        (let [app (interaction/begin ui settings)
               ^ThreadPoolExecutor runner (:runner app)
               s (session/open-session settings)]
           (try

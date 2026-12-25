@@ -1,4 +1,5 @@
-(ns parensail.commands.chat.continue)
+(ns parensail.commands.chat.continue
+  (:require [parensail.client :as client]))
 
 (def command
   {:help "Continue interrupted work"
@@ -7,4 +8,4 @@
             (cond
               busy? (say "Already running.")
               (not interrupted?) (say "No interrupted turn.")
-              :else (start! #((:prompt! session) (or pending "Continue the interrupted task. Check current state first."))))))})
+              :else (start! #(client/prompt! (or pending "Continue the interrupted task. Check current state first."))))))})

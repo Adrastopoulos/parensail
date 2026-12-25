@@ -2,13 +2,14 @@
   (:require [parensail.commands :as commands]
             [parensail.terminal :as term]))
 
-(defn- shortcuts [direct? {:keys [mouse?] :as screen}]
+(defn- shortcuts [direct? {:keys [mouse? inline?]}]
   (str "Tab             Complete selection\n"
        "Alt+Enter       New line\n"
        "Ctrl+R          Search history\n"
        "Ctrl+C          Interrupt\n"
-       "Ctrl+D          Exit on empty input"
-       (when screen
+       "Ctrl+D          Exit on empty input\n"
+       "Ctrl+\\          Restart the live code, also when nothing else responds"
+       (when-not inline?
          (str "\nPgUp / PgDn     Scroll · Esc or Ctrl+Down returns to live output\n"
               "Ctrl+F          Search visible history · arrows select, Enter visits, Esc returns\n"
               "Alt+C           Copy " (when mouse? "selection, ") "reply, open panel or matching line via terminal (OSC 52)\n"
@@ -21,7 +22,7 @@
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"
               "Ctrl+T          Cycle trace detail\n"
               "Shift+Tab       Cycle reasoning effort\n"
-              "Alt+Y / N / A   Allow once, deny, allow exact request for session\n"
+              "Alt+Y / N / A   Allow once, deny, allow exact request for session · or Ctrl+Y / Ctrl+N\n"
               "Enter           Steer active work\n"
               "Ctrl+Q          Queue a separate turn · Alt+Up takes it back"))))
 

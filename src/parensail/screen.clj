@@ -1,60 +1,35 @@
 (ns parensail.screen
-  "JLine owns the keymap and editing. A single Display owns the alternate
-  screen, including the draft. All painting runs under the reader's lock."
+  "Lays out one frame: conversation, status and draft. JLine owns the keymap and
+  editing, on a terminal that has no output. The core paints the frame, so a
+  frame is only rows of styled text and a cursor."
   (:require [clojure.string :as str]
             [parensail.draft :as draft]
             [parensail.ribbon :as ribbon]
             [parensail.scrollback :as scroll])
-  (:import [java.nio.charset StandardCharsets]
-           [java.util Base64]
-           [org.jline.reader Buffer LineReader]
+  (:import [org.jline.reader Buffer LineReader]
            [org.jline.reader.impl LineReaderImpl]
-           [org.jline.terminal MouseEvent MouseEvent$Type Terminal Terminal$MouseTracking]
-           [org.jline.utils AttributedString AttributedStyle Display InfoCmp$Capability]))
+           [org.jline.terminal MouseEvent MouseEvent$Type Size Terminal]
+           [org.jline.utils AttributedString AttributedStyle]))
 
-(defn supported? [^Terminal terminal]
-  (every? #(.getStringCapability terminal %)
-          [InfoCmp$Capability/enter_ca_mode InfoCmp$Capability/exit_ca_mode
-           InfoCmp$Capability/cursor_address InfoCmp$Capability/clear_screen]))
-
-(defn open [^Terminal terminal color?]
+(defn open
+  "The state of one screen. :paint! takes a frame, :print! finished text for the
+  terminal's own scrollback in inline mode, :copy! text for the clipboard, and
+  :defect! an error of this code. :repaint! takes nothing."
+  [^Terminal terminal color? {:keys [paint! print! copy! repaint! defect! inline? mouse?]}]
   (let [width (max 1 (dec (.getWidth terminal)))]
-    {:display (Display. terminal true) :size (volatile! nil) :height (volatile! 1)
+    {:paint! paint! :print! print! :copy! copy! :repaint! (or repaint! (constantly nil))
+     :defect! (or defect! #(throw ^Throwable %)) :inline? inline? :mouse? mouse?
+     :size (volatile! nil) :height (volatile! 1)
      :history (atom (scroll/empty-view width color?)) :draft (volatile! nil) :caret (volatile! nil)
      :reply (atom nil) :notice (volatile! nil)
      ;; The page on screen, and the still copy of it that a drag selects from.
-     :painted (volatile! nil) :selection (volatile! nil) :left? (volatile! false)}))
+     :painted (volatile! nil) :selection (volatile! nil)}))
 
-(defn enter! [^Terminal terminal]
-  (.puts terminal InfoCmp$Capability/enter_ca_mode (object-array 0))
-  ;; Native selection needs mouse reports off, also after another program died
-  ;; with them on. Terminals then send wheel turns as arrow keys here, which
-  ;; would replace the draft with old prompts. Save that setting and stop it.
-  (.trackMouse terminal Terminal$MouseTracking/Off)
-  (.write (.writer terminal) "\033[?1007s\033[?1007l")
-  (.flush terminal))
-
-(defn track!
-  "Start opt-in mouse reports for one read. JLine stops them after each read."
-  [{:keys [mouse? selection left? display]} ^Terminal terminal]
-  ;; Submitting input resumes live output. It also ends a drag whose release
-  ;; was not reported between two reads.
-  (vreset! selection nil)
-  (when mouse?
-    (locking display
-      (when-not @left? (.trackMouse terminal Terminal$MouseTracking/Button)))))
-
-(defn leave! [{:keys [left? display]} ^Terminal terminal]
-  ;; On SIGTERM this runs beside the reader and the ticker. Nothing may paint
-  ;; on the shell's screen or restart mouse reports afterwards.
-  (locking display
-    (vreset! left? true)
-    (.trackMouse terminal Terminal$MouseTracking/Off)
-    ;; Without support for saved modes, "on" is the default in such terminals.
-    (.write (.writer terminal) "\033[?2004l\033[?1007h\033[?1007r")
-    (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))
-    (.puts terminal InfoCmp$Capability/exit_ca_mode (object-array 0))
-    (.flush terminal)))
+(defn begin-read!
+  "Submitting input resumes live output. It also ends a drag whose release was
+  not reported between two reads."
+  [{:keys [selection]}]
+  (vreset! selection nil))
 
 (defn clear! [{:keys [history reply draft notice selection]}]
   (swap! history #(scroll/empty-view (:width %) (:color? %)))
@@ -63,22 +38,12 @@
   (vreset! selection nil)
   (vreset! notice nil))
 
-(defn append! [{:keys [history]} kind text]
-  (swap! history scroll/append kind text))
-
-(defn- copy! [^Terminal terminal s]
-  ;; OSC 52 is a write request, not a read. No clipboard process, no clipboard
-  ;; access on the model's behalf, and no terminal commands embedded in text.
-  ;; A raw reply can hold escapes that would end a bracketed paste in a shell.
-  (if (str/blank? s)
-    "Nothing to copy"
-    (let [^String s (str/replace s #"[\p{Cc}&&[^\n\t]]|[\u202a-\u202e\u2066-\u2069]" "")
-          bytes (.getBytes s StandardCharsets/UTF_8)]
-      (if (> (alength bytes) 74000)
-        "Too long for terminal copy"
-        (do (.write (.writer terminal) (str "\033]52;c;" (.encodeToString (Base64/getEncoder) bytes) "\007"))
-            (.flush terminal)
-            "Copy sent to terminal")))))
+(defn append! [{:keys [history inline? print! size]} kind text]
+  (if inline?
+    (let [width (:width @history)
+          {:keys [rows]} (scroll/append (scroll/empty-view (if @size width 80) (:color? @history)) kind text)]
+      (print! (str/join "\n" (map #(.toAnsi ^AttributedString %) rows))))
+    (swap! history scroll/append kind text)))
 
 (defn point!
   "Left button: a drag selects text, a click clears the selection."
@@ -111,8 +76,8 @@
     ;; Keep the reading position for Esc, unless old rows expired meanwhile.
     (swap! history #(cond-> % (identical? (first (:rows %)) (first (:rows view))) (assoc :top (:top view))))))
 
-(defn shortcut! [{:keys [screen inspector ^LineReader input ^Terminal terminal]} action]
-  (let [{:keys [draft history height reply notice selection ^Display display]} screen
+(defn shortcut! [{:keys [screen inspector ^LineReader input]} action]
+  (let [{:keys [draft history height reply notice selection inline? copy! repaint!]} screen
         buf (.getBuffer input)
         jump! #(swap! history scroll/move % @height)]
     (vreset! notice nil)
@@ -127,8 +92,10 @@
                        @draft nil
                        @inspector (:text @inspector)
                        :else @reply)]
-        (vreset! notice {:text (copy! terminal text) :until (+ (System/nanoTime) 1800000000)}))
-      (= action :repaint) (do (.clear display) true)
+        (vreset! notice {:text (copy! text) :until (+ (System/nanoTime) 1800000000)}))
+      (= action :repaint) (do (repaint!) true)
+      ;; The terminal scrolls and searches its own text in inline mode.
+      inline? nil
       (and @selection (= action :escape)) (do (vreset! selection nil) true)
       (and @selection (#{:back :forward :up :down} action)) (scroll-selection! screen action)
       @draft
@@ -145,7 +112,7 @@
       (and (= action :escape) (:top @history)) (jump! :live)
       :else nil)))
 
-(defn- line [^String text style color?]
+(defn- line ^AttributedString [^String text style color?]
   (AttributedString. text ^AttributedStyle (if color? style AttributedStyle/DEFAULT)))
 
 (defn- fit [^AttributedString row width]
@@ -154,19 +121,21 @@
 (defn- ansi-lines [s]
   (when (seq s) (mapv #(AttributedString/fromAnsi ^String % (int 4)) (str/split-lines s))))
 
-(defn- size! [{:keys [^Display display size history selection]} ^Terminal terminal]
-  (let [now (.getSize terminal)]
-    (when (not= now @size)
+(defn- size! [{:keys [size history selection]} ^Terminal terminal]
+  (let [now (.getSize terminal)
+        ^Size before @size]
+    (when (not= now before)
       (vreset! size now)
-      (vreset! selection nil)
-      (.resize display now)
-      (.clear display)
-      (swap! history scroll/reflow (max 1 (dec (.getColumns now)))))
+      ;; Only the width moves text to other rows. A request for consent takes
+      ;; some rows and must not lose the selection.
+      (when-not (and before (= (.getColumns before) (.getColumns now)))
+        (vreset! selection nil)
+        (swap! history scroll/reflow (max 1 (dec (.getColumns now))))))
     now))
 
 (defn draw! [{:keys [screen color? ^Terminal terminal ^LineReaderImpl input]} menu
-             {:keys [info preview overlay approval queue]}]
-  (let [{:keys [history height ^Display display draft notice painted selection left?]} screen
+             {:keys [info preview overlay queue]}]
+  (let [{:keys [history height draft notice painted selection paint! inline?]} screen
         size (size! screen terminal)
         w (max 1 (dec (.getColumns size)))
         h (max 1 (.getRows size))
@@ -182,11 +151,10 @@
         view (if still (:view still) latest)
         marker (cond finding? "Find › " (:direct? info) "clj › " :else "› ")
         prefix (line marker (.bold (.foreground AttributedStyle/DEFAULT AttributedStyle/GREEN)) color?)
-        consent (ansi-lines approval)
         panel (when (and overlay (not finding?)) (ansi-lines overlay))
         extra (when-let [term (.getSearchTerm input)]
                 (line (str "History  " (str/replace term #"[\p{C}]" " ")) AttributedStyle/DEFAULT color?))
-        menu (when-not (or finding? extra overlay approval) menu)
+        menu (when-not (or finding? extra overlay) menu)
         chrome (ribbon/render info w h)
         yellow #(line % (.foreground AttributedStyle/DEFAULT AttributedStyle/YELLOW) color?)
         hint (when (:head view)
@@ -200,9 +168,8 @@
         prompt (cond-> []
                  (:working chrome) (conj (:working chrome))
                  (:header chrome) (conj (:header chrome) (if (and hint (not banner?)) (yellow hint) (:footer chrome))))
-        reserved (+ (count consent) (count panel) (if banner? 1 0))
+        reserved (+ (count panel) (if banner? 1 0))
         available (max 0 (- h reserved 1))
-        prompt (if (and approval (> (count prompt) available)) [] prompt)
         dock (into [] cat [(ansi-lines queue) menu (when extra [extra]) prompt])
         dock (take-last available dock)
         ;; The pager advances by a full page. Never hide part of one behind
@@ -210,7 +177,6 @@
         limit (max 1 (min (quot h 2) (- h reserved (count dock))))
         {:keys [rows x y caret]} (draft/layout input w limit prefix)
         _ (vreset! (:caret screen) caret)
-        dock (if approval (concat consent dock) dock)
         room (max 0 (- h (count rows) (count dock)))
         tail (when-not still (or panel (when-not (or finding? (:top latest)) (ansi-lines preview))))
         space (max 0 (- room (if banner? 1 0)))
@@ -227,9 +193,12 @@
                      (when finding? (str "Find  " matches "   ↑ ↓   Enter · Esc"))
                      (if (:top view) (str "↓ " below (if (= 1 below) " line" " lines") "   Esc to follow") "")))
         body (take-last space content)
-        frame (concat (repeat (- space (count body)) AttributedString/EMPTY) body
+        frame (concat (when-not inline? (repeat (- space (count body)) AttributedString/EMPTY)) body
                       (when (and (pos? room) banner) [(yellow banner)])
-                      dock rows)
-        cursor (.cursorPos size (+ (- h (count rows)) y) (min w x))]
-    (locking display
-      (when-not @left? (.update display (mapv #(fit % w) frame) (int cursor))))))
+                      dock rows)]
+    (paint! {:rows (mapv #(.toAnsi ^AttributedString (fit % w) terminal) frame)
+             ;; Counted from the last row, so it holds when the core adds rows.
+             :cursor [(min w x) (- (count rows) y 1)]
+             ;; The rows that stay at the bottom. A request appears above them.
+             :dock (+ (count dock) (count rows))
+             :draft (when-not finding? (str (.getBuffer input)))})))

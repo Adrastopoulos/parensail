@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.commands.chat.resume :as resume]
+            [parensail.core :refer [with-core]]
             [parensail.history :as history]
             [parensail.sessions :as sessions])
   (:import [java.io Closeable File]
@@ -37,7 +38,8 @@
                   (history/save! session {:model "offline" :messages [] :pending title})
                   (.setLastModified ^File (:path session) time)))
         said (fn [settings] (let [out (atom nil)]
-                              ((:run resume/command) {:settings settings :say #(reset! out %)} nil)
+                              (with-core settings
+                                #((:run resume/command) {:settings settings :say (fn [text] (reset! out text))} nil))
                               @out))]
     (try
       (is (= "No saved sessions." (said (settings "here"))))

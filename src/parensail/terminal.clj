@@ -1,42 +1,56 @@
 (ns parensail.terminal
-  "The editor owns stdin. Only trusted, locally produced styling reaches JLine."
+  "What the interface shows and how it reads a line. It runs in the live image:
+  keys arrive from the core, and frames go back to it."
   (:require [clojure.string :as str]
-            [parensail.approval :as approval]
             [parensail.editor :as editor]
             [parensail.markdown :as markdown]
             [parensail.pager :as pager]
-            [parensail.ribbon :as ribbon]
             [parensail.screen :as screen])
-  (:import [java.io Closeable]
+  (:import [java.io Closeable OutputStream]
+           [java.nio.charset StandardCharsets]
            [org.jline.reader EndOfFileException LineReader UserInterruptException Widget]
            [org.jline.reader.impl LineReaderImpl]
-           [org.jline.terminal Terminal Terminal$Signal Terminal$SignalHandler TerminalBuilder TerminalBuilder$SystemOutput]
-           [org.jline.utils AttributedString InfoCmp ShutdownHooks ShutdownHooks$Task]))
+           [org.jline.terminal Attributes$LocalFlag Size Terminal Terminal$Signal Terminal$SignalHandler]
+           [org.jline.terminal.impl LineDisciplineTerminal]
+           [org.jline.utils AttributedString]))
 
 (defn display [text]
   (str/replace text #"[\p{Cntrl}&&[^\n\t]]|[\u0080-\u009f\u202a-\u202e\u2066-\u2069]" "�"))
 
-(defrecord Console [^Terminal terminal ^LineReaderImpl input prompt activity inspector view color? screen close!]
+(defrecord Console [^Terminal terminal ^LineReaderImpl input bindings prompt activity inspector view color? screen]
   Closeable
-  (close [_] (close!)))
+  (close [_] (.close terminal)))
 
-(declare refresh! composer parts)
+(declare refresh! parts)
+
+(defn virtual
+  "A terminal without a device. Its input comes from input!, and JLine's own
+  output goes nowhere, because every frame goes through the screen."
+  ^LineDisciplineTerminal [cols rows]
+  (let [terminal (LineDisciplineTerminal. "parensail" "xterm-256color" (OutputStream/nullOutputStream)
+                                          StandardCharsets/UTF_8)
+        ;; As a signal, Ctrl+C would overtake the keys that were typed before it.
+        attributes (doto (.getAttributes terminal) (.setLocalFlag Attributes$LocalFlag/ISIG false))]
+    (doto terminal
+      (.setAttributes attributes)
+      (.setSize (Size. cols rows)))))
+
+(defn input! [{:keys [^LineDisciplineTerminal terminal]} ^String text]
+  (.processInputBytes terminal (.getBytes text StandardCharsets/UTF_8)))
+
+(defn resize! [{:keys [^Terminal terminal]} cols rows]
+  (.setSize terminal (Size. cols rows))
+  (.raise terminal Terminal$Signal/WINCH))
 
 (defn- widgets! [{:keys [^Terminal terminal ^LineReaderImpl input screen] :as ui}]
   (let [widgets (.getWidgets input)
         ^Widget init (.get widgets LineReader/CALLBACK_INIT)]
-    (.put widgets "parensail-refresh"
-          (reify Widget
-            (apply [_]
-              (when-not screen (.setPrompt input (composer ui)))
-              (.redisplay input))))
+    (.put widgets "parensail-refresh" (reify Widget (apply [_] (.redisplay input))))
     (.put widgets LineReader/CALLBACK_INIT
           (reify Widget
             (apply [_]
               (.apply init)
-              ;; A consent request may arrive between reads. The first frame
-              ;; must use current state, not the state at the last keypress.
-              (if screen (screen/track! screen terminal) (.setPrompt input (composer ui)))
+              (screen/begin-read! screen)
               (let [previous (volatile! nil)
                     handler (reify Terminal$SignalHandler
                               (handle [_ signal]
@@ -49,50 +63,30 @@
 (defn- colors? []
   (nil? (System/getenv "NO_COLOR")))
 
-(defn- start [^Terminal terminal suggest decide! shortcut! view screen close!]
-  (let [current (volatile! nil)
-        draw! (fn [menu] (screen/draw! @current menu (parts @current)))
+(defn open
+  "The interface on a terminal. suggest completes a line, shortcut! takes an
+  action, and view returns the status to show. options are those of screen/open."
+  [^Terminal terminal suggest shortcut! view options]
+  (let [color? (colors?)
+        screen (screen/open terminal color? options)
+        current (volatile! nil)
+        ;; JLine hides an error of a widget. Report one, or a broken change to
+        ;; the drawing code would only leave a frozen screen.
+        draw! (fn [menu]
+                (try (screen/draw! @current menu (parts @current))
+                     (catch InterruptedException e (throw e))
+                     (catch Exception e ((:defect! screen) e))))
         ;; Esc clears a selection before it closes a panel or stops work.
         route! (fn [action]
-                 (if (and (= action :escape) screen @(:selection screen))
+                 (if (and (= action :escape) @(:selection screen))
                    (screen/shortcut! @current action)
                    (shortcut! action)))
-        input (editor/create terminal suggest decide! route!
-                             {:screen screen :draw! draw! :point! #(screen/point! @current %)})
-        ui (->Console terminal input (atom nil) (atom nil) (atom nil) view (colors?) screen close!)]
+        {:keys [reader bindings]} (editor/create terminal suggest route!
+                                                 {:screen screen :draw! draw! :point! #(screen/point! @current %)})
+        ui (->Console terminal reader bindings (atom nil) (atom nil) (atom nil) view color? screen)]
     (.enterRawMode terminal)
-    (when screen (screen/enter! terminal))
     (vreset! current ui)
     (widgets! ui)))
-
-(defn open [^Terminal terminal suggest decide! shortcut! view]
-  (start terminal suggest decide! shortcut! view nil #(.close terminal)))
-
-(defn connect [suggest decide! shortcut! view inline? mouse?]
-  ;; Register *before* TerminalBuilder registers its own closer. On shutdown
-  ;; the alternate screen must be left while the terminal is still open.
-  (when-let [type (System/getenv "TERM")]
-    (when (str/starts-with? type "xterm-")
-      (InfoCmp/setDefaultInfoCmp type ^String (InfoCmp/getDefaultInfoCmp "xterm-256color"))))
-  (let [active (atom nil)
-        hook (ShutdownHooks/add
-              (reify ShutdownHooks$Task
-                (run [_] (when-let [leave! (first (reset-vals! active nil))] (leave!)))))]
-    (try
-      (let [terminal (-> (TerminalBuilder/builder) (.system true)
-                         (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
-                         (.dumb false) .build)
-            screen (when (and (not inline?) (screen/supported? terminal))
-                     (assoc (screen/open terminal (colors?)) :mouse? mouse?))
-            close! (fn []
-                     (when @active
-                       (try (.run hook)
-                            (finally (ShutdownHooks/remove hook) (.close terminal)))))]
-        (try
-          (reset! active #(when screen (screen/leave! screen terminal)))
-          (assoc (start terminal suggest decide! shortcut! view screen close!) :active active)
-          (catch Throwable t (close!) (throw t))))
-      (catch Throwable t (ShutdownHooks/remove hook) (throw t)))))
 
 (defn- style [ui code text]
   (if (:color? ui) (str "\033[" code "m" text "\033[0m") text))
@@ -113,9 +107,8 @@
   (clip (one-line text) n))
 
 (defn- print! [ui ^String text]
-  (if-let [screen (:screen ui)]
-    (do (screen/append! screen :styled text) (refresh! ui))
-    (.printAbove ^LineReader (:input ui) text)))
+  (screen/append! (:screen ui) :styled text)
+  (refresh! ui))
 
 (defn message! [ui text]
   (if ui
@@ -229,38 +222,22 @@
       (str (style ui "33" prefix) (clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
            (style ui "2" (or hint "")) "\n"))))
 
-(defn- approval-view [state cols height]
-  (when-let [request (:approval state)]
-    (approval/visible (approval/layout request cols height) (- cols 2))))
-
-(defn- panel-height [height lines]
-  (if lines (- height 1 (count lines)) height))
-
-(defn- parts [{:keys [view color? prompt activity ^Terminal terminal] :as ui}]
+(defn parts [{:keys [view color? prompt activity ^Terminal terminal] :as ui}]
   (let [cols (width ui)
         height (.getHeight terminal)
         state @activity
         info (when view (view))
-        opened (some-> (:inspector ui) deref)
-        {:keys [lines controls]} (approval-view state cols height)]
-    {:width cols :height height
-     :info (when info (assoc info :color? color? :paused? (:paused state)
+        opened (some-> (:inspector ui) deref)]
+    {:info (when info (assoc info :color? color? :paused? (:paused state)
                              :input (or (:input info) (when state (:previous-input info)))
                              :activity (activity-label state cols)))
-     :overlay (when opened (display-panel ui opened cols (panel-height height lines)))
-     :preview @prompt :queue (queued-line ui (:queue state) cols)
-     :approval (when controls
-                 (str (str/join "\n" (map #(str (style ui "33" "  ┃ ") %) lines)) "\n"
-                      (style ui "1;33" (str "  " (clip controls (max 1 (- cols 2))))) "\n"))}))
+     :overlay (when opened (display-panel ui opened cols height))
+     :preview @prompt :queue (queued-line ui (:queue state) cols)}))
 
-(defn- composer [ui]
-  (let [{:keys [width height info overlay preview queue approval]} (parts ui)
-        {:keys [^AttributedString header ^AttributedString footer ^AttributedString working]} (ribbon/render info width height)]
-    (-> (str (or overlay preview) queue approval
-             (when working (str (.toAnsi working) "\n"))
-             (when header (str (.toAnsi header) "\n" (.toAnsi footer) "\n"))
-             (style ui "1;32" (if (:direct? info) "clj › " "› ")))
-        (str/replace "%" "%%"))))
+(defn rebind!
+  "Applies new definitions of the key handlers to the open editor."
+  [{:keys [input bindings]}]
+  (editor/bind-keys! input bindings))
 
 (defn refresh! [{:keys [^LineReaderImpl input]}]
   ;; Widget calls acquire JLine's lock before touching either the buffer or
@@ -271,24 +248,16 @@
          (catch IllegalStateException e (when (.isReading input) (throw e))))))
 
 (defn- layout [ui opened]
-  (let [cols (width ui)
-        height (.getHeight ^Terminal (:terminal ui))
-        {:keys [lines]} (approval-view @(:activity ui) cols height)]
-    (pager/layout opened cols (panel-height height lines))))
+  (pager/layout opened (width ui) (.getHeight ^Terminal (:terminal ui))))
 
 (defn browse! [ui heading body]
   (reset! (:inspector ui) (layout ui (pager/document heading body)))
   (refresh! ui))
 
-(defn inspect! [{:keys [inspector activity ^Terminal terminal] :as ui} cells action]
-  (let [current @inspector
-        page? (and (not current) (:approval @activity) (#{:back :forward} action))]
-    (when (or page? (= action :inspect) (and current (#{:back :forward :older :newer :accept :escape} action)))
+(defn inspect! [{:keys [inspector] :as ui} cells action]
+  (let [current @inspector]
+    (when (or (= action :inspect) (and current (#{:back :forward :older :newer :accept :escape} action)))
       (cond
-        page? (swap! activity (fn [{:keys [approval] :as state}]
-                                (if approval
-                                  (assoc state :approval (pager/move (approval/layout approval (width ui) (.getHeight terminal)) action))
-                                  state)))
         (nil? current) (if-let [panel (pager/open-cells cells)]
                          (reset! inspector (layout ui panel))
                          (note! ui "No completed cells."))
@@ -307,20 +276,19 @@
   (swap! (:activity ui) #(when % (assoc % :phase (one-line phase) :progress nil)))
   (refresh! ui))
 
-(defn await-approval! [ui {:keys [decision] :as request}]
-  ;; Freeze elapsed work while consent is pending, including inside a cell.
-  (let [paused (System/nanoTime)
-        panel (approval/layout (approval/panel request) (width ui) (.getHeight ^Terminal (:terminal ui)))
-        [before] (swap-vals! (:activity ui)
-                             #(when % (assoc % :paused paused :phase (:heading panel) :approval panel :progress nil)))]
-    (try
-      (refresh! ui)
-      @decision
-      (finally
-        (swap! (:activity ui)
-               #(when % (-> % (dissoc :paused :approval) (assoc :phase (:phase before))
-                            (update :started + (- (System/nanoTime) paused)))))
-        (refresh! ui)))))
+(defn pause!
+  "Stops the clock of the current work while the core waits for a decision."
+  [ui on?]
+  (let [now (System/nanoTime)]
+    (swap! (:activity ui)
+           (fn [{:keys [paused phase before] :as state}]
+             (cond
+               (nil? state) nil
+               (and on? (not paused)) (assoc state :paused now :before phase :phase "Waiting for you" :progress nil)
+               (and (not on?) paused) (-> (dissoc state :paused :before) (assoc :phase before)
+                                          (update :started + (- now paused)))
+               :else state)))
+    (refresh! ui)))
 
 (defn progress! [ui text]
   ;; The UI ticker samples the latest output, never one repaint per write.
@@ -336,13 +304,8 @@
   (refresh! ui))
 
 (defn echo! [ui line]
-  (if-let [screen (:screen ui)]
-    (do (screen/append! screen :user line) (refresh! ui))
-    (let [cols (max 2 (- (width ui) 3))
-          rows (markdown/text-lines line cols)
-          preview (if (> (count rows) 6)
-                    (concat (take 3 rows) [(str "… " (- (count rows) 4) " lines")] [(last rows)]) rows)]
-      (print! ui (str (style ui "1;32" "› ") (str/join "\n  " preview))))))
+  (screen/append! (:screen ui) :user line)
+  (refresh! ui))
 
 (defn- assistant-block [ui source first?]
   (let [rows (str/split-lines (markdown/render source (min 108 (max 1 (- (width ui) 2))) (:color? ui)))]
@@ -360,20 +323,12 @@
           (when-let [inspector (:inspector ui)] (reset! inspector nil))
           (when-not (str/blank? draft) (.add (.getHistory input) ^String draft)))
         ::interrupt)
-      (catch EndOfFileException _ nil)
-      (catch IllegalStateException e
-        ;; JLine closes its PTY on JVM shutdown. A read already in progress
-        ;; cannot restore attributes on the closed terminal a second time.
-        (if (and (:active ui) (nil? @(:active ui))) ::closed (throw e))))))
-
-(defn- render [ui source]
-  (markdown/render source (min 108 (width ui)) (:color? ui)))
+      (catch EndOfFileException _ nil))))
 
 (defn answer! [ui source]
   (when-not (str/blank? source)
-    (if-let [screen (:screen ui)]
-      (do (screen/append! screen :markdown source) (refresh! ui))
-      (print! ui (render ui source)))))
+    (screen/append! (:screen ui) :markdown source)
+    (refresh! ui)))
 
 (defn diff! [ui source]
   (let [fence (apply str (repeat (inc (reduce max 2 (map count (re-seq #"~{3,}" source)))) "~"))]
@@ -402,16 +357,16 @@
 (defn stream
   "Stream only the growing Markdown block as a preview. Once a block is
   stable it becomes scrollable and subsequent frames never parse it again."
-  [{:keys [^LineReaderImpl input prompt ^Terminal terminal screen] :as ui}]
+  [{:keys [prompt ^Terminal terminal screen] :as ui}]
   (let [tail (StringBuilder.)
-        body (when screen (StringBuilder.))
+        body (StringBuilder.)
         printed? (volatile! false)
         drawn (volatile! 0)
         newline? (volatile! false)]
     (fn [^String chunk]
       (when chunk
         (.append tail chunk)
-        (when body (.append ^StringBuilder body chunk))
+        (.append body chunk)
         (when (.contains chunk "\n") (vreset! newline? true)))
       (let [now (System/nanoTime)]
         (when (or (nil? chunk) (> (- now @drawn) 45000000))
@@ -421,17 +376,12 @@
                 block (when (pos? cut) (not-empty (subs source 0 cut)))
                 _ (vreset! newline? false)
                 _ (.delete tail 0 cut)
-                rows (max 1 (if screen (.getHeight terminal) (min 8 (quot (.getHeight terminal) 2))))
+                rows (max 1 (if (:inline? screen) (min 8 (quot (.getHeight terminal) 2)) (.getHeight terminal)))
                 preview (when (pos? (.length tail))
                           (some->> (assistant-block ui (str tail) (not (or @printed? block)))
                                    str/split-lines (take-last rows) (str/join "\n")))]
             (reset! prompt (when (seq preview) (str (when (or @printed? block) "\n") preview "\n")))
-            (if screen
-              (do
-                (when block (screen/append! screen (if @printed? :continuation :reply) block))
-                (when (nil? chunk) (reset! (:reply screen) (str body)))
-                (refresh! ui))
-              (if-let [text (when block (assistant-block ui block (not @printed?)))]
-                (do (.setPrompt input (composer ui)) (print! ui (str (when @printed? "\n") text)))
-                (refresh! ui)))
+            (when block (screen/append! screen (if @printed? :continuation :reply) block))
+            (when (nil? chunk) (reset! (:reply screen) (str body)))
+            (refresh! ui)
             (when block (vreset! printed? true))))))))

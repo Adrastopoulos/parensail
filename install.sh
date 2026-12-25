@@ -59,7 +59,7 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
     mkdir classes
     clojure -Srepro -P -M:test
     clojure -Srepro -J-Dclojure.compile.path=classes -M:compile -e \
-        '(doseq [ns (quote [parensail.main parensail.repl.worker parensail.acp])] (compile ns))
+        '(doseq [ns (quote [parensail.main parensail.image.main parensail.repl.worker parensail.acp])] (compile ns))
          (spit ".parensail-install" (System/getProperty "java.home"))
          ;; Package the sources as data. As .clj files in the JAR they could load
          ;; in place of the compiled classes.
@@ -90,6 +90,8 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
             (.close (:client (parensail.provider/connect {:protocol :openai-chat :base-url "http://127.0.0.1"})))' >/dev/null
         "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism -XX:AOTCacheOutput=worker.aot \
             -cp "$cp" clojure.main -e '(require (quote parensail.repl.worker))' >/dev/null
+        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism -XX:AOTCacheOutput=image.aot \
+            -cp "$cp" clojure.main -e '(require (quote parensail.image.main))' >/dev/null
     fi
     "$jdk/bin/java" @launch.args --help >/dev/null
 )

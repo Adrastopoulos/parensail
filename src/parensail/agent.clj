@@ -1,15 +1,17 @@
 (ns parensail.agent
+  "The agent loop. It runs in the live image, so a running session can replace
+  any function here. Each round calls `step` again, and so uses its new
+  definition. The caller supplies every effect: :complete, :evaluate,
+  :checkpoint!, :on-request and :steer!."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.activity :as activity]
-            [parensail.context :as context]
-            [parensail.provider :as provider]))
+            [parensail.context :as context]))
 
-(def ^:private instructions (slurp (io/resource "parensail/system.md")))
+(def instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables session-id history?]}]
+                               guidance unattended? interrupted? executables session-id history? live-note]}]
   [{:role "system"
     :content (str instructions
                   "\nModel: " (pr-str model)
@@ -21,11 +23,24 @@
                   (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
                   (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
                   (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
+                  (when live-note (str "\n" live-note))
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
                   (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills)))}])
 
-(defn- tool-result [evaluate {:keys [id function]}]
+(defn tool
+  "Assemble the actual callable names once per turn. Documentation stays
+  available through the runtime instead of being repeated on every call."
+  [functions]
+  {:name "repl"
+   :description (str "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
+                     (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
+                     (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
+   :parameters {:type "object" :required ["title" "code"] :additionalProperties false
+                :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
+                             :code {:type "string"}}}})
+
+(defn tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
         {:strs [code title]} (when (= name "repl")
                                (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
@@ -43,7 +58,7 @@
 (defn- skip-calls [completed calls reason]
   (into completed (map (fn [{:keys [id]}] {:role "tool" :tool_call_id id :content reason :skipped? true})) calls))
 
-(defn- tools [{:keys [evaluate checkpoint! steer!]} messages calls]
+(defn tools [{:keys [evaluate checkpoint! steer!]} messages calls]
   ;; A new instruction can supersede an in-flight plan. Acknowledge all tool IDs
   ;; without executing superseded actions or leaving half a round on disk.
   (loop [completed messages, [call & more :as pending] calls]
@@ -67,22 +82,37 @@
           (when (Thread/interrupted) (throw (InterruptedException.)))
           (recur (conj completed (tool-result evaluate call)) more))))))
 
-(defn turn [{:keys [on-request checkpoint! turn-limit functions operations] :as session} history prompt]
-  (let [session (assoc session :tool (provider/tool (or functions operations)))
-        tools-budget (or (:tool-history-chars session) context/default-tool-budget)
+(defn step
+  "One round: a model reply, then its tool calls. Returns the next state. It has
+  :done? when the reply made no call and so ends the turn."
+  [{:keys [complete on-request checkpoint! turn-limit functions operations] :as session}
+   {:keys [messages projection requests tools-budget answers-budget] :as state}]
+  (when (Thread/interrupted) (throw (InterruptedException.)))
+  ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
+  (when (and turn-limit (>= requests turn-limit))
+    (throw (ex-info "Agent reached its request budget." {:turn-limit turn-limit})))
+  (when on-request (on-request (dissoc projection :messages)))
+  (let [{:keys [tool_calls] :as reply} (complete (tool (or functions operations)) (:messages projection))
+        answered (conj messages reply)]
+    (if-not (seq tool_calls)
+      (assoc state :messages answered :done? true)
+      (let [round (tools session answered tool_calls)]
+        (when checkpoint! (checkpoint! round))
+        (assoc state :messages round :requests (inc requests)
+               :projection (context/advance projection messages round tools-budget answers-budget))))))
+
+(defn turn [session history prompt]
+  (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)
         answers-budget (or (:answer-history-chars session) context/default-answer-budget)
         start (conj history {:role "user" :content prompt})]
-    (loop [messages start, projection (context/project start tools-budget answers-budget), requests 0]
-      (when (Thread/interrupted) (throw (InterruptedException.)))
-      ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
-      (when (and turn-limit (>= requests turn-limit))
-        (throw (ex-info "Agent reached its request budget." {:turn-limit turn-limit})))
-      (when on-request (on-request (dissoc projection :messages)))
-      (let [{:keys [tool_calls] :as reply} (activity/during (:meter session) :provider
-                                                            #(provider/complete session (:messages projection)))
-            answered (conj messages reply)]
-        (if (seq tool_calls)
-          (let [round (tools session answered tool_calls)]
-            (when checkpoint! (checkpoint! round))
-            (recur round (context/advance projection messages round tools-budget answers-budget) (inc requests)))
-          answered)))))
+    (loop [state {:messages start :requests 0 :tools-budget tools-budget :answers-budget answers-budget
+                  :projection (context/project start tools-budget answers-budget)}]
+      (if (:done? state)
+        (:messages state)
+        (recur (step session state))))))
+
+(defn run
+  "One user turn after earlier messages. Returns the whole transcript, in which
+  the first message is the system prompt."
+  [session messages prompt]
+  (turn session (into (initial-history session) messages) prompt))

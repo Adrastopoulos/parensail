@@ -1,89 +1,10 @@
 (ns parensail.selection-test
-  "Real key and mouse bytes in, a terminal emulator's cells and clipboard out."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.approval :as approval]
+            [parensail.emulator :refer [at await! copied drag highlighted right sgr shown with-screen]]
             [parensail.screen :as screen]
             [parensail.terminal :as terminal])
-  (:import [java.io ByteArrayOutputStream]
-           [java.nio.charset StandardCharsets]
-           [java.util Base64]
-           [org.jline.terminal Size]
-           [org.jline.terminal.impl LineDisciplineTerminal]
-           [org.jline.utils ScreenTerminal]))
-
-(def ^:private info
-  {:model "example-1" :dir "/work" :session "abcdef01" :mode :workspace})
-
-(defn- with-screen [{:keys [mouse? cols rows] :or {mouse? true cols 60 rows 16}} f]
-  (let [output (ByteArrayOutputStream.)
-        emulator (ScreenTerminal. cols rows)
-        sent (StringBuilder.)
-        unhandled (atom [])
-        current (atom nil)
-        ;; The console's order: an open panel, then the screen, then the session.
-        shortcut! (fn [action]
-                    (or (terminal/inspect! @current [{:code "(+ 1 2)" :result "3"}] action)
-                        (screen/shortcut! @current action)
-                        (do (swap! unhandled conj action) nil)))]
-    (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" output StandardCharsets/UTF_8)]
-      (.setSize term (Size. cols rows))
-      (let [ui (#'terminal/start term (constantly []) (constantly nil) shortcut! (constantly info)
-                                 (assoc (screen/open term false) :mouse? mouse?) #(.close term))
-            sync! #(locking output
-                     (let [text (.toString output StandardCharsets/UTF_8)]
-                       (.reset output)
-                       (.append sent text)
-                       (.write emulator text)))]
-        (reset! current ui)
-        (f {:ui ui :term term :unhandled unhandled
-            :sent #(do (sync!) (str sent))
-            :cells #(let [cells (long-array (* cols rows))]
-                      (sync!)
-                      (.dump emulator cells nil)
-                      (mapv vec (partition cols cells)))
-            :send! (fn [& text] (.processInputBytes term (.getBytes ^String (str/join text) StandardCharsets/UTF_8)))
-            ;; Every key in one read is handled, and painted, before Enter returns.
-            :read! (fn [& text]
-                     (.processInputBytes term (.getBytes ^String (str (str/join text) "\r") StandardCharsets/UTF_8))
-                     (terminal/prompt! ui))})))))
-
-(defn- text-of [cells]
-  ;; A wide character's second cell holds no character.
-  (str/join (keep #(let [c (ScreenTerminal/cellCodePoint %)] (when (pos? c) (Character/toString c))) cells)))
-
-(defn- shown [{:keys [cells]}]
-  (str/join "\n" (map (comp str/trimr text-of) (cells))))
-
-(defn- highlighted [{:keys [cells]}]
-  (->> (cells) (map (fn [row] (text-of (filter #(ScreenTerminal/cellInverse %) row)))) (remove empty?) vec))
-
-(defn- at
-  "The zero-based cell of the last occurrence of text on screen."
-  [{:keys [cells] :as app} text]
-  (or (last (keep-indexed (fn [y row]
-                            (when-let [i (str/index-of (text-of row) text)]
-                              [(nth (keep-indexed (fn [x c] (when (pos? (ScreenTerminal/cellCodePoint c)) x)) row) i) y]))
-                          (cells)))
-      (throw (ex-info (str "Not on screen: " text) {:screen (shown app)}))))
-
-(defn- sgr [button [x y] end]
-  (str "\033[<" button ";" (inc x) ";" (inc y) end))
-
-(defn- drag [from to]
-  (str (sgr 0 from "M") (sgr 32 to "M") (sgr 0 to "m")))
-
-(defn- right [[x y] n] [(+ x n) y])
-
-(defn- copied [{:keys [sent]}]
-  (mapv #(String. (.decode (Base64/getDecoder) ^String (second %)) StandardCharsets/UTF_8)
-        (re-seq #"\033\]52;c;([^\007]*)\007" (sent))))
-
-(defn- await! [ready?]
-  (loop [n 300]
-    (cond (ready?) true
-          (zero? n) false
-          :else (do (Thread/sleep 10) (recur (dec n))))))
+  (:import [org.jline.terminal Size Terminal]))
 
 (deftest fullscreen-leaves-the-mouse-to-the-terminal-unless-asked
   (with-screen {:mouse? false}
@@ -94,23 +15,7 @@
   (with-screen {}
     (fn [{:keys [read! sent]}]
       (read! "one")
-      (is (re-find #"\033\[\?1002h" (sent)))
-      (is (re-find #"\033\[\?1002l[^h]*\z" (sent)) "off again as soon as the read ends"))))
-
-(deftest leaving-restores-the-terminal-and-nothing-paints-or-tracks-afterwards
-  (with-screen {}
-    (fn [{:keys [ui term read! sent]}]
-      (read! "one")
-      (screen/leave! (:screen ui) term)
-      (let [before (sent)]
-        (is (str/ends-with? before "\033[?1049l"))
-        (is (< (str/last-index-of before "\033[?1002h") (str/last-index-of before "\033[?1002l")))
-        (is (= 1 (count (re-seq #"\033\[\?1007s\033\[\?1007l" before)) (count (re-seq #"\033\[\?1007h\033\[\?1007r" before))))
-        (screen/append! (:screen ui) :styled "late output")
-        (screen/draw! ui nil {})
-        (screen/track! (:screen ui) term)
-        (.flush term)
-        (is (= before (sent)))))))
+      (is (re-find #"\033\[\?1002h" (sent))))))
 
 (deftest a-drag-highlights-and-copies-the-same-lines-without-the-display-gutter-or-the-draft
   (with-screen {}
@@ -235,29 +140,8 @@
         (is (= "hidden words" (peek (copied app))) "the search match, not the earlier selection")
         (read! (select))
         (is (= ["hidden"] (highlighted app)))
-        (.setSize term (Size. 40 12))
+        (.setSize ^Terminal term (Size. 40 12))
+        (terminal/resize! ui 40 12)
         (screen/draw! ui nil {})
         (screen/shortcut! ui :copy)
-        (.flush term)
         (is (= "the reply" (peek (copied app))))))))
-
-(deftest an-approval-that-arrives-during-a-selection-stays-readable-and-keeps-the-selected-text
-  (with-screen {}
-    (fn [{:keys [ui send!] :as app}]
-      (screen/append! (:screen ui) :styled (str/join "\n" (map #(str "entry " %) (range 30))))
-      (let [answer (future (terminal/prompt! ui))]
-        (try
-          (is (await! #(str/includes? (shown app) "entry 29")))
-          (send! (drag (at app "entry 22") (right (at app "entry 23") 7)))
-          (is (await! #(= ["entry 22" "entry 23"] (highlighted app))))
-          (terminal/begin! ui nil)
-          (swap! (:activity ui) assoc :paused (System/nanoTime)
-                 :approval (approval/layout (approval/panel {:action {:cell "(spit \"a\" 1)"} :token "1234"}) 59 16))
-          (terminal/refresh! ui)
-          (is (str/includes? (shown app) "/allow 1234"))
-          (is (str/includes? (shown app) "(spit \"a\" 1)"))
-          (send! "\033c")
-          (is (await! #(= ["entry 22\nentry 23"] (copied app))))
-          (send! "\r")
-          (is (= "" (deref answer 3000 :timeout)))
-          (finally (future-cancel answer)))))))

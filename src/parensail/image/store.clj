@@ -1,6 +1,6 @@
-(ns parensail.live.store
-  "An explicitly saved image is data beside the workspace's journals, not a
-  file in its source tree. The normal launcher never reads it."
+(ns parensail.image.store
+  "Live definitions that a person chose to keep. They are data beside the saved
+  sessions, and the core sends them to each new image. It never runs them itself."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [parensail.history :as history])
@@ -32,7 +32,7 @@
 
 (defn load-profile [settings]
   (when-not (:no-history settings)
-    (try (read-profile (.toPath (io/file (history/storage-directory settings) "live.json")))
+    (try (read-profile (.toPath (io/file (history/shared-directory settings) "live.json")))
          (catch IOException e (throw (ex-info "Cannot read the private live profile." {} e))))))
 
 (defn- replace! [^Path dir path data]
@@ -46,7 +46,7 @@
 (defn save! [settings revision entries previous]
   (when (:no-history settings) (throw (ex-info "This session does not persist data." {})))
   (try
-    (let [dir (.toPath ^java.io.File (history/storage-directory! settings))
+    (let [dir (.toPath ^java.io.File (history/shared-directory! settings))
           path (.resolve dir "live.json")
           data {:revision (str (random-uuid)) :entries entries :previous previous}]
       ;; Serialize the short compare-and-replace only. No worker runs or
