@@ -10,6 +10,9 @@
   (case name
     "echo" {:content [{:type "text" :text (json/write-str arguments)}] :structuredContent arguments}
     "refuse" {:content [{:type "text" :text "no"}] :isError true}
+    "picture" {:content [{:type "text" :text "drawn"}
+                         {:type "image" :mimeType "image/png" :data (arguments "png")}
+                         {:type "image" :mimeType "image/png" :data "bm90IGFuIGltYWdl"}]}
     "pid" {:content [] :structuredContent {:pid (.pid (ProcessHandle/current))}}
     "hang" (Thread/sleep 60000)
     "environment" {:content [] :structuredContent {:env (into {} (System/getenv))}}

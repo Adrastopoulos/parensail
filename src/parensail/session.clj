@@ -5,19 +5,26 @@
             [clojure.string :as str]
             [parensail.activity :as activity]
             [parensail.agent :as agent]
+            [parensail.attachment :as attachment]
             [parensail.capabilities :as capabilities]
             [parensail.config :as config]
             [parensail.context :as context]
+            [parensail.git :as git]
+            [parensail.grants :as grants]
             [parensail.guidance :as guidance]
             [parensail.history :as history]
+            [parensail.home :as home]
+            [parensail.host :as host]
             [parensail.image :as image]
             [parensail.mcp :as mcp]
+            [parensail.media :as media]
+            [parensail.memory :as memory]
             [parensail.permissions :as permissions]
             [parensail.project :as project]
             [parensail.provider :as provider]
             [parensail.recall :as recall]
             [parensail.repl.host :as repl]
-            [parensail.review :as review]
+            [parensail.delegate :as delegate]
             [parensail.runtime :as runtime]
             [parensail.sandbox :as sandbox]
             [parensail.self :as self]
@@ -26,12 +33,16 @@
   (:import [java.io Closeable]
            [java.time Duration]))
 
-(defn- checkpoint! [{:keys [state store meter settings]} changes]
+(defn- image-messages [{:keys [messages pending pending-images]}]
+  (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
+
+(defn- checkpoint! [{:keys [state store meter settings images]} changes]
   ;; Effort can change while the calling thread is waiting on a model. Order
   ;; each corresponding journal record with the state transition it describes.
   (locking state
     ;; Save first. A state that the journal refuses must not stay in memory,
     ;; where it would make each later save fail too.
+    (media/persist! images (image-messages (merge @state changes)))
     (when store (history/save! store (assoc (merge @state changes) :workspace (:workspace settings)
                                             :activity (activity/snapshot meter))))
     (swap! state merge changes)))
@@ -49,11 +60,12 @@
   (when-let [^Closeable process (first (reset-vals! worker nil))]
     (.close process)))
 
-(defn- worker! [{:keys [settings worker operations state paths]}]
+(defn- worker! [{:keys [settings worker operations state paths dirs attach!]}]
   (or @worker
-      (let [{:keys [workspace read-only? init executables]} settings
+      (let [{:keys [workspace read-only? init executables git home]} settings
             process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
-                                           :read-only? read-only? :executables executables})]
+                                           :read-only? read-only? :executables executables :git git :home home :dirs @dirs
+                                           :image! #(attach! (media/prepare %))})]
         (try
           (when (and (not read-only?) init)
             (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
@@ -87,20 +99,46 @@
        (swap! state assoc :restarted? true))
      path)))
 
-(defn- stopped! [{:keys [state worker event! cancel-reviews!]}]
-  (cancel-reviews!)
+(defn- add-dir!
+  "Asks to open another directory for writing. The running cell keeps its worker,
+  whose sandbox is fixed, and the next one gets a new worker."
+  [{:keys [settings dirs approve project]} path]
+  (when-not (and (string? path) (.isAbsolute (io/file path)) (not (str/includes? path ":")))
+    (throw (ex-info "Give an absolute path without a colon." {})))
+  (let [dir (sandbox/workspace path)]
+    (if (or (= dir (:workspace settings)) (some #{dir} @dirs))
+      {:dir dir :added false}
+      (do (host/approve! approve {:add-dir dir :same-project? (= @project (git/project dir))})
+          (swap! dirs conj dir)
+          {:dir dir :added true :note "The REPL restarts after this cell. Use absolute paths or {:dir path} for this directory."}))))
+
+(defn keep-grants!
+  "Keeps the approvals of this session for later sessions in the same project,
+  or forgets the kept ones. Returns how many are kept."
+  [{:keys [settings policy project]} keep?]
+  (let [grants (if keep? (into #{} (remove :search) (:grants @policy)) #{})]
+    (grants/save! settings @project grants)
+    (count grants)))
+
+(defn- stopped! [{:keys [state worker event! cancel-agents!]}]
+  (cancel-agents!)
   (swap! state assoc :restarted? true)
   (stop-worker! worker)
   (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."}))
 
 (defn evaluate!
   ([session code] (evaluate! session code false))
-  ([{:keys [denied? event!] :as session} code strict?]
+  ([{:keys [denied? event! attached] :as session} code strict?]
    (vreset! denied? false)
+   (reset! attached [])
    (event! {:type :status :text "Evaluating"})
    (try
-     (let [worker (worker! session)
-           value (if strict? (repl/run! worker "eval" code) (repl/evaluate worker code))]
+     (let [open @(:dirs session)
+           process (worker! session)
+           value (if strict? (repl/run! process "eval" code) (repl/evaluate process code))]
+       (when-not (= open @(:dirs session))
+         (stop-worker! (:worker session))
+         (swap! (:state session) assoc :restarted? true))
        (when @denied? (throw (ex-info "Host request declined." {:declined true})))
        value)
      (catch InterruptedException e (stopped! session) (throw e))
@@ -108,7 +146,16 @@
        (when (:reset-worker (ex-data e)) (stopped! session))
        (throw e)))))
 
-(defn- evaluate-cell [{:keys [event! authorize!] :as session} code title]
+(defn- recalled!
+  "Text from memory for the model. The person sees how much there is."
+  [{:keys [event!]} {:keys [text] n :count}]
+  (when text
+    (event! {:type :notice :text (str "Memory · " n (if (= 1 n) " fact" " facts") " · /memory")})
+    text))
+
+(defn- evaluate-cell
+  "Returns the text of a result, or a map with what the model gets besides."
+  [{:keys [event! authorize! attached] :as session} code title]
   (let [id (str (random-uuid))]
     (event! {:type :cell :code code :title title :id id})
     (try
@@ -116,9 +163,13 @@
         (throw (ex-info (if (get-in session [:settings :interactive?]) "Cell declined."
                             "Cell requires approval. Use --yes to run sandboxed cells.")
                         {:declined true})))
-      (let [result (activity/during (:meter session) :tool #(evaluate! session code))]
-        (event! {:type :result :id id :text result})
-        result)
+      (let [result (activity/during (:meter session) :tool #(evaluate! session code))
+            images (first (reset-vals! attached []))]
+        (event! (cond-> {:type :result :id id :text result} (seq images) (assoc :images images)))
+        (let [context (some->> (:memory session) memory/late! (recalled! session))]
+          (if (or context (seq images))
+            (cond-> {:content result} (seq images) (assoc :images images) context (assoc :context context))
+            result)))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
@@ -132,9 +183,13 @@
     (image/run-turn! live params messages prompt)
     (agent/run params messages prompt)))
 
-(defn- turn! [{:keys [event! state settings operations paths cancel-reviews!] :as session} prompt]
-  (let [{:keys [messages model effort restarted? interrupted? pending]} @state
+(defn- turn! [{:keys [event! state settings operations paths cancel-agents! images] :as session} prompt]
+  (let [complete (fn [request]
+                   (let [complete (provider/completer request)]
+                     (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
+        {:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
+        sent (attachment/content prompt)
         ;; Snapshot once, without a catalog request. A window discovered during
         ;; this turn can change the next turn's budget, not a live projection.
         window (if-let [known (:model-window settings)] (known model) (config/context-window settings model))
@@ -151,26 +206,38 @@
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy)
                       :evaluate (partial evaluate-cell session)
-                      :complete (provider/completer {:connection (:connection settings) :model model :effort effort
-                                                     :meter (:meter session) :observe observe
-                                                     :emit #(event! {:type :delta :text %})})
+                      :known-image? (partial media/known? images)
+                      :complete (complete {:connection (:connection settings) :model model :effort effort
+                                           :meter (:meter session) :observe observe
+                                           :emit #(event! {:type :delta :text %})})
                       :on-request (fn [projection]
                                     (swap! state #(assoc % :projection (assoc projection :tool-budget budget) :usage nil
                                                          :previous-input (get-in % [:usage :input])))
                                     (event! {:type :status :text "Thinking"}))
-                      :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil}))]
+                      :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil :pending-images nil}))]
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.
-    (checkpoint! session {:pending prompt :interrupted? true :running-effort (or effort "default")})
-    (let [completed (try (run-turn! session (assoc params :helpers (helpers! session)) messages prompt)
+    (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true :running-effort (or effort "default")})
+    (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
+          context (recalled! session found)
+          prompt (if context (assoc sent :context context) prompt)
+          ;; Without a saved round, the next try starts from the same messages.
+          give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
+          completed (try (run-turn! session (assoc params :helpers (helpers! session)) messages prompt)
                          (catch Exception e
-                           (cancel-reviews!)
+                           (cancel-agents!)
+                           (give-again!)
                            ;; Persist the time spent on a failed or cancelled call. Never
                            ;; retry a journal write that was itself the source of failure.
                            (when-not (:storage (ex-data e)) (checkpoint! session {}))
                            (throw e))
                          (finally (swap! state dissoc :running-effort :previous-input)))]
-      (checkpoint! session {:messages (subvec completed 1) :interrupted? false :pending nil :restarted? false}))))
+      (try (checkpoint! session {:messages (subvec completed 1) :interrupted? false :pending nil :pending-images nil
+                                 :restarted? false})
+           (catch Exception e (give-again!) (throw e)))
+      (delegate/tidy! (:workspace settings) (:jobs session))
+      (when-let [memory (:memory session)]
+        (memory/completed! memory (subvec completed (min (count completed) (inc (count messages)))))))))
 
 (defn- within! [^Duration budget run!]
   (if-not budget
@@ -192,15 +259,21 @@
         (finally (.interrupt timer))))))
 
 (defn prompt!
+  "Runs one turn. The prompt is text or, with images, a map of :content and :images."
   ([session prompt] (prompt! session prompt nil))
   ([session prompt budget]
-   (when (str/blank? prompt) (throw (ex-info "A prompt is required." {})))
+   (let [{:keys [content images] :as message} (assoc (attachment/content prompt) :role "user")]
+     (when-not (and (or (nil? content) (string? content)) (or (seq images) (not (str/blank? content))))
+       (throw (ex-info "A prompt is required." {})))
+     (when-not (and (string? content) (attachment/valid? message) (every? #(media/known? (:images session) %) images))
+       (throw (ex-info "An image in this prompt is not part of the conversation. Attach it again." {}))))
    (within! budget #(turn! session prompt))))
 
 (def ^:private worker-functions
   "Functions that a worker defines itself, without a request to the host."
   {"file/changes" {:usage "(file/changes) or (file/changes path) review this REPL’s helper writes"}
    "file/edit" {:usage "(file/edit path old new) or (file/edit path [[old new] ...])"}
+   "file/image" {:usage "(file/image path) attaches a PNG, JPEG, GIF or WebP file to this result, so that you can see it"}
    "file/lines" {:usage "(file/lines path first last) numbered lines, up to 100"}
    "file/write" {:usage "(file/write path text) replace or create a file"}
    "sh" {:usage "(sh \"git status | head\") runs a shell line, (sh \"git\" \"log\" \"-3\" :dir \"x\") exact arguments. Returns :exit, :out, :err."}})
@@ -209,7 +282,7 @@
   "The built-in REPL functions of this session by name, each with its :usage."
   [{:keys [operations settings]}]
   (-> (sorted-map)
-      (into (if (:read-only? settings) (select-keys worker-functions ["file/lines" "sh"]) worker-functions))
+      (into (if (:read-only? settings) (select-keys worker-functions ["file/image" "file/lines" "sh"]) worker-functions))
       (into operations)))
 
 (defn capabilities
@@ -218,7 +291,8 @@
   (let [{:keys [mode grants commands search]} @policy
         read-only? (:read-only? settings)]
     (cond-> {:functions (vec (keys (functions session)))
-             :workspace (if read-only? "read-only" "writable, except .git")
+             :workspace (if read-only? "read-only" "writable. Git commits work; its config and hooks are protected")
+             :added-directories (some-> (:dirs session) deref)
              :network "REPL code is offline."
              :host-actions (cond
                              read-only? "Disabled."
@@ -267,9 +341,15 @@
                       :invoke #(info @current)}})]
     (vreset! current (update session :operations into more))))
 
+(defn- each!
+  "Calls every step, also after one that fails. Then throws the first failure."
+  [& steps]
+  (when-let [failure (reduce (fn [failure step] (try (step) failure (catch Throwable e (or failure e)))) nil steps)]
+    (throw failure)))
+
 (defn- open-in
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
-           model-override effort-override fork source shown-workspace] :as settings} previous]
+           model-override effort-override fork source shown-workspace staged] :as settings} previous]
   (when (and fork (or resume (not save?)))
     (throw (ex-info "Fork requires saved history and a new session." {})))
   (let [settings (assoc (dissoc settings :source :fork :shown-workspace) :workspace (sandbox/workspace workspace))
@@ -279,47 +359,88 @@
         guidance (when connection (guidance/discover settings))
         settings (assoc settings :guidance (:instructions guidance)
                         :executables (when-not read-only?
-                                       (mapv #(sandbox/executable (:workspace settings) %) (:executables settings))))
+                                       (mapv #(sandbox/executable (:workspace settings) %) (:executables settings)))
+                        :home (when-not read-only? (home/locate (:home-paths settings)))
+                        ;; Opened with the first command, not with the session.
+                        :git (when-not read-only? (delay (git/open (:workspace settings)))))
         paths (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings)))
-        policy (permissions/policy settings)
+        dirs (atom [])
+        project (delay (git/project (:workspace settings)))
+        policy (permissions/policy (assoc settings :kept-grants
+                                          (when (and save? (not read-only?)) (grants/load-for settings @project))))
         denied? (volatile! false)
         clients (mcp/open-session (web/servers (:web settings) mcp))
         sources (atom [])
         worker (atom nil)
-        jobs (atom {})
-        cancel-reviews! #(review/cancel! jobs)
+        ;; A finished report remains when the session moves to another directory.
+        jobs (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref)))
+        cancel-agents! #(delegate/cancel! jobs)
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
+        id (or (:id previous) (:id store) (str (random-uuid)))
+        snapshot (if previous (select-keys @(:state previous) [:model :effort :messages :pending :pending-images :interrupted? :usage])
+                     (or branch (:snapshot store)))
+        closed? (volatile! false)
+        memory (when (and connection (:memory settings) (not read-only?))
+                 (try (memory/open {:settings settings :project @project :session-id id :clients clients :keep? (boolean store)
+                                    :messages (:messages snapshot)
+                                    :on-problem #(when-not @closed? (event! {:type :notice :text %}))})
+                      ;; A wrong setting must not leave the chat locked.
+                      (catch Exception e
+                        (.close ^Closeable clients)
+                        (when (and store (nil? previous)) (.close ^Closeable store))
+                        (throw e))))
         owns-store? (atom (nil? previous))
+        images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
+        attached (atom [])
+        attach! (fn [image]
+                  (when (>= (count @attached) attachment/request-limit)
+                    (throw (ex-info (str "One result can have up to " attachment/request-limit " images.") {})))
+                  (let [ref (media/add! (:own images) image)]
+                    (swap! attached conj ref)
+                    ref))
         close! (fn []
-                 (cancel-reviews!)
-                 (try (stop-worker! worker)
-                      (finally
-                        (try (.close ^Closeable clients)
-                             (finally (when (and store (compare-and-set! owns-store? true false))
-                                        (.close ^Closeable store)))))))]
+                 (each! cancel-agents!
+                        #(stop-worker! worker)
+                        #(delegate/settle! (:workspace settings) jobs event!)
+                        #(when memory
+                           (vreset! closed? true)
+                           (try (memory/close! memory)
+                                (catch Exception e
+                                  (event! {:type :notice :text (str "Shared memory did not keep the last turns: " (ex-message e))}))))
+                        #(when-let [signing (:git settings)] (when (realized? signing) ((:close! @signing))))
+                        #(.close ^Closeable clients)
+                        ;; Last, and always: another process cannot open the chat before this.
+                        #(when (and store (compare-and-set! owns-store? true false)) (.close ^Closeable store))))]
     (try
-      (let [snapshot (if previous (select-keys @(:state previous) [:model :effort :messages :pending :interrupted? :usage])
-                         (or branch (:snapshot store)))
+      (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
             authorize! (partial permissions/authorize! policy
                                 (fn [action] (activity/during meter :approval #(approve action))))
-            state (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity)
+            state (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
                                {:restarted? (boolean snapshot)}
                                (when (and model-override (not= model-override (:model snapshot)))
                                  {:model model-override :usage nil})
                                (when effort-override {:effort effort-override})))
-            broker (assoc settings :clients clients :paths paths :web-results sources
+            ;; A person who writes a URL wants it read.
+            authorize-typed! (fn [{:keys [GET]}]
+                               (and GET (not= :ask (:mode @policy))
+                                    (let [{:keys [messages pending]} @state]
+                                      (permissions/typed-url? (cons pending (keep #(when (= "user" (:role %)) (:content %)) messages)) GET))))
+            broker (assoc settings :clients clients :paths paths :dirs dirs :web-results sources
+                          :attach-image! #(attach! (media/from-base64 %))
                           :approve (fn [action]
                                      ;; The prelude defines helpers. It has no host authority.
                                      (when (and @worker (not @denied?))
-                                       (if (authorize! action)
+                                       (if (or (authorize-typed! action) (authorize! action))
                                          (do (event! {:type :host :action action}) true)
                                          (do (vreset! denied? true) false)))))
-            inspect (assoc (into (sorted-map) (:operations guidance))
-                           "project/search" {:usage (str "(project/search text [path]) literal workspace search."
-                                                         " Returns :matches with :path :line :column (byte) :excerpt,"
-                                                         " and :truncated? after 32 hits or incomplete data.")
-                                             :invoke (partial project/search (:workspace settings))})
+            inspect-in (fn [workspace]
+                         (assoc (into (sorted-map) (:operations guidance))
+                                "project/search" {:usage (str "(project/search text [path]) literal workspace search."
+                                                              " Returns :matches with :path :line :column (byte) :excerpt,"
+                                                              " and :truncated? after 32 hits or incomplete data.")
+                                                  :invoke (partial project/search workspace)}))
+            inspect (inspect-in (:workspace settings))
             operations (cond-> inspect
                          connection
                          (assoc "session/recall"
@@ -333,12 +454,19 @@
                                  :invoke (fn [& args] (apply recall/recent (:messages @state) args))})
                          (and store (:global-resume? settings) (not read-only?)) (into (transcript/operations broker))
                          (not read-only?) (into (capabilities/operations broker))
+                         (not read-only?) (assoc "project/add-dir"
+                                                 {:usage (str "(project/add-dir \"/absolute/path\") asks the user to let you also change files there,"
+                                                              " such as a worktree of this repository.")
+                                                  :invoke (partial add-dir! {:settings settings :dirs dirs :project project
+                                                                             :approve (:approve broker)})})
                          (and (not read-only?) agents connection)
-                         (into (review/operations (assoc broker :inspection-ops inspect) jobs)))
-            session {:id (or (:id previous) (:id store) (str (random-uuid))) :state state :store store :meter meter
+                         (into (delegate/operations (assoc broker :operations-in inspect-in :model-now #(:model @state)) jobs)))
+            operations (cond-> operations memory (into (memory/operations memory)))
+            session {:id id :memory memory :state state :store store :meter meter
                      :owns-store? owns-store?
-                     :settings settings :paths paths :policy policy :worker worker :jobs jobs :cancel-reviews! cancel-reviews!
+                     :settings settings :project project :paths paths :dirs dirs :policy policy :worker worker :jobs jobs :cancel-agents! cancel-agents!
                      :operations operations :event! event! :authorize! authorize! :denied? denied?
+                     :images images :attached attached :attach! attach!
                      :web-results sources
                      ;; A person opening a search hit confirms that exact URL,
                      ;; even when unapproved *agent* actions are blocked in auto.
@@ -353,13 +481,17 @@
                                 (get-in (capabilities/web-operations
                                          (assoc broker :approve #(boolean (:search %)))) ["web/search" :invoke]))
                      :sources (:sources guidance) :skills (:skills guidance)
-                     :messages (:messages @state) :pending (:pending @state) :close! close!}
+                     :messages (:messages @state) :pending (:pending @state) :pending-images (:pending-images @state) :close! close!}
             session (self-describing session (:approve broker))]
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when (or branch previous) (checkpoint! session {}))
+        (when (and agents connection (not read-only?) (nil? previous))
+          (doseq [text (delegate/leftovers settings @project)] (event! {:type :notice :text text})))
         (assoc session :prompt! #(prompt! session % (:budget settings))
-               :fork-snapshot #(assoc (select-keys @state [:messages :model :effort :pending :interrupted?])
+               :add-image! #(media/add! (:own images) (media/from-base64 %))
+               :fork-snapshot #(assoc (select-keys @state [:messages :model :effort :pending :pending-images :interrupted?])
+                                      :image-directory (:directory images)
                                       :workspace (:workspace settings) :id (:id session))))
       (catch Exception e (close!) (throw e)))))
 

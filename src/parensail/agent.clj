@@ -2,10 +2,12 @@
   "The agent loop. It runs in the live image, so a running session can replace
   any function here. Each round calls `step` again, and so uses its new
   definition. The caller supplies every effect: :complete, :evaluate,
-  :checkpoint!, :on-request and :steer!."
+  :checkpoint!, :on-request and :steer!. A prompt, a correction and the value of a
+  cell are text or, with images, a map of :content and :images."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.context :as context]))
 
 (def instructions (slurp (io/resource "parensail/system.md")))
@@ -16,7 +18,13 @@
     :content (str instructions
                   "\nModel: " (pr-str model)
                   "\nWorking directory: " (pr-str (str workspace))
-                  "\nSandbox: offline, " (if read-only? "read-only" "writable here except .git")
+                  "\nSandbox: " (if read-only? "read-only" "writable here. Git commits work; its config and hooks are protected")
+                  ". No direct network"
+                  (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
+                                            [["web/read" "(web/read url) returns response headers and raw HTML"]
+                                             ["web/page" "(web/page url) readable text"]
+                                             ["web/search" "(web/search \"words\") finds sources"]]))]
+                    (str ", but " (str/join ", " web)))
                   (when unattended? "; unattended, ungranted host actions blocked")
                   (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
                   (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
@@ -24,6 +32,8 @@
                   (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
                   (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
                   (when live-note (str "\n" live-note))
+                  (when (contains? operations "memory/save")
+                    "\nWith memory/save, keep facts for later sessions: the user's standing preferences, decisions, and what took effort to find. Name their sources.")
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
                   (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills)))}])
@@ -49,7 +59,7 @@
     (if (or (not (string? code)) (str/blank? code))
       (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
       (try
-        (assoc result :content (evaluate code (when (and (string? title) (not (str/blank? title))) title)))
+        (merge result (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))
         (catch clojure.lang.ExceptionInfo e
           (if (:redirected (ex-data e))
             (assoc result :skipped? true :content (ex-message e))
@@ -69,7 +79,7 @@
       (throw (InterruptedException.)))
     (if-let [input (when steer! (steer!))]
       (conj (skip-calls completed pending "Not run. The user redirected this task.")
-            {:role "user" :content input})
+            (merge {:role "user"} (attachment/content input)))
       (if-not call
         completed
         (do
@@ -104,7 +114,7 @@
 (defn turn [session history prompt]
   (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)
         answers-budget (or (:answer-history-chars session) context/default-answer-budget)
-        start (conj history {:role "user" :content prompt})]
+        start (conj history (merge {:role "user"} (attachment/content prompt)))]
     (loop [state {:messages start :requests 0 :tools-budget tools-budget :answers-budget answers-budget
                   :projection (context/project start tools-budget answers-budget)}]
       (if (:done? state)

@@ -11,14 +11,38 @@
          (when (seq tools) (str "\nExecutables: " (str/join ", " tools)))
          (when (seq @paths) (str "\nRead-only: " (str/join ", " @paths))))))
 
+(defn- line [{:keys [mcp tool prefix hook address outside-sandbox agents worktrees add-dir searches] :as grant}]
+  (cond
+    searches "web searches"
+    agents "agents"
+    worktrees "worktrees of this repository"
+    add-dir add-dir
+    mcp (str (name mcp) " · " (or tool "every tool"))
+    prefix (str (str/join " " prefix) " …")
+    hook (str hook " hook on the host")
+    address (str address " · every page")
+    outside-sandbox (str/join " " (map pr-str outside-sandbox))
+    :else (pr-str grant)))
+
+(defn- short-line [grant]
+  (let [text (str/replace (line grant) #"\s+" " ")]
+    (if (> (count text) 96) (str (subs text 0 95) "…") text)))
+
 (def command
-  {:repl? true :args "[workspace|auto|ask|reset]" :help "Auto blocks ungranted host actions without interrupting work"
-   :suggest (fn [_ arg] (commands/matching arg ["workspace" "auto" "ask" "reset"]))
+  {:repl? true :args "[workspace|auto|ask|reset|keep|forget]"
+   :help "Show or change what runs without asking. Keep saves the approvals below for this project"
+   :suggest (fn [_ arg] (commands/matching arg ["workspace" "auto" "ask" "reset" "keep" "forget"]))
    :run (fn [{:keys [say]} arg]
-          (when arg
-            (client/permit! (keyword arg))
-            (when (= arg "auto") (client/tell! :withdraw :skip)))
-          (let [{:keys [policy] :as session} @client/current]
-            (say (str (summary session)
-                      (when-not arg
-                        (apply str (map #(str "\n  " (pr-str %)) (concat (:commands @policy) (:grants @policy)))))))))})
+          (case arg
+            nil nil
+            "keep" (say (str "Kept for this project: " (client/keep-grants! true) " approvals. /permissions forget removes them."))
+            "forget" (do (client/keep-grants! false) (say "Kept approvals removed. This session still has its own until /permissions reset."))
+            (do (client/permit! (keyword arg))
+                (when (= arg "auto") (client/tell! :withdraw :skip))))
+          (when-not (#{"keep" "forget"} arg)
+            (let [{:keys [policy] :as session} @client/current]
+              (say (str (summary session)
+                        (when-not arg
+                          (apply str (map #(str "\n  " (short-line %))
+                                          (concat (map (fn [argv] {:outside-sandbox argv}) (:commands @policy))
+                                                  (:grants @policy))))))))))})

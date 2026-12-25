@@ -14,12 +14,19 @@
                    (catch Exception _ nil))]
     (if (map? input) input {"INVALID_JSON" arguments})))
 
-(defn- encode [{:keys [role content tool_calls tool_call_id]}]
+(defn- blocks [{:keys [content images]}]
+  (into (if (str/blank? content) [] [{:type "text" :text content}])
+        (map (fn [{:keys [media-type data]}]
+               {:type "image" :source {:type "base64" :media_type media-type :data data}}))
+        images))
+
+(defn- encode [{:keys [role content images tool_calls tool_call_id] :as message}]
   (if (= "tool" role)
     [{:role "user"
-      :content [{:type "tool_result" :tool_use_id (tool-id tool_call_id) :content content}]}]
+      :content [{:type "tool_result" :tool_use_id (tool-id tool_call_id)
+                 :content (if images (blocks message) content)}]}]
     [{:role role
-      :content (into (if (str/blank? content) [] [{:type "text" :text content}])
+      :content (into (blocks message)
                      (map (fn [{:keys [id function]}]
                             {:type "tool_use" :id (tool-id id) :name (:name function)
                              :input (tool-input (:arguments function))}))

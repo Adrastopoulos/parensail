@@ -41,8 +41,10 @@
      :fork-snapshot #(hash-map :workspace workspace :messages @messages)
      :pending (when (or resume fork) "Check again.")
      :close! #(log "closed" workspace)
+     :add-image! #(if (#{"bad" ""} %) (throw (ex-info "This is not a PNG" {})) {:image % :media-type "image/png" :width 4 :height 3})
      :prompt! (fn [text]
-                (case text
+                (case (if (map? text) :images text)
+                  :images (event! {:type :delta :text (pr-str (:content text) (map :image (:images text)))})
                   "work" (do (event! {:type :status :text "Thinking"})
                              (event! {:type :delta :text "Working "})
                              (event! {:type :delta :text "λ\n"})
@@ -117,7 +119,7 @@
           (is (= -32600 (get-in (request! client 0 "session/new" {}) [0 :error :code])))
           (is (= {:protocolVersion 1 :loadSession true}
                  (let [result (:result (peek (request! client 1 "initialize" {:protocolVersion 99})))]
-                   (is (= {:embeddedContext true :image false :audio false}
+                   (is (= {:embeddedContext true :image true :audio false}
                           (get-in result [:agentCapabilities :promptCapabilities])))
                    (is (= {} (get-in result [:agentCapabilities :sessionCapabilities :resume])))
                    (is (= {} (get-in result [:agentCapabilities :sessionCapabilities :fork])))
@@ -353,3 +355,17 @@
                                                      {:type "resource_link" :name "deps.edn"
                                                       :uri "file:///w/deps.edn"}]})]
           (is (= "Read\n[deps.edn](file:///w/deps.edn)" (get-in params [:update :content :text]))))))))
+
+(deftest image-blocks-reach-the-session-in-order-and-a-refused-one-fails-the-request
+  (with-client
+    (fn [client]
+      (let [session (open! client)
+            send (fn [id & blocks]
+                   (request! client id "session/prompt" {:sessionId session :prompt blocks}))
+            image (fn [data] {:type "image" :mimeType "image/png" :data data})]
+        (let [messages (send "a" (image "one") {:type "text" :text "or"} (image "two"))]
+          (is (= "\"[Image 1]\\nor\\n[Image 2]\" (\"one\" \"two\")" (:text (:content (first (updates messages))))))
+          (is (= "end_turn" (get-in (peek messages) [:result :stopReason]))))
+        (is (= {:code -32602 :message "This is not a PNG"} (:error (peek (send "b" (image "bad"))))))
+        (is (= -32602 (get-in (peek (send "c" {:type "image"})) [:error :code])))
+        (is (= "end_turn" (get-in (peek (send "d" {:type "text" :text "still open"})) [:result :stopReason])))))))

@@ -275,7 +275,9 @@
   that a tool loop must send back. Only the same protocol, endpoint, and model
   receive it. That reasoning is valid only after the messages that produced it,
   so a caller that changes or removes earlier messages must remove the metadata
-  from the assistant messages that follow."
+  from the assistant messages that follow.
+
+  An image of a message has its :media-type and Base64 :data here."
   [{:keys [connection model effort emit observe tool]} messages]
   (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]

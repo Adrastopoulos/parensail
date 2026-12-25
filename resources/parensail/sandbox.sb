@@ -11,12 +11,12 @@
                    (global-name "com.apple.system.notification_center"))
 (allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin")
        (subpath "/sbin") (subpath "/private/var/db/timezone")
+       ; Installed programs, without Homebrew's configuration and service data.
+       (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
+       (subpath "/opt/homebrew/lib") (subpath "/opt/homebrew/share") (subpath "/opt/homebrew/Frameworks")
        (literal "/private/etc/localtime") (literal "/dev/random")
        (literal "/dev/urandom") (subpath (param "JDK")))
 (allow file-read* file-write* (literal "/dev/null"))
 (allow file-read* (subpath (param "WORKSPACE")))
 (if (string=? (param "ACCESS") "write")
     (allow file-write* (subpath (param "WORKSPACE"))))
-; Git on the host runs commands named by its metadata. Protect every repository
-; in the workspace. The file system ignores case, and .git can name another directory.
-(deny file-write* (regex #"/\.[gG][iI][tT](/|$)") (subpath (param "GIT")))

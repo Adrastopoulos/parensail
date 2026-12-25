@@ -2,7 +2,9 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.emulator :refer [at await! copied drag highlighted right shown with-screen]]
+            [parensail.client :as client]
             [parensail.glass :as glass]
+            [parensail.link :as link]
             [parensail.screen :as screen]
             [parensail.terminal :as terminal]))
 
@@ -58,8 +60,14 @@
         (send! "\033y")
         (is (true? (deref answer 3000 :timeout))))
       (let [answer (asking app host)]
+        ;; No prefix limits what a program such as echo at a path can do.
+        (send! "\033s")
+        (is (= :waiting (deref answer 200 :waiting)))
         (send! "\033a")
-        (is (= :session (deref answer 3000 :timeout)))))))
+        (is (= :session (deref answer 3000 :timeout))))
+      (let [answer (asking app {:outside-sandbox ["gh" "pr" "create"]})]
+        (send! "\033s")
+        (is (= :wide (deref answer 3000 :timeout)))))))
 
 (deftest a-correction-ends-a-model-request-but-not-one-that-the-person-made
   (with-screen {}
@@ -146,3 +154,50 @@
         (screen/draw! ui nil {})
         (glass/copy! glass "late copy")
         (is (= before (sent)))))))
+
+(deftest only-a-paste-of-nothing-but-paths-and-one-key-ask-for-an-image
+  (let [asked (atom []) sent (atom [])
+        paste #(str "\033[200~" % "\033[201~")
+        typed (fn [on-attach & texts]
+                (reset! asked []) (reset! sent [])
+                (with-screen {:on-attach on-attach}
+                  (fn [{:keys [glass]}]
+                    (doseq [text texts] (glass/typed! (assoc glass :on-input #(swap! sent conj %)) text))))
+                (str/join @sent))
+        attach #(swap! asked conj %)]
+    (doseq [text ["Read this!\n\ny\n  indented \\path  " "" "\026\033y" "see /tmp/a.png" "/tmp/\033[200~x" "日本🔎"
+                  (str "/" (.repeat "x" 9000))]]
+      (testing (subs text 0 (min 20 (count text)))
+        (is (= (str "a" (paste text) "b") (typed nil "a" (paste text) "b") (typed attach (str "a" (paste text) "b"))))
+        (is (= (paste text) (typed attach "\033[200~" text "\033[201~")) "in more than one read")
+        (doseq [n (range 1 6)]
+          (is (= (str (paste text) "ok") (typed attach (str "\033[200~" text (subs "\033[201~" 0 n)) (subs "\033[201~" n) "ok"))
+              "One read can end within the mark that ends a paste."))
+        (is (empty? @asked))))
+    (is (= "ab" (typed attach (str "a" (paste "/tmp/my\\ shot.png ") "b"))))
+    (is (= [{:paths [["/tmp/my\\ shot.png"] ["/tmp/my shot.png"]] :text "/tmp/my\\ shot.png "}] @asked))
+    (is (= "ab" (typed attach "a\026b")))
+    (is (= [{:clipboard? true}] @asked))))
+
+(deftest deleting-a-label-removes-the-image-from-the-draft
+  (let [image {:image "one" :media-type "image/png" :width 40 :height 30}
+        other (assoc image :image "two")
+        sent (atom [])]
+    (reset! client/attachments {"[Image 1]" image "[Image 2]" other})
+    (try
+      (with-redefs [client/call! (fn [_ prompt _] (swap! sent conj prompt)) link/settle! (constantly nil)]
+        (with-screen {}
+          (fn [{:keys [ui read! send!] :as app}]
+            (let [submit (fn [& keys] (client/prompt! (apply read! keys)) (peek @sent))]
+              (is (= {:content "Compare [Image 1] with [Image 2]" :images [image other]}
+                     (submit "Compare \033[200~[Image 1]\033[201~ with [Image 2]")))
+              (is (= {:content "Compare  [Image 2]" :images [other]}
+                     (submit "Compare [Image 1]\177 [Image 2]")))
+              (is (= "Compare [Image 1" (submit "Compare [Image 1]\033[D\033[3~")))
+              (is (= "plain [Image 9" (submit "plain [Image 9]\177")))
+              (terminal/echo! ui "Look at [Image 1]")
+              (let [line (future (terminal/prompt! ui))]
+                (is (await! #(str/includes? (shown app) "▣ [Image 1] PNG 40×30")))
+                (send! "\r")
+                (is (= "" (deref line 3000 :timeout))))))))
+      (finally (reset! client/attachments {})))))

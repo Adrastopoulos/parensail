@@ -9,11 +9,13 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.activity :as activity])
+            [parensail.activity :as activity]
+            [parensail.attachment :as attachment])
   (:import [java.io BufferedReader Closeable File InputStream IOException RandomAccessFile]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.nio.file FileAlreadyExistsException Files LinkOption Path StandardOpenOption]
+           [java.nio.file CopyOption FileAlreadyExistsException Files LinkOption OpenOption Path StandardCopyOption
+            StandardOpenOption]
            [java.nio.file.attribute BasicFileAttributes FileAttribute PosixFilePermissions]
            [java.security MessageDigest]
            [java.util HexFormat]))
@@ -174,8 +176,8 @@
 (defn- last-state [file]
   (some-> (last-record file) :text parse))
 
-(defn- valid-message? [{:keys [role content]}]
-  (and (contains? #{"user" "assistant" "tool"} role) (string? content)))
+(defn- valid-message? [{:keys [role content] :as message}]
+  (and (contains? #{"user" "assistant" "tool"} role) (string? content) (attachment/valid? message)))
 
 (defn- retain-prefix [messages kept]
   (when-not (and (integer? kept) (<= 0 kept (count messages)))
@@ -189,7 +191,7 @@
   (let [reported (into {} (filter (comp nat-int? val))
                        (when (map? (:usage state))
                          (select-keys (:usage state) [:input :output :cache-read :cache-write])))]
-    (cond-> (select-keys state [:model :effort :pending :interrupted?])
+    (cond-> (select-keys state [:model :effort :pending :pending-images :interrupted?])
       (seq reported) (assoc :usage reported)
       (:activity state) (assoc :activity (activity/totals (:activity state))))))
 
@@ -256,7 +258,7 @@
     (not-empty (cond-> short (not= short text) (str "…")))))
 
 (defn- message [{:keys [tool_calls] :as message}]
-  (cond-> (select-keys message [:role :content :tool_call_id :skipped?])
+  (cond-> (select-keys message [:role :content :images :context :tool_call_id :skipped?])
     (seq tool_calls)
     (assoc :tool_calls (mapv #(update (select-keys % [:id :type :function])
                                       :function select-keys [:name :arguments])
@@ -409,14 +411,36 @@
       (catch IOException e
         (throw (storage-error e))))))
 
+(defn image-directory
+  "Where a session keeps the images that its messages refer to. The sessions of
+  one store share it, so a fork does not copy them."
+  ^File [{:keys [^File path]}]
+  (io/file (.getParentFile path) "images"))
+
+(defn save-image!
+  "Writes data once under its SHA-256. A crash cannot leave part of it there."
+  [^File dir id ^bytes data]
+  (let [path (.toPath (io/file dir id))]
+    (when-not (Files/exists path no-follow)
+      (try
+        (private-directory! dir)
+        (let [permissions (PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-------"))
+              temp (Files/createTempFile (.toPath dir) ".image-" ".tmp" (into-array FileAttribute [permissions]))]
+          (try (Files/write temp data (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/SYNC]))
+               (Files/move temp path (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))
+               (finally (Files/deleteIfExists temp))))
+        (catch IOException e
+          (throw (ex-info (str "Unable to save an image: " e) {:storage true} e)))))))
+
 (defn fork-state
   "Copy only what could be recovered from a journal in the same workspace.
   A live session already owns the file lock; inactive sources are locked here."
   [{:keys [workspace] :as settings} id source]
   (when (and source (or (not= (:workspace source) workspace) (not= id (:id source))))
     (throw (ex-info "No such session in this workspace." {:not-found true})))
-  (let [snapshot (or source (with-open [store (open-session (dissoc settings :global-resume?) id)] (:snapshot store)))]
-    (-> (select-keys snapshot [:model :effort :pending :interrupted?])
+  (let [snapshot (or source (with-open [store (open-session (dissoc settings :global-resume?) id)]
+                              (assoc (:snapshot store) :image-directory (image-directory store))))]
+    (-> (select-keys snapshot [:model :effort :pending :pending-images :interrupted? :image-directory])
         (assoc :messages (if source (mapv #(with-meta (message %) nil) (:messages source))
                              (:messages snapshot))))))
 

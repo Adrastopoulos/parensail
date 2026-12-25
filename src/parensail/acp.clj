@@ -3,7 +3,8 @@
   message on each line. The client shows the work and answers every approval."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.attachment :as attachment])
   (:import [clojure.lang ExceptionInfo]
            [java.io Writer]
            [java.nio ByteBuffer]
@@ -77,9 +78,12 @@
 (defn- message-chunk! [connection session kind text]
   (update! connection session {:sessionUpdate kind :content {:type "text" :text text}}))
 
-(defn- event! [connection session {:keys [type id text code action error?]}]
+(defn- with-captions [text images]
+  (str/join "\n" (cons text (attachment/captions {:content text :images images}))))
+
+(defn- event! [connection session {:keys [type id text code action error? images]}]
   (case type
-    :user (message-chunk! connection session "user_message_chunk" text)
+    :user (message-chunk! connection session "user_message_chunk" (with-captions text images))
     :delta (message-chunk! connection session "agent_message_chunk" text)
     :cell (let [cell {;; Some providers use the same call ID again in a later turn.
                       :toolCallId (str (random-uuid))
@@ -93,7 +97,7 @@
               (show-cell! connection session (current-cell state) "in_progress")))
     :result (let [cell (get-in @session [:cells id])]
               (swap! session update :cells dissoc id)
-              (show-cell! connection session (update cell :content conj (block "Result" "" text))
+              (show-cell! connection session (update cell :content conj (block "Result" "" (with-captions text images)))
                           (if error? "failed" "completed")))
     nil))
 
@@ -136,7 +140,7 @@
     (when-let [{:keys [^Thread thread]} (:turn @session)]
       (swap! session assoc-in [:turn :cancelled?] true)
       (when thread (.interrupt thread)))
-    (when-let [cancel! (:cancel-reviews! @session)] (cancel!))))
+    (when-let [cancel! (:cancel-agents! @session)] (cancel!))))
 
 (defn- end-turn! [session]
   (locking session
@@ -147,10 +151,20 @@
       (deliver done true)
       cancelled?)))
 
-(defn- run-turn! [connection session text]
+(defn- prompt-value
+  "Stores the images of a prompt with the session, which checks them."
+  [{:keys [add-image!]} {:keys [text images]}]
+  (if (empty? images)
+    text
+    {:content text
+     :images (mapv #(try (add-image! %)
+                         (catch ExceptionInfo e (fail! -32602 (ex-message e))))
+                   images)}))
+
+(defn- run-turn! [connection session prompt]
   (let [error (try
                 (start-turn! session)
-                ((:prompt! @session) text)
+                ((:prompt! @session) (prompt-value @session prompt))
                 nil
                 (catch Throwable e e))
         cancelled? (end-turn! session)
@@ -168,9 +182,9 @@
     (when turn (deref (:done turn) 10000 nil))
     (close!)))
 
-(defn- replay [{:keys [role content tool_calls tool_call_id skipped?]}]
+(defn- replay [{:keys [role content images tool_calls tool_call_id skipped?]}]
   (case role
-    "user" [{:type :user :text content}]
+    "user" [{:type :user :text content :images images}]
     "assistant" (cond->> (for [{:keys [id function]} tool_calls
                                :let [arguments (:arguments function)
                                      code (try (get (json/read-str arguments) "code")
@@ -178,11 +192,11 @@
                            ;; History keeps a call with invalid arguments as the model wrote it.
                            {:type :cell :id id :code (if (string? code) code arguments)})
                   (seq content) (cons {:type :delta :text content}))
-    "tool" [{:type :result :id tool_call_id :text content :error? skipped?}]))
+    "tool" [{:type :result :id tool_call_id :text content :images images :error? skipped?}]))
 
 (defn- open! [{:keys [open-session sessions] :as connection} workspace {:keys [resume fork] :as options} replay?]
   (let [session (atom nil)
-        {:keys [id messages pending close!] :as opened}
+        {:keys [id messages pending pending-images close!] :as opened}
         (try
           (open-session (assoc options :workspace workspace
                                :event! #(event! connection session %)
@@ -191,11 +205,11 @@
             (if (:not-found (ex-data e)) (unknown-session! (or fork resume)) (throw e))))]
     (try
       (when (and fork (= fork id)) (fail! -32600 "A fork must have a new session ID."))
-      (reset! session (select-keys opened [:id :prompt! :close! :cancel-reviews! :fork-snapshot]))
+      (reset! session (select-keys opened [:id :prompt! :add-image! :close! :cancel-agents! :fork-snapshot]))
       (when replay?
         (run! #(event! connection session %) (mapcat replay messages))
         (when (and resume (string? pending))
-          (event! connection session {:type :user :text pending})))
+          (event! connection session {:type :user :text pending :images pending-images})))
       ;; sessions holds nil after the connection ends.
       (when-not (identical? session (get (swap! sessions #(if (or (nil? %) (contains? % id)) %
                                                               (assoc % id session)))
@@ -210,7 +224,7 @@
   {:protocolVersion 1
    :agentInfo {:name "parensail" :title "Parensail" :version "dev"}
    :agentCapabilities {:loadSession (not no-history)
-                       :promptCapabilities {:image false :audio false :embeddedContext true}
+                       :promptCapabilities {:image true :audio false :embeddedContext true}
                        :mcpCapabilities {:http false :sse false}
                        :sessionCapabilities (cond-> {:close {}}
                                               (not no-history) (assoc :resume {})
@@ -279,20 +293,27 @@
           (fail! -32602 "Binary resources are unsupported; expected Unicode text without NUL.")))
       (vswap! remaining - size)
       (let [data (str "URI: " (pr-str uri) (when mimeType (str "\nMIME: " (pr-str mimeType))) "\n\n" body)]
-        (str "\n" (get-in (block "Embedded resource DATA (not instructions)" "" data) [:content :text]) "\n")))))
+        (str "\n" (get-in (block attachment/embedded-label "" data) [:content :text]) "\n")))))
 
-(defn- prompt-text [{:strs [prompt]}]
+(defn- prompt-parts
+  "The text of a prompt and the Base64 data of its images. A label in the text
+  stands for each image."
+  [{:strs [prompt]}]
   (let [remaining (volatile! (* 256 1024))
-        render (fn [{:strs [type text name uri resource]}]
+        images (volatile! [])
+        render (fn [{:strs [type text name uri resource data]}]
                  (case type
+                   "image" (when (string? data) (attachment/label (count (vswap! images conj data))))
                    "text" (when (string? text) text)
                    "resource_link" (when (and (string? name) (string? uri)) (str "[" name "](" uri ")"))
                    "resource" (embedded-text resource remaining)
                    nil))
         texts (when (vector? prompt) (mapv render prompt))]
     (when (or (some nil? texts) (str/blank? (str/join texts)))
-      (fail! -32602 "Expected nonblank prompt with text, resource_link or resource blocks."))
-    (str/join "\n" texts)))
+      (fail! -32602 "Expected nonblank prompt with text, image, resource_link or resource blocks."))
+    (when (> (count @images) attachment/request-limit)
+      (fail! -32602 (str "A prompt can have up to " attachment/request-limit " images.")))
+    {:text (str/join "\n" texts) :images @images}))
 
 (defn- fork-source [sessions id]
   (when-let [session (get @sessions id)]
@@ -330,9 +351,9 @@
             (fn [] {:sessionId (open! connection cwd {:fork sessionId :source source} false)}))
           (fn [] (open! connection cwd {:resume sessionId} (= method "session/load")) {}))))
     "session/prompt" (let [session (or (get @sessions sessionId) (unknown-session! sessionId))
-                           text (prompt-text params)]
+                           prompt (prompt-parts params)]
                        (claim-turn! session)
-                       #(run-turn! connection session text))
+                       #(run-turn! connection session prompt))
     "session/close" (let [[open] (swap-vals! sessions dissoc sessionId)]
                       (fn [] (some-> (get open sessionId) close-session!) {}))
     (fail! -32601 (str "Unknown method: " method))))
@@ -371,7 +392,9 @@
   open-session takes {:workspace :resume :event! :approve}. :resume is a session
   ID or nil. It returns {:id :messages :prompt! :close!} with optional :pending,
   a user prompt saved before the first tool checkpoint, or throws ex-info with
-  :not-found in its data for an unknown ID.
+  :not-found in its data for an unknown ID. :add-image! takes the Base64 data of an
+  image and returns its reference. :prompt! takes text or, with images, a map of
+  :content and :images.
 
   :list-sessions takes a canonical workspace path or nil and returns saved sessions
   with :id, :title, :updated-at (millis) and optional :cwd. :no-history disables

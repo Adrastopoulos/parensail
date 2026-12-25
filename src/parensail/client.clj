@@ -2,12 +2,14 @@
   "The live interface's view of the core. `current` holds the session as data.
   Every function here asks the core, which decides."
   (:refer-clojure :exclude [find])
-  (:require [parensail.link :as link]
+  (:require [parensail.attachment :as attachment]
+            [parensail.link :as link]
             [parensail.transfer :as transfer])
   (:import [java.time Duration]))
 
 (defonce ^{:doc "The link to the core."} core (atom nil))
 (defonce ^{:doc "The open session as data: :state, :policy and others are atoms to read."} current (atom nil))
+(defonce ^{:doc "The images of this conversation and draft by label, such as [Image 1]."} attachments (atom {}))
 (defonce ^:private mirror (atom {:view nil :messages []}))
 
 (defn call! [op & args]
@@ -39,9 +41,11 @@
    :messages (fn [change] (mirror! #(update % :messages transfer/apply-change change)))})
 
 (defn prompt!
+  "Sends text with the images whose labels it has. Also takes the map that
+  attachment/prompt returns."
   ([text] (prompt! text nil))
   ([text ^Duration budget]
-   (try (call! :prompt text (when budget (.toSeconds budget)))
+   (try (call! :prompt (attachment/prompt text @attachments) (when budget (.toSeconds budget)))
         ;; Show everything the turn reported before what follows it.
         (finally (link/settle! @core)))))
 
@@ -51,7 +55,10 @@
 (defn set-model! [model] (call! :set-model model))
 (defn set-effort! [effort] (call! :set-effort effort))
 (defn permit! [mode] (call! :permit mode))
+(defn keep-grants! [keep?] (call! :keep-grants keep?))
 (defn permit-search! [scope] (call! :permit-search scope))
+(defn memories [] (call! :memories))
+(defn forget-memory! [id] (call! :forget-memory id))
 (defn add-read! [path] (call! :add-read path))
 (defn switch! [selector] (call! :switch selector))
 (defn move! [path] (call! :move path))

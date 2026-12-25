@@ -7,7 +7,9 @@
            [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]))
 
-(defn- resolve-dir [base path]
+(defn resolve-path
+  "The file that a person named, relative to the directory where they are."
+  ^java.io.File [base path]
   (let [home (System/getProperty "user.home")]
     (cond
       (= path "~") (io/file home)
@@ -29,7 +31,7 @@
 (defn start [cwd path]
   (if (and (nil? path) (sandbox/contains-home? cwd))
     {:workspace (scratch!) :scratch-origin cwd}
-    {:workspace (sandbox/workspace (resolve-dir cwd (or path ".")))}))
+    {:workspace (sandbox/workspace (resolve-path cwd (or path ".")))}))
 
 (defn drop-grants [settings]
   ;; An exact host command or relative --read approved in one directory may
@@ -39,7 +41,7 @@
       (assoc :executables (:configured-executables settings))))
 
 (defn change [{:keys [workspace scratch-origin] :as settings} path]
-  (let [next (sandbox/workspace (resolve-dir (or scratch-origin workspace) path))]
+  (let [next (sandbox/workspace (resolve-path (or scratch-origin workspace) path))]
     (when-not (= next workspace)
       (-> (drop-grants settings)
           (dissoc :resume :scratch-origin :guidance)
@@ -48,7 +50,7 @@
 (defn directories [base prefix]
   ;; Only the local picker sees these names. Do not recursively index home.
   (try
-    (with-open [stream (Files/newDirectoryStream (.toPath (resolve-dir base prefix)))]
+    (with-open [stream (Files/newDirectoryStream (.toPath (resolve-path base prefix)))]
       (->> (iterator-seq (.iterator stream))
            (take 2048)
            (filter #(.isDirectory (.toFile ^Path %)))

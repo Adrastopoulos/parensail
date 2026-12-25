@@ -18,7 +18,8 @@
                      "Mouse wheel     Scroll, also to extend a drag · Shift+drag usually selects with your terminal")
                 "Mouse drag      Select and copy with your terminal · --mouse adds wheel scrolling and in-app selection")))
        (when-not direct?
-         (str "\nEsc             Dismiss a view or stop work · empty draft restores the last pending message\n"
+         (str "\nCtrl+V          Attach the image on the clipboard · a pasted or dragged image file path also attaches it\n"
+              "Esc             Dismiss a view or stop work · empty draft restores the last pending message\n"
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"
               "Ctrl+T          Cycle trace detail\n"
               "Shift+Tab       Cycle reasoning effort\n"

@@ -1,11 +1,14 @@
 (ns parensail.repl.host
   (:refer-clojure :exclude [run!])
-  (:require [parensail.process :as process]
+  (:require [parensail.attachment :as attachment]
+            [parensail.home :as home]
+            [parensail.process :as process]
             [parensail.repl.wire :as wire]
             [parensail.sandbox :as sandbox])
-  (:import [java.io Closeable DataInputStream DataOutputStream EOFException]))
+  (:import [java.io ByteArrayOutputStream Closeable DataInputStream DataOutputStream EOFException]
+           [java.util Base64]))
 
-(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output operations event! scratch]
+(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output operations event! image! scratch]
   Closeable
   (close [_]
     (try
@@ -17,11 +20,13 @@
 (defn start [dir {:keys [operations read-only?] :as options}]
   (let [dir (sandbox/workspace dir)
         scratch (when-not read-only? (process/scratch!))
-        access (select-keys options [:read-paths :read-only? :executables])
-        proc (try (process/launch! #(sandbox/launch dir (assoc access :worker-scratch scratch)))
+        access (-> (select-keys options [:read-paths :read-only? :executables :home :dirs])
+                   (assoc :git (some-> (:git options) deref)))
+        proc (try (when scratch (home/link! (:home access) scratch))
+                  (process/launch! #(sandbox/launch dir (assoc access :worker-scratch scratch)))
                   (catch Exception e (when scratch (process/clean! scratch)) (throw e)))
         input (DataOutputStream. (.getOutputStream proc))
-        worker (->Worker proc input (DataInputStream. (.getInputStream proc)) operations (:event! options) scratch)]
+        worker (->Worker proc input (DataInputStream. (.getInputStream proc)) operations (:event! options) (:image! options) scratch)]
     (try
       (wire/send! input (update-vals (or operations {}) :usage))
       worker
@@ -63,9 +68,28 @@
         (cond-> (assoc first-hunk :type :edit :path path)
           (and (seq parts) (every? some? parts)) (assoc :hunks parts))))))
 
-(defn- exchange [{:keys [input output operations event!]} kind code on-error]
+(def ^:private image-limit (* 32 1024 1024))
+
+(defn- receive-image!
+  "Collects the parts of one image. Answers the worker after the last one."
+  [{:keys [input image!]} ^ByteArrayOutputStream parts {:strs [^String data last?]}]
+  ;; The worker is untrusted, so bound what it can make this process hold.
+  (when (> (+ (.size parts) (count data)) (* 2 image-limit))
+    (throw (ex-info "The REPL sent too much image data." {:reset-worker true})))
+  (try (.writeBytes parts (.decode (Base64/getDecoder) data))
+       (catch RuntimeException e (throw (ex-info "Malformed REPL image." {:reset-worker true} e))))
+  (when last?
+    (let [bytes (.toByteArray parts)]
+      (.reset parts)
+      (wire/send! input
+                  (try
+                    (when-not image! (throw (ex-info "Images cannot be attached here." {})))
+                    ["ok" (attachment/placeholder (image! bytes))]
+                    (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)]))))))
+
+(defn- exchange [{:keys [input output operations event!] :as worker} kind code on-error]
   (wire/send! input [kind code])
-  (loop []
+  (loop [parts (ByteArrayOutputStream.)]
     (let [[op payload] (receive output)]
       (case op
         "result" (if (string? payload) payload (throw (ex-info "Malformed REPL result." {})))
@@ -73,8 +97,9 @@
         "edit" (do
                  (when (and event! (map? payload))
                    (when-let [edit (edit-event payload)] (event! edit)))
-                 (recur))
-        (do (respond input operations op payload) (recur))))))
+                 (recur parts))
+        "image" (do (receive-image! worker parts payload) (recur parts))
+        (do (respond input operations op payload) (recur parts))))))
 
 (defn evaluate [worker code]
   (exchange worker "eval" code identity))

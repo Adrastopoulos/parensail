@@ -2,6 +2,8 @@
   "What the interface shows and how it reads a line. It runs in the live image:
   keys arrive from the core, and frames go back to it."
   (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
+            [parensail.client :as client]
             [parensail.editor :as editor]
             [parensail.markdown :as markdown]
             [parensail.pager :as pager]
@@ -303,9 +305,15 @@
   (reset! (:activity ui) nil)
   (refresh! ui))
 
+(defn images!
+  "Shows one line for each image of a message."
+  [ui message]
+  (doseq [line (attachment/captions message)] (note! ui (str "    " line))))
+
 (defn echo! [ui line]
   (screen/append! (:screen ui) :user line)
-  (refresh! ui))
+  (refresh! ui)
+  (images! ui (attachment/content (attachment/prompt line @client/attachments))))
 
 (defn- assistant-block [ui source first?]
   (let [rows (str/split-lines (markdown/render source (min 108 (max 1 (- (width ui) 2))) (:color? ui)))]

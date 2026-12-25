@@ -15,7 +15,7 @@
 (def ^:private info
   {:model "example-1" :dir "/work" :session "abcdef01" :mode :workspace})
 
-(defn with-screen [{:keys [mouse? cols rows inline?] :or {mouse? true cols 60 rows 16}} f]
+(defn with-screen [{:keys [mouse? cols rows inline? on-attach] :or {mouse? true cols 60 rows 16}} f]
   (let [output (ByteArrayOutputStream.)
         emulator (ScreenTerminal. cols rows)
         sent (StringBuilder.)
@@ -31,6 +31,7 @@
       (.setSize outer (Size. cols rows))
       (let [glass (glass/open outer {:mouse? mouse? :inline? inline?
                                      :on-input #(terminal/input! @current %)
+                                     :on-attach on-attach
                                      :on-size (fn [{:keys [cols rows]}] (terminal/resize! @current cols rows))
                                      :on-pause #(terminal/pause! @current %)
                                      :on-reset #(swap! unhandled conj :reset)})

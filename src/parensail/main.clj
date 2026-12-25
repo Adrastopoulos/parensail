@@ -6,6 +6,7 @@
             [parensail.duration :as duration]
             [parensail.history :as history]
             [parensail.image :as image]
+            [parensail.media :as media]
             [parensail.provider :as provider]
             [parensail.sandbox :as sandbox]
             [parensail.server :as server]
@@ -42,6 +43,7 @@ Piped text is one prompt and cannot answer a permission request.
   --inline              Keep interactive output in normal terminal scrollback
   --mouse               Capture wheel and drag in fullscreen instead of native selection
   --trace MODE          Interactive cell detail: quiet, compact (default), full
+  --image FILE          Attach a PNG, JPEG, GIF or WebP image to PROMPT (repeatable)
   --verbose             Full cells and results; scripts send them to stderr
   --repl                Open a sandboxed Clojure REPL without a model
   --eval FORM           Evaluate one cell and exit
@@ -75,6 +77,17 @@ for an existing MCP tool accepting {:query text}. /search sends your query direc
 /web on allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
+Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
+An approval can also cover a tool, a server or a command such as gh pr create.
+/permissions lists them, and /permissions keep saves them for this project.
+Commits, branches and pushes of new commits to a task branch need no approval.
+:home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
+hooks in the sandbox may read. They find them at the same place in their own home.
+Memory keeps facts about each project on this computer: /memory shows them, and
+:memory false turns it off. To share memory with other tools, name an MCP server:
+:memory {:shared {:type :hindsight :server :name}}
+It then receives your prompts and the answers, but no tool results.
+:agents {:limit 8} sets how many agents can run at a time.
 :init-file names a sandboxed prelude next to config.edn. The first model request,
 /tools or evaluation loads it. Opening or resuming a session does not run it.
 :executables lists additional absolute or ~/ tool paths. Only the named files are
@@ -86,7 +99,7 @@ lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
 :tool-history-chars overrides the tool history limit. Default: one character per
 known context token, up to 131072 characters, or 65536 when the window is unknown.
-This limits retained text, not tokens. The latest exchange always stays intact.
+This limits retained text, not tokens. An image counts as 6400 characters. The latest exchange always stays intact.
 :answer-history-chars (16384) limits earlier answers, in addition to the latest.
 Use /context to see omissions and /recall to search the full conversation.
 :command-timeout-seconds optionally bounds project/run and host/run commands.
@@ -107,13 +120,14 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
-      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace")
+      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace" "--image")
       (do (when (or (str/blank? value) (= value "-C") (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
                         ("--workspace" "-C") (assoc opts :directory value)
                         "--persist" (assoc opts :budget (duration/parse value))
                         "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
+                        "--image" (update opts :image-files (fnil conj []) value)
                         "--read" (update opts :read-paths (fnil conj []) value)
                         "--tool" (update opts :executables (fnil conj []) value)
                         (assoc opts (keyword (subs arg 2)) value))))
@@ -128,8 +142,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (print "Allow once? [y/N] ") (flush))
     (= "y" (read-line))))
 
-(defn- script [{:keys [eval prompt budget verbose tty?] :as settings} render!]
-  (let [events (fn [{:keys [type text code title]}]
+(defn- script [{:keys [eval prompt budget verbose tty? image-files] :as settings} render!]
+  (let [images (mapv #(media/read-file (workspace/resolve-path (System/getProperty "parensail.workspace" ".") %)) image-files)
+        events (fn [{:keys [type text code title]}]
                  (when (and render! (not= :delta type)) (render! nil))
                  (case type
                    :delta (if render! (render! text) (do (print (term/display text)) (flush)))
@@ -147,7 +162,11 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
     (try
       (cond
         eval (println (term/display (session/evaluate! session eval true)))
-        prompt (do (session/prompt! session prompt budget) (when-not render! (println)))
+        prompt (do (session/prompt! session
+                                    (if (seq images)
+                                      {:content prompt :images (mapv #(media/add! (:own (:images session)) %) images)}
+                                      prompt)
+                                    budget) (when-not render! (println)))
         :else (doseq [line (take-while #(and % (not= "/exit" (first (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (session/evaluate! session line)))))
@@ -156,8 +175,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         (image/close! live)
         (when render! (render! nil))))))
 
-(defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
+(defn- run [{:keys [action eval prompt resume no-history ask yes auto budget image-files] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
+            (and image-files (or action eval))
             (and resume (or action eval no-history)) (and ask (or yes auto budget))
             (and (:allow-search opts) (:read-only? opts))
             (and (:inline opts) (:mouse opts))
@@ -170,7 +190,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         direct? (or eval (= action :repl))
         tty? (boolean (some-> (System/console) .isTerminal))
         interactive? (and tty? (not prompt) (not eval))
-        settings (assoc (merge config opts location) :tty? tty? :global-resume? (not= action :acp)
+        settings (assoc (merge {:memory true} config opts location) :tty? tty? :global-resume? (not= action :acp)
                         :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
                         :executables (into (or (:executables config) []) (:executables opts))
@@ -178,6 +198,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
       (throw (ex-info "Enable search with :web true or a named search provider first." {})))
+    (when (and image-files interactive?)
+      (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
       (throw (ex-info "Choose quiet, compact or full for --trace." {})))
     (if (= action :sessions)

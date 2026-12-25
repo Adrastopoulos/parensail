@@ -2,6 +2,7 @@
   "The interactive client. It runs in the live image: commands, completion and
   the conversation on screen. The core holds the session itself."
   (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.builtins :as builtins]
             [parensail.client :as client]
             [parensail.commands :as commands]
@@ -29,32 +30,37 @@
      (assoc command :name (str "/" id) :section (str/capitalize section)))
    direct?))
 
-(defn- restore-screen! [screen messages]
+(defn- restore-screen! [{:keys [screen] :as ui} messages]
   ;; Never play back effects, system instructions, tool arguments or hidden
   ;; reasoning. The rest of the journal stays available via /recall.
-  (let [visible (keep-indexed (fn [i {:keys [role content skipped?]}]
-                                (when (and (not skipped?) (#{"user" "assistant"} role) (not (str/blank? content)))
-                                  [(- (count messages) i) role content]))
+  (let [visible (keep-indexed (fn [i {:keys [role content images skipped?] :as message}]
+                                (when (and (not skipped?) (#{"user" "assistant"} role)
+                                           (or (seq images) (not (str/blank? content))))
+                                  [(- (count messages) i) message]))
                               (rseq messages))]
-    (doseq [[index role text] (reverse (take 16 visible))]
+    (doseq [[index {:keys [role] text :content :as message}] (reverse (take 16 visible))]
       (let [user? (= role "user")
             {:keys [source truncated?]} (markdown/preview text)]
         (when (seq source) (screen/append! screen (if user? :user :reply) source))
         (when truncated? (screen/append! screen :styled (str "  … /recall #" index)))
+        (term/images! ui message)
         (when-not user? (reset! (:reply screen) text))))))
 
 (defn- resume-info [ui {:keys [id state]}]
   (let [{:keys [messages pending interrupted? model]} @state
         latest (rseq messages)
         request (when interrupted? (or pending (some #(when (= "user" (:role %)) (:content %)) latest)))]
-    (restore-screen! (:screen ui) messages)
+    (restore-screen! ui messages)
     (term/note! ui (str "Resumed " (subs id 0 8) " · " model " · fresh REPL"
                         (when interrupted? " · interrupted")))
     (when request (term/trace! ui "  Unfinished  " request))))
 
 (defn- load-session!
   "Resets what belongs to the previous conversation."
-  [{:keys [ui cells receipt]} {:keys [messages pending]}]
+  [{:keys [ui cells receipt]} {:keys [messages pending state]}]
+  (reset! client/attachments
+          (attachment/labelled (cond-> messages
+                                 pending (conj {:role "user" :content pending :images (:pending-images @state)}))))
   (editor/restore-prompts! (:input ui) messages pending)
   (reset! cells (history/recent-cells messages))
   (reset! receipt {})
@@ -187,6 +193,8 @@
   (when-let [{:keys [bench] :as app} @app]
     (case (:type event)
       (:edit :exit) (do (refresh-files! app) ((:workspace! bench)))
+      ;; A cell can switch branches without a project command.
+      :result ((:workspace! bench))
       :status (when (= "Thinking" (:text event)) ((:discover! bench)))
       nil)
     (interaction/handle-event! app event)))
@@ -225,7 +233,7 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? draft note again? resume] :as options}]
+  [{:keys [action inline? mouse? draft attachments note again? resume] :as options}]
   (let [direct? (= :repl action)
         terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
@@ -240,11 +248,12 @@
         session @client/current]
     (reset! app opened)
     (load-session! opened session)
+    (swap! client/attachments merge attachments)
     ((:workspace! bench))
     (when (and (or resume again?) (not direct?) (seq (:messages session)))
       ((:discover! bench))
       ;; After a restart of this process the session, with its REPL, continues.
-      (if again? (restore-screen! (:screen ui) (:messages session)) (resume-info ui session)))
+      (if again? (restore-screen! ui (:messages session)) (resume-info ui session)))
     (when-let [problem (:problem (:live session))] (term/error! ui problem))
     (when-let [skipped (seq (:skipped (:live session)))]
       (term/note! ui (str "Saved live changes skipped, because the release changed below them: " (str/join ", " skipped))))

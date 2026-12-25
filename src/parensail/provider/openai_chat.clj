@@ -1,12 +1,35 @@
 (ns parensail.provider.openai-chat
   "OpenAI Chat Completions, whose message shape is also the session history."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]))
 
-(defn- encode [message]
-  [(select-keys message [:role :content :tool_calls :tool_call_id])])
+(defn- parts [text images]
+  (into (if (str/blank? text) [] [{:type "text" :text text}])
+        (map (fn [image] {:type "image_url" :image_url {:url (attachment/data-url image)}}))
+        images))
+
+(defn- encode [{:keys [role content images tool_call_id] :as message}]
+  (let [wire (select-keys message [:role :content :tool_calls :tool_call_id])]
+    (cond
+      (not images) [wire]
+      ;; Most endpoints accept only text in a tool message.
+      (= "tool" role) [wire (with-meta {:role "user" :content (parts (str "Images from tool call " tool_call_id ":") images)}
+                              {::after-results true})]
+      :else [(assoc wire :content (parts content images))])))
+
+(defn- after-results
+  "Moves the images of tool calls behind all results of their round, because
+  nothing may come between those."
+  [messages]
+  (loop [placed [], waiting [], [message & more :as left] messages]
+    (cond
+      (empty? left) (into placed waiting)
+      (::after-results (meta message)) (recur placed (conj waiting message) more)
+      (= "tool" (:role message)) (recur (conj placed message) waiting more)
+      :else (recur (conj (into placed waiting) message) [] more))))
 
 (defn- body [{:keys [model effort tool]} messages]
-  (cond-> {:model model :stream true :messages messages
+  (cond-> {:model model :stream true :messages (after-results messages)
            :tools [{:type "function" :function tool}]}
     effort (assoc :reasoning_effort effort)))
 
