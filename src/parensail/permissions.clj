@@ -74,12 +74,13 @@
                             :else (throw (ex-info (str "Expected true or a vector of tool names for :trust of " (name server) ".") {})))))
         servers))
 
-(defn policy [{:keys [read-only? ask auto yes interactive? allowed-commands allow-search mcp kept-grants]}]
+(defn policy [{:keys [read-only? ask auto full yes interactive? allowed-commands allow-search mcp kept-grants]}]
   (when-not (every? #(and (vector? %) (seq %) (every? string? %)) allowed-commands)
     (throw (ex-info "Each allowed command must be an exact argument vector." {})))
   (atom {:mode (cond read-only? :read-only
                      ask :ask
                      auto :auto
+                     full :full
                      (or interactive? yes) :workspace
                      :else :ask)
          :grants (if read-only? #{} (into (trusted mcp) kept-grants))
@@ -99,8 +100,8 @@
                    typed))))
 
 (defn change! [policy mode]
-  (when-not (#{:ask :workspace :auto :reset} mode)
-    (throw (ex-info "Use /permissions workspace, auto, ask or reset." {})))
+  (when-not (#{:ask :workspace :auto :full :reset} mode)
+    (throw (ex-info "Use /permissions workspace, full, auto, ask or reset." {})))
   (when (and (= :read-only (:mode @policy)) (not= mode :reset))
     (throw (ex-info "This is a read-only session." {})))
   (swap! policy
@@ -108,7 +109,8 @@
            (cond-> current
              (#{:reset :ask} mode) (assoc :grants #{} :commands #{}
                                           :search (if (= :off (:search current)) :off :ask))
-             (not= mode :reset) (assoc :mode mode)))))
+             (not= mode :reset) (assoc :mode mode)
+             (= [:reset :full] [mode (:mode current)]) (assoc :mode :workspace)))))
 
 (defn search! [policy scope]
   (when (= :read-only (:mode @policy)) (throw (ex-info "This is a read-only session." {})))
@@ -127,6 +129,9 @@
       (and (:push action) (:routine? action) (not= mode :ask)) true
       (and (:search action) (= :off search)) (throw (ex-info "Web search is disabled for this session." {}))
       (and (:search action) (= :on search)) true
+      ;; Only the person selects this mode. A push that can remove or publish the
+      ;; work of others still needs an answer.
+      (and (= mode :full) (not (:push action))) true
       (some #(covers? % action) grants) true
       (and (:outside-sandbox action) (contains? commands (:outside-sandbox action))) true
       ;; This is a tool error, not a user refusal: a background task can still

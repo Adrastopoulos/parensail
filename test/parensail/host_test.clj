@@ -3,6 +3,7 @@
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.approval :as approval]
             [parensail.host :as host])
   (:import [com.sun.net.httpserver HttpHandler HttpServer]
            [java.net InetSocketAddress]
@@ -20,6 +21,22 @@
       (is (= 7 (:exit (run (constantly true)))))
       (is (= "unset" (slurp target)))
       (finally (io/delete-file target true) (io/delete-file dir)))))
+
+(deftest one-string-is-a-shell-line-that-the-person-reads-as-written
+  (let [seen (atom [])
+        events (atom [])
+        run (partial host/run {:workspace "/" :approve #(swap! seen conj %) :event! #(swap! events conj %)})
+        line "printf 'a b' | tr a c && echo \"$HOME\" | wc -l"]
+    (is (str/starts-with? (:out (run line)) "c b"))
+    (is (str/includes? (:text (approval/panel (peek @seen))) (str "Run on host: " line "\n")))
+    (is (= [:command :output :exit] (dedupe (map :type @events))))
+    (is (= [line] (:args (first @events))))
+    ;; Without shell syntax, the program and subcommand stay visible to a wider approval.
+    (is (= "one two=2\n" (:out (run "/bin/echo one two=2"))))
+    (is (= ["/bin/echo" "one" "two=2"] (:outside-sandbox (peek @seen))))
+    ;; An assignment before the command needs a shell.
+    (is (= "set\n" (:out (run "X=set printenv X"))))
+    (is (= "a  b\n" (:out (run "/bin/echo" "a  b"))))))
 
 (deftest project-commands-can-edit-the-workspace-but-cannot-access-host-files-or-git
   (let [root (.toFile (Files/createTempDirectory "project" (make-array FileAttribute 0)))

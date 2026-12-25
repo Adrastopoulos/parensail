@@ -62,12 +62,8 @@
   (cond-> (sorted-map "project/run"
                       {:usage "(project/run command & args) runs offline in the sandbox, or in an added directory with a last argument {:dir path}. Clojure can use dependencies prepared by install.sh. Returns :exit and :out."
                        :invoke (fn [& args]
-                                 (let [emit (:event! session)
-                                       progress! (when emit #(emit {:type :output :text %}))]
-                                   (when emit (emit {:type :command :args (filter string? args)}))
-                                   (let [result (apply host/project (assoc session :progress! progress!) args)]
-                                     (when emit (emit (assoc result :type :exit :workspace (:workspace session))))
-                                     result)))})
+                                 (host/watched session (filter string? args)
+                                               #(apply host/project (assoc session :progress! %) args)))})
     (:git session) (into (git/operations session))
     (seq mcp) (into (mcp-operations session))
     web (into (web-operations session))
@@ -78,5 +74,7 @@
                            :invoke (web/page-reader approve)})
     commands (assoc "project/home" {:usage "(project/home) returns the host home path (not the worker's user.home)"
                                     :invoke (fn [] (System/getProperty "user.home"))}
-                    "host/run" {:usage "(host/run command & args) requests unsandboxed execution. Only use when required for the task. Never retry a failed command outside automatically."
+                    "host/run" {:usage (str "(host/run \"yt-dlp URL -o ~/Downloads/clip.mp4 && ls -l ~/Downloads/clip.mp4\") runs a shell line"
+                                            " outside the sandbox, (host/run \"gh\" \"pr\" \"list\") exact arguments. For the network and for files"
+                                            " outside the working directory. Returns :exit and :out.")
                                 :invoke (partial host/run session)})))

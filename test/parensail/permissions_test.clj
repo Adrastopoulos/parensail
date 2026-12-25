@@ -42,6 +42,20 @@
     (is (thrown-with-msg? Exception #"read-only"
                           (permissions/change! (permissions/policy {:read-only? true}) :auto)))))
 
+(deftest full-access-asks-only-about-a-push-that-is-not-routine-and-ends-on-reset
+  (let [policy (permissions/policy {:interactive? true :full true})
+        request #(permissions/authorize! policy (constantly false) %)
+        host {:outside-sandbox ["/bin/sh" "-c" "true"]}]
+    (doseq [action [host {:GET "https://example.org"} {:mcp :server :tool "update"} {:agent "review" :model "m"} {:search "x"}]]
+      (is (true? (request action))))
+    (is (false? (request {:push "main" :routine? false})))
+    (permissions/change! policy :reset)
+    (is (false? (request host)))
+    ;; A flag for one run is stricter than the settings file.
+    (doseq [stricter [{:ask true} {:read-only? true}]]
+      (is (false? (permissions/authorize! (permissions/policy (assoc stricter :full true)) (constantly false) host))))
+    (is (thrown? Exception (permissions/change! (permissions/policy {:read-only? true}) :full)))))
+
 (deftest a-search-grant-does-not-grant-url-reads-mcp-or-host-commands
   (let [policy (permissions/policy {:auto true :allow-search true})
         request #(permissions/authorize! policy (constantly false) %)

@@ -1,6 +1,7 @@
 (ns parensail.approval
   "What a person reads before they consent. Only the core shows this."
   (:require [clojure.string :as str]
+            [parensail.command-line :as command-line]
             [parensail.pager :as pager]
             [parensail.permissions :as permissions]))
 
@@ -23,7 +24,7 @@
     read-session (str "Share text from saved conversation " read-session " with this agent and its model?\n"
                       "Read only · " (pr-str (:selection action)))
     save-definitions (str "Keep these changes to Parensail for all later sessions?\n" save-definitions)
-    outside-sandbox (str "Run on host: " (str/join " " (map pr-str outside-sandbox))
+    outside-sandbox (str "Run on host: " (command-line/text outside-sandbox)
                          (when cwd (str "\nIn " (pr-str (str cwd))))
                          (when (= ["git" "commit"] (take 2 outside-sandbox))
                            "\nIts hooks can run any command that the project's files name, with your account."))

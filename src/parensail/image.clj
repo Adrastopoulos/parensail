@@ -521,7 +521,7 @@
 (defn- plain-params [params]
   (-> params
       (select-keys [:workspace :model :read-only? :helpers :read-paths :restarted? :guidance :unattended? :interrupted?
-                    :executables :session-id :history? :tool-history-chars :answer-history-chars :turn-limit])
+                    :executables :session-id :history? :tool-history-chars :answer-history-chars :turn-limit :mode :scratch-origin])
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))
 

@@ -1,6 +1,7 @@
 (ns parensail.host
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.command-line :as command-line]
             [parensail.home :as home]
             [parensail.process :as process]
             [parensail.sandbox :as sandbox])
@@ -99,10 +100,23 @@
   [{:keys [workspace] :as opts} & args]
   (execute (sandbox/inspection-command workspace (arguments args)) opts nil))
 
-(defn run [{:keys [workspace approve command-timeout-seconds]} & args]
-  (let [argv (arguments args)]
+(defn watched
+  "Runs a command that the person can follow. run takes a function for its output."
+  [{:keys [event! workspace]} shown run]
+  (when event! (event! {:type :command :args shown}))
+  (let [result (run (when event! #(event! {:type :output :text %})))]
+    (when event! (event! (assoc result :type :exit :workspace workspace)))
+    result))
+
+(defn run
+  "One string is a shell line and several are exact arguments, as for sh in the worker."
+  [{:keys [workspace approve command-timeout-seconds] :as session} & args]
+  (let [args (arguments args)
+        argv (if (next args) args (command-line/parse (first args)))]
     (approve! approve {:outside-sandbox argv :cwd workspace})
-    (execute (command workspace argv) nil (or command-timeout-seconds 120))))
+    ;; Downloads and builds are slow. The person sees the output and can stop it.
+    (watched session [(command-line/text argv)]
+             #(execute (command workspace argv) {:progress! %} (or command-timeout-seconds 600)))))
 
 (defn fetch [approve url]
   (let [uri (when (string? url) (try (URI/create url) (catch IllegalArgumentException _ nil)))]

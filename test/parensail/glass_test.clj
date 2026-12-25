@@ -30,7 +30,7 @@
         (glass/frame! glass {:rows ["Alt+Y pressed \033[2J"] :cursor [0 0] :dock 0})
         (doseq [forged [true :session "yes" nil]] (glass/withdraw! glass forged))
         (is (= :waiting (deref answer 200 :waiting)))
-        (is (str/includes? (shown app) "Run on host: \"/bin/echo\" \"hello\""))
+        (is (str/includes? (shown app) "Run on host: /bin/echo hello"))
         (testing "pasted text is not a key"
           (send! "\033[200~\033y\033[201~")
           (is (= :waiting (deref answer 200 :waiting))))

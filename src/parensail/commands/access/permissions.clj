@@ -1,6 +1,7 @@
 (ns parensail.commands.access.permissions
   (:require [clojure.string :as str]
             [parensail.client :as client]
+            [parensail.command-line :as command-line]
             [parensail.commands :as commands]))
 
 (defn summary [{:keys [policy paths settings search!]}]
@@ -21,7 +22,7 @@
     prefix (str (str/join " " prefix) " …")
     hook (str hook " hook on the host")
     address (str address " · every page")
-    outside-sandbox (str/join " " (map pr-str outside-sandbox))
+    outside-sandbox (command-line/text outside-sandbox)
     :else (pr-str grant)))
 
 (defn- short-line [grant]
@@ -29,9 +30,9 @@
     (if (> (count text) 96) (str (subs text 0 95) "…") text)))
 
 (def command
-  {:repl? true :args "[workspace|auto|ask|reset|keep|forget]"
-   :help "Show or change what runs without asking. Keep saves the approvals below for this project"
-   :suggest (fn [_ arg] (commands/matching arg ["workspace" "auto" "ask" "reset" "keep" "forget"]))
+  {:repl? true :args "[workspace|full|auto|ask|reset|keep|forget]"
+   :help "Show or change what runs without asking. Full asks nothing. Keep saves the approvals below for this project"
+   :suggest (fn [_ arg] (commands/matching arg ["workspace" "full" "auto" "ask" "reset" "keep" "forget"]))
    :run (fn [{:keys [say]} arg]
           (case arg
             nil nil
