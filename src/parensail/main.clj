@@ -32,6 +32,8 @@ Piped text is one prompt and cannot answer a permission request.
   --no-history          Keep this conversation in memory only
   --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
   --auto                No prompts. Run workspace cells; block ungranted host actions.
+  --full                No prompts. Also run host commands and tools with your account.
+                        Keep it on with :full true in the settings file.
   --read PATH           Also mount a file or directory read-only (repeatable)
   --tool FILE           Add a trusted executable to the workspace PATH (repeatable)
   --read-only           Block writes and disable host operations
@@ -115,7 +117,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
+      ("--yes" "--ask" "--auto" "--full" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
@@ -175,10 +177,11 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         (image/close! live)
         (when render! (render! nil))))))
 
-(defn- run [{:keys [action eval prompt resume no-history ask yes auto budget image-files] :as opts}]
+(defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
             (and image-files (or action eval))
-            (and resume (or action eval no-history)) (and ask (or yes auto budget))
+            (and resume (or action eval no-history)) (and ask (or yes auto full budget))
+            (and full (or auto (:read-only? opts)))
             (and (:allow-search opts) (:read-only? opts))
             (and (:inline opts) (:mouse opts))
             (and no-history (= action :sessions)))

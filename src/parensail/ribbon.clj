@@ -87,7 +87,7 @@
          [(when (pos? gap) right) style])))
 
 (defn- top [width {:keys [dir branch changed mode color? interrupted? unsaved? scratch? session build]}]
-  (let [mode-name (case mode :read-only "read-only" :auto "auto" :ask "ask" "workspace")
+  (let [mode-name (case mode :read-only "read-only" :full "full access" :auto "auto" :ask "ask" "workspace")
         id (when (and session (>= width 32)) (str "#" session))
         launch (when (and build (>= width 72))
                  (let [{:keys [mode revision]} build]
@@ -110,7 +110,7 @@
         gap (- width 2 (cols here) (cols (str ref)) (count dirty) (cols right) (cols id))]
     (row color? [here (.bold normal)] [ref positive] [dirty warning]
          [(str " " (.repeat "━" (max 0 gap)) " ") muted]
-         [right (if (or interrupted? (= mode :read-only)) warning muted)] [id normal])))
+         [right (if (or interrupted? (#{:read-only :full} mode)) warning muted)] [id normal])))
 
 (defn render
   "The terminal reserves the final column. JLine indents secondary lines by two."

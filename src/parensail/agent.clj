@@ -13,19 +13,26 @@
 (def instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables session-id history? live-note]}]
+                               guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin]}]
   [{:role "system"
     :content (str instructions
                   "\nModel: " (pr-str model)
                   "\nWorking directory: " (pr-str (str workspace))
-                  "\nSandbox: " (if read-only? "read-only" "writable here. Git commits work; its config and hooks are protected")
-                  ". No direct network"
+                  (when scratch-origin
+                    (str ", private scratch space where the user does not look. They started in " (pr-str (str scratch-origin))))
+                  "\nSandbox: " (if read-only? "read-only" "writable only here. Git commits work; its config and hooks are protected")
+                  ". Code and sh have no network"
                   (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
                                             [["web/read" "(web/read url) returns response headers and raw HTML"]
                                              ["web/page" "(web/page url) readable text"]
                                              ["web/search" "(web/search \"words\") finds sources"]]))]
                     (str ", but " (str/join ", " web)))
-                  (when unattended? "; unattended, ungranted host actions blocked")
+                  (when (contains? operations "host/run")
+                    (str "\nOutside the sandbox: (host/run \"shell line\") has the network and all files of the user. "
+                         (cond (= mode :full) "It runs without a question."
+                               unattended? "Nobody can answer now, so only granted commands run."
+                               :else "The user confirms each line, so put the whole job in one, with the check of its result.")
+                         " When a task needs this, start with it. A try in the sandbox first cannot work."))
                   (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
                   (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
                   (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))

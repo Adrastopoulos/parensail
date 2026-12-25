@@ -191,7 +191,7 @@
       :set-model (fn [model] (session/set-model! (session) model) nil)
       :set-effort (fn [effort] (session/set-effort! (session) effort) nil)
       :permit (fn [mode]
-                (when (#{:workspace :auto} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
+                (when (#{:workspace :auto :full} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
                 (permissions/change! (:policy (session)) mode)
                 nil)
       :keep-grants (fn [keep?]

@@ -28,7 +28,7 @@
         view (-> (approval/panel {:outside-sandbox args})
                  (approval/layout 29 18)
                  (approval/visible 27))]
-    (is (str/includes? (apply str (:lines view)) (str/join " " (map pr-str args))))))
+    (is (str/includes? (apply str (:lines view)) "/bin/echo \"  x  50%  --   a b  \""))))
 
 (deftest a-manual-page-and-a-model-request-for-the-same-url-have-different-scope
   (let [url "https://example.org/offer?q=50%25"

@@ -200,11 +200,11 @@
                       (swap! (:meter session) assoc :usage usage)
                       (swap! state assoc :usage usage)))
                   (event! event))
-        params (assoc (select-keys settings [:workspace :read-only? :answer-history-chars :executables :guidance :steer!])
+        params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :answer-history-chars :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :model model :effort effort :operations operations :tool-history-chars budget
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
-                      :unattended? (permissions/unattended? policy)
+                      :unattended? (permissions/unattended? policy) :mode (:mode @policy)
                       :evaluate (partial evaluate-cell session)
                       :known-image? (partial media/known? images)
                       :complete (complete {:connection (:connection settings) :model model :effort effort
@@ -293,9 +293,10 @@
     (cond-> {:functions (vec (keys (functions session)))
              :workspace (if read-only? "read-only" "writable. Git commits work; its config and hooks are protected")
              :added-directories (some-> (:dirs session) deref)
-             :network "REPL code is offline."
+             :network (str "REPL code and sh are offline." (when (contains? operations "host/run") " host/run has the network."))
              :host-actions (cond
                              read-only? "Disabled."
+                             (= mode :full) "Run without a question, except a push that is not a plain update of a task branch."
                              (permissions/unattended? policy) "Blocked without a grant. The user is not asked."
                              (= mode :ask) "The user confirms each cell, and each host action without a grant."
                              :else "The user confirms each host action without a grant.")
@@ -505,7 +506,7 @@
   (let [{:keys [mode search]} @(:policy old)
         options (-> options
                     (dissoc :fork :resume :model-override :effort-override)
-                    (assoc :ask (= mode :ask) :auto (= mode :auto)))
+                    (assoc :ask (= mode :ask) :auto (= mode :auto) :full (= mode :full)))
         next-session (open-in options old)]
     (when (= :off search) (swap! (:policy next-session) assoc :search :off))
     (reset! (:owns-store? old) false)
