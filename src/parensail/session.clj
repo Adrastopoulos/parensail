@@ -10,11 +10,11 @@
             [parensail.context :as context]
             [parensail.guidance :as guidance]
             [parensail.history :as history]
-            [parensail.improve :as improve]
-            [parensail.live :as live]
+            [parensail.image :as image]
             [parensail.mcp :as mcp]
             [parensail.permissions :as permissions]
             [parensail.project :as project]
+            [parensail.provider :as provider]
             [parensail.recall :as recall]
             [parensail.repl.host :as repl]
             [parensail.review :as review]
@@ -30,15 +30,19 @@
   ;; Effort can change while the calling thread is waiting on a model. Order
   ;; each corresponding journal record with the state transition it describes.
   (locking state
-    (let [snapshot (swap! state merge changes)]
-      (when store (history/save! store (assoc snapshot :workspace (:workspace settings)
-                                              :activity (activity/snapshot meter)))))))
+    ;; Save first. A state that the journal refuses must not stay in memory,
+    ;; where it would make each later save fail too.
+    (when store (history/save! store (assoc (merge @state changes) :workspace (:workspace settings)
+                                            :activity (activity/snapshot meter))))
+    (swap! state merge changes)))
 
 (defn set-model! [session model]
+  (when-not (and (string? model) (not (str/blank? model))) (throw (ex-info "Supply a model ID." {})))
   (when-not (= model (:model @(:state session)))
     (checkpoint! session {:model model :usage nil :previous-input nil :projection nil})))
 
 (defn set-effort! [session effort]
+  (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply an effort level." {})))
   (checkpoint! session {:effort effort}))
 
 (defn- stop-worker! [worker]
@@ -66,13 +70,22 @@
       (worker! session))
     (:helpers @state)))
 
-(defn add-read! [{:keys [settings worker paths state]} path]
-  (let [path (sandbox/read-path (:workspace settings) path)]
-    (when-not (some #{path} @paths)
-      (swap! paths conj path)
-      (stop-worker! worker)
-      (swap! state assoc :restarted? true))
-    path))
+(defn- same-path! [shown path]
+  ;; Code in the workspace can replace a directory with a link meanwhile.
+  (when-not (or (nil? shown) (= shown path))
+    (throw (ex-info (str "The path now leads to " (pr-str path) " instead of " (pr-str shown) ".") {}))))
+
+(defn add-read!
+  "shown is the path that the person agreed to, if they were asked."
+  ([session path] (add-read! session path nil))
+  ([{:keys [settings worker paths state]} path shown]
+   (let [path (sandbox/read-path (:workspace settings) path)]
+     (same-path! shown path)
+     (when-not (some #{path} @paths)
+       (swap! paths conj path)
+       (stop-worker! worker)
+       (swap! state assoc :restarted? true))
+     path)))
 
 (defn- stopped! [{:keys [state worker event! cancel-reviews!]}]
   (cancel-reviews!)
@@ -112,6 +125,13 @@
 
 (declare functions)
 
+(defn- run-turn! [{:keys [settings]} params messages prompt]
+  ;; The same loop runs in the live image, or in this process for a client
+  ;; that has none.
+  (if-let [live (:image settings)]
+    (image/run-turn! live params messages prompt)
+    (agent/run params messages prompt)))
+
 (defn- turn! [{:keys [event! state settings operations paths cancel-reviews!] :as session} prompt]
   (let [{:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
@@ -119,31 +139,30 @@
         ;; this turn can change the next turn's budget, not a live projection.
         window (if-let [known (:model-window settings)] (known model) (config/context-window settings model))
         budget (context/tool-budget (:tool-history-chars settings) window)
-        params (assoc (select-keys settings [:connection :workspace :read-only? :answer-history-chars
-                                             :executables :guidance :steer!])
+        observe (fn [event]
+                  (when (= :usage (:type event))
+                    (let [usage (dissoc event :type)]
+                      (swap! (:meter session) assoc :usage usage)
+                      (swap! state assoc :usage usage)))
+                  (event! event))
+        params (assoc (select-keys settings [:workspace :read-only? :answer-history-chars :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :model model :effort effort :operations operations :tool-history-chars budget
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy)
                       :evaluate (partial evaluate-cell session)
-                      :meter (:meter session)
+                      :complete (provider/completer {:connection (:connection settings) :model model :effort effort
+                                                     :meter (:meter session) :observe observe
+                                                     :emit #(event! {:type :delta :text %})})
                       :on-request (fn [projection]
                                     (swap! state #(assoc % :projection (assoc projection :tool-budget budget) :usage nil
                                                          :previous-input (get-in % [:usage :input])))
                                     (event! {:type :status :text "Thinking"}))
-                      :observe (fn [event]
-                                 (when (= :usage (:type event))
-                                   (let [usage (dissoc event :type)]
-                                     (swap! (:meter session) assoc :usage usage)
-                                     (swap! state assoc :usage usage)))
-                                 (event! event))
-                      :emit #(event! {:type :delta :text %})
                       :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil}))]
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.
     (checkpoint! session {:pending prompt :interrupted? true :running-effort (or effort "default")})
-    (let [completed (try (let [system (agent/initial-history (assoc params :helpers (helpers! session)))]
-                           (agent/turn params (into system messages) prompt))
+    (let [completed (try (run-turn! session (assoc params :helpers (helpers! session)) messages prompt)
                          (catch Exception e
                            (cancel-reviews!)
                            ;; Persist the time spent on a failed or cancelled call. Never
@@ -177,29 +196,6 @@
   ([session prompt budget]
    (when (str/blank? prompt) (throw (ex-info "A prompt is required." {})))
    (within! budget #(turn! session prompt))))
-
-(defn improve! [{:keys [state event! live policy] :as session} n goal budget save?]
-  (when-not (and live (not= :ask (:mode @policy)))
-    (throw (ex-info "Use --dev in workspace or auto mode for reviewed improvements." {})))
-  (when (str/blank? goal) (throw (ex-info "Give the improvement run a goal." {})))
-  (let [conversation (conj (vec (:messages @state)) {:role "user" :content (str "/improve " n " " goal)})
-        report (volatile! [])
-        record! (fn [line]
-                  (let [text (str/join "\n" (vswap! report conj line))]
-                    (checkpoint! session {:messages (conj conversation {:role "assistant" :content text})
-                                          :pending nil :interrupted? false})))]
-    ;; Keep a receipt, not the internal workers' prompts or proposed code.
-    ;; An interrupted improvement is never replayed as a workspace write.
-    (swap! state assoc :running-effort (or (:effort @state) "default"))
-    (try
-      (within! budget #(improve/run! session n goal save?
-                                     (fn [line]
-                                       (record! line)
-                                       (event! {:type :delta :text (str line "\n")}))))
-      (catch Exception e
-        (when-not (:storage (ex-data e)) (record! "Improvement stopped. Check /live before continuing."))
-        (throw e))
-      (finally (swap! state dissoc :running-effort)))))
 
 (def ^:private worker-functions
   "Functions that a worker defines itself, without a request to the host."
@@ -248,18 +244,18 @@
   (boolean (and (System/getProperty "parensail.restart") store (not (:prompt settings))
                 (or (:pending @state) (seq (:messages @state))))))
 
-(defn runtime-info [{:keys [settings live] :as session}]
+(defn runtime-info [{:keys [settings] :as session}]
   (let [workspace (:workspace settings)]
-    (assoc (runtime/describe {:workspace workspace :reload? (reloadable? session)
-                              :head (when (= :installed (:mode (runtime/info))) (project/revision workspace))})
-           :live (live/status live))))
+    (cond-> (runtime/describe {:workspace workspace :reload? (reloadable? session)
+                               :head (when (= :installed (:mode (runtime/info))) (project/revision workspace))})
+      (:image settings) (assoc :live (image/status (:image settings))))))
 
 (defn- self-describing
   "An operation and its description share one source. Introspection reads
   the final table, including itself, without constructing a second session."
-  [{:keys [live settings] :as session} approve]
+  [{:keys [settings] :as session} approve]
   (let [current (volatile! nil)
-        more (merge (self/operations #(functions @current) live (:registry settings) approve)
+        more (merge (self/operations #(functions @current) (when-not (:read-only? settings) (:image settings)) approve)
                     {"runtime/info"
                      {:usage "(runtime/info) running source vs installed build, local HEAD, checks and reload. Use this for app questions."
                       :invoke #(runtime-info @current)}
@@ -273,10 +269,11 @@
 
 (defn- open-in
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
-           model-override effort-override fork source] :as settings} previous]
+           model-override effort-override fork source shown-workspace] :as settings} previous]
   (when (and fork (or resume (not save?)))
     (throw (ex-info "Fork requires saved history and a new session." {})))
-  (let [settings (assoc (dissoc settings :source :fork) :workspace (sandbox/workspace workspace))
+  (let [settings (assoc (dissoc settings :source :fork :shown-workspace) :workspace (sandbox/workspace workspace))
+        _ (same-path! shown-workspace (:workspace settings))
         _ (when (:store previous) (history/check-storage! settings))
         branch (when fork (history/fork-state settings fork source))
         guidance (when connection (guidance/discover settings))
@@ -286,7 +283,6 @@
         paths (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings)))
         policy (permissions/policy settings)
         denied? (volatile! false)
-        image (when (and (:dev settings) (not read-only?)) (live/open settings (:reserved settings)))
         clients (mcp/open-session (web/servers (:web settings) mcp))
         sources (atom [])
         worker (atom nil)
@@ -298,7 +294,6 @@
                  (cancel-reviews!)
                  (try (stop-worker! worker)
                       (finally
-                        (live/close! image)
                         (try (.close ^Closeable clients)
                              (finally (when (and store (compare-and-set! owns-store? true false))
                                         (.close ^Closeable store)))))))]
@@ -341,7 +336,7 @@
                          (and (not read-only?) agents connection)
                          (into (review/operations (assoc broker :inspection-ops inspect) jobs)))
             session {:id (or (:id previous) (:id store) (str (random-uuid))) :state state :store store :meter meter
-                     :owns-store? owns-store? :live image
+                     :owns-store? owns-store?
                      :settings settings :paths paths :policy policy :worker worker :jobs jobs :cancel-reviews! cancel-reviews!
                      :operations operations :event! event! :authorize! authorize! :denied? denied?
                      :web-results sources

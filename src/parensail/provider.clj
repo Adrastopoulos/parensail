@@ -4,6 +4,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.activity :as activity]
             [parensail.provider.anthropic-messages :as anthropic-messages]
             [parensail.provider.openai-chat :as openai-chat]
             [parensail.provider.openai-responses :as openai-responses])
@@ -20,22 +21,6 @@
   {:openai-chat openai-chat/adapter
    :openai-responses openai-responses/adapter
    :anthropic-messages anthropic-messages/adapter})
-
-(def ^:private repl-tool
-  {:name "repl"
-   :description "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
-   :parameters {:type "object" :required ["title" "code"] :additionalProperties false
-                :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
-                             :code {:type "string"}}}})
-
-(defn tool
-  "Assemble the actual callable names once per turn. Documentation stays
-  available through the runtime instead of being repeated on every call."
-  [functions]
-  (if (seq functions)
-    (update repl-tool :description str "\nBindings: " (str/join " " (keys functions))
-            (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
-    repl-tool))
 
 ;; Models can reason for minutes before the first token, so this limits silence
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
@@ -256,7 +241,7 @@
           (when-let [{:keys [index name]} (when-not @started? (first (filter :name parts)))]
             (vreset! started? true)
             (observe status)
-            (when (= name (:name repl-tool)) (vreset! untitled {:index index})))
+            (when (= name "repl") (vreset! untitled {:index index})))
           (when-let [{:keys [index arguments]} @untitled]
             (let [arguments (transduce (comp (filter #(= index (:index %))) (map :arguments))
                                        str (str arguments) parts)
@@ -298,9 +283,15 @@
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        turn (with-open [stream (open connection path (body {:model model :effort effort :tool (or tool repl-tool)} wire))]
+        turn (with-open [stream (open connection path (body {:model model :effort effort :tool tool} wire))]
                (let [input (events connection stream)]
                  (decode (if observe (measured-events (:protocol connection) input observe) input)
                          #(when (seq %) (emit %)))))]
     (with-meta (assistant-message stops turn)
       {::native {:source source :wire (:wire turn)}})))
+
+(defn completer
+  "The :complete function of an agent loop, for one connection and model."
+  [{:keys [meter] :as request}]
+  (fn [tool messages]
+    (activity/during meter :provider #(complete (assoc request :tool tool) messages))))

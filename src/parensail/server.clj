@@ -1,0 +1,302 @@
+(ns parensail.server
+  "The interactive core. It owns the session, the terminal and every decision,
+  and offers the live interface a fixed set of operations. While live code is
+  as released, a command from it counts as the person's own. After a change, an
+  operation that widens access or shows other data needs the person's key."
+  (:require [clojure.string :as str]
+            [parensail.activity :as activity]
+            [parensail.config :as config]
+            [parensail.glass :as glass]
+            [parensail.history :as history]
+            [parensail.image :as image]
+            [parensail.link :as link]
+            [parensail.permissions :as permissions]
+            [parensail.project :as project]
+            [parensail.provider :as provider]
+            [parensail.runtime :as runtime]
+            [parensail.sandbox :as sandbox]
+            [parensail.session :as session]
+            [parensail.sessions :as sessions]
+            [parensail.transfer :as transfer]
+            [parensail.workspace :as workspace])
+  (:import [java.time Duration]))
+
+(def ^:private operator-operations
+  "REPL functions that a command may call for the person. All of them only read."
+  #{"self/source" "self/doc" "self/references" "skill/load"})
+
+;; State that the interface mirrors
+
+(defn- view [{:keys [image windows]} {:keys [settings state policy paths] :as session}]
+  {:id (:id session) :saved? (boolean (:store session))
+   :state (dissoc @state :messages) :policy @policy :paths @paths
+   :settings (assoc (select-keys settings [:workspace :scratch-origin :save? :switched? :read-only? :context-windows
+                                           :tool-history-chars :answer-history-chars :executables])
+                    :init? (boolean (:init settings))
+                    :profile (select-keys (:profile settings) [:context-windows]))
+   :meter (activity/snapshot (:meter session))
+   :skills (:skills session) :sources (:sources session) :web-results @(:web-results session)
+   :functions (update-vals (session/functions session) :usage)
+   :jobs (into {} (for [[id {:keys [model task job]}] @(:jobs session)] [id {:model model :task task :done? (realized? job)}]))
+   :worker? (some? @(:worker session))
+   :search? (some? (:search! session)) :open-page? (some? (:open-page! session))
+   :windows @windows :build (runtime/info) :live (image/status image)})
+
+(defn- push!
+  "Sends what changed since the last push to the current image."
+  [{:keys [current peer] :as server}]
+  (locking peer
+    (when-let [{:keys [link] :as sent} @peer]
+      (when-let [session @current]
+        (let [messages (vec (:messages @(:state session)))
+              same? (identical? messages (:messages sent))
+              now (view server session)]
+          (when-not (and same? (= messages (:messages sent)))
+            (link/tell! link :messages (transfer/change (or (:messages sent) []) messages)))
+          (when-not (= now (:view sent)) (link/tell! link :session now))
+          (when-not (and same? (= now (:view sent))) (link/tell! link :changed))
+          (swap! peer #(when % (assoc % :messages messages :view now))))))))
+
+(defn- watch! [server {:keys [state policy paths web-results jobs]}]
+  (doseq [source [state policy paths web-results jobs]]
+    (add-watch source ::push (fn [_ _ before after] (when-not (identical? before after) (push! server))))))
+
+(defn- event! [{:keys [peer]} event]
+  (when-let [{:keys [link]} @peer] (link/tell! link :event event)))
+
+;; Consent
+
+(defn- confirm!
+  "Released code relays what the person typed. Changed code might not, so ask."
+  ([server text] (confirm! server text nil))
+  ([{:keys [image glass confirmed]} text once]
+   (when (and (image/modified? image) (not (contains? @confirmed once)))
+     (when-not (true? (glass/ask! glass {:widen text}))
+       (throw (ex-info "Declined." {})))
+     (when once (swap! confirmed conj once)))))
+
+(defn- open! [{:keys [settings] :as server} options]
+  (let [opened (session/open-session (merge settings options))]
+    (watch! server opened)
+    opened))
+
+(defn- switch! [{:keys [current settings] :as server} selector]
+  (let [old @current
+        fork? (= :fork selector)
+        id (when (string? selector) selector)]
+    ;; A new session starts with the permissions of the launch.
+    (confirm! server (cond id (str "Open saved conversation " id "?")
+                           fork? "Fork this conversation, with the permissions that Parensail was started with?"
+                           :else "Start a new conversation, with the permissions that Parensail was started with?"))
+    (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
+    ;; Validate and open the replacement before releasing the active session.
+    (let [opened (open! server (cond-> (assoc (dissoc (:settings old) :fork :source) :resume id)
+                                 fork? (assoc :fork (:id old) :source ((:fork-snapshot old)))))]
+      (reset! current opened)
+      ((:close! old))
+      {:from (:id old) :id (:id opened)})))
+
+(defn- find-chat [{:keys [settings current]} selector]
+  (let [settings (merge settings (select-keys (:settings @current) [:workspace]))]
+    (if (re-matches #"(?i)[0-9a-f]{8}[0-9a-f-]*" selector)
+      [(history/locate settings selector)]
+      (vec (take 21 (sessions/matching (history/all-recent settings) selector))))))
+
+(defn- move! [{:keys [current] :as server} path]
+  (when-let [options (workspace/change (:settings @current) path)]
+    (confirm! server (str "Change the working directory to " (pr-str (:workspace options)) "?"))
+    (let [moved (session/move! @current (assoc options :shown-workspace (:workspace options)))]
+      (watch! server moved)
+      (reset! current moved)
+      (:workspace options))))
+
+(defn- resume-line [{:keys [id state store settings]}]
+  (when (and store (or (:pending @state) (seq (:messages @state))))
+    (let [dir (:workspace settings)]
+      (str "parensail "
+           (when (and (or (:switched? settings) (:directory settings)) (not (re-find #"[\p{C}]" dir)))
+             (str "-C '" (str/replace dir "'" "'\\''") "' "))
+           "--resume " (subs id 0 8)))))
+
+(defn- reload! [{:keys [id settings] :as session}]
+  (when-not (session/reloadable? session)
+    (throw (ex-info "Reload requires a saved conversation and the parensail launcher." {})))
+  (spit (System/getProperty "parensail.restart")
+        (pr-str (cond-> {:resume id}
+                  (:switched? settings) (assoc :directory (:workspace settings) :switched? true)))))
+
+(defn- live! [{:keys [image glass confirmed] :as server} action]
+  (let [result (case action
+                 nil (image/status image)
+                 :save (image/save! image (fn [request]
+                                            (when-not (true? (glass/ask! glass request))
+                                              (throw (ex-info "Not saved." {})))))
+                 :undo (image/rollback! image)
+                 :reset (image/reset! image))]
+    (when action (reset! confirmed #{}))
+    (push! server)
+    result))
+
+(defn- operations [{:keys [current glass settings windows finished] :as server}]
+  (let [session #(deref current)
+        workspace #(get-in @current [:settings :workspace])
+        op (fn [f] (fn [& args] (let [value (apply f args)] (push! server) value)))]
+    (update-vals
+     {:prompt (fn [text seconds]
+                (let [budget (when seconds (Duration/ofSeconds seconds))]
+                  (if budget (session/prompt! (session) text budget) ((:prompt! (session)) text))
+                  nil))
+      :evaluate (fn [code]
+                  (when (= :ask (:mode @(:policy (session)))) (confirm! server (str "Evaluate in workspace:\n" code)))
+                  (session/evaluate! (session) code))
+      :helpers (fn [] (session/helpers! (session)))
+      :invoke (fn [name & args]
+                (when-not (operator-operations name) (throw (ex-info "Unavailable operation." {})))
+                (apply (get-in (session) [:operations name :invoke]) args))
+      :set-model (fn [model] (session/set-model! (session) model) nil)
+      :set-effort (fn [effort] (session/set-effort! (session) effort) nil)
+      :permit (fn [mode]
+                (when (#{:workspace :auto} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
+                (permissions/change! (:policy (session)) mode)
+                nil)
+      :permit-search (fn [scope]
+                       (case scope
+                         :on (confirm! server "Allow the agent to search the web without asking?")
+                         :ask (when (= :off (:search @(:policy (session)))) (confirm! server "Turn web search on again?"))
+                         nil)
+                       (permissions/search! (:policy (session)) scope)
+                       nil)
+      :add-read (fn [path]
+                  ;; Show and grant the real path. A link can have a harmless name.
+                  (let [path (sandbox/read-path (workspace) path)]
+                    (confirm! server (str "Let the agent read " (pr-str path) "?"))
+                    (session/add-read! (session) path path)))
+      :open-page (fn [& args] (apply (:open-page! (session)) args))
+      :search (fn [query]
+                (confirm! server (str "Send this web search?\n" query))
+                ((:search! (session)) query)
+                nil)
+      :switch (fn [selector] (switch! server selector))
+      :move (fn [path] (move! server path))
+      :chats (fn []
+               (confirm! server "Let changed live code list your saved conversations?" :chats)
+               (if (:save? settings) (vec (take 2000 (history/all-recent (:settings (session))))) []))
+      :find-chat (fn [selector]
+                   (confirm! server "Let changed live code list your saved conversations?" :chats)
+                   (find-chat server selector))
+      :read-chat (fn [selector]
+                   (confirm! server (str "Show saved conversation " selector "?"))
+                   (select-keys (history/read-snapshot (:settings (session)) selector) [:id :messages]))
+      :diff (fn [path] (project/diff (workspace) path))
+      :find (fn [text] (project/search (workspace) text))
+      :candidates (fn [] (project/candidates (workspace)))
+      :git-status (fn [dir] (when (= dir (workspace)) (project/status dir)))
+      :directories (fn [prefix]
+                     (confirm! server "Let changed live code list your directories?" :directories)
+                     (workspace/directories (or (get-in (session) [:settings :scratch-origin]) (workspace)) prefix))
+      :catalog (fn []
+                 (let [models (provider/catalog (:connection settings))]
+                   (reset! windows (into {} (keep (fn [{:keys [id context-window]}] (when context-window [id context-window]))) models))
+                   models))
+      :runtime (fn [] (session/runtime-info (session)))
+      :reloadable (fn [] (session/reloadable? (session)))
+      :cancel-reviews (fn [] ((:cancel-reviews! (session))) nil)
+      :refresh (fn [] nil)
+      :live (fn [action] (live! server action))
+      :copy (fn [text]
+              (when (and (image/modified? (:image server)) (not (glass/recent-key? glass)))
+                (throw (ex-info "Changed live code can copy only right after a key." {})))
+              (glass/copy! glass text))
+      :finish (fn [outcome]
+                (when (= :reload outcome)
+                  ;; The launcher runs the code that is on disk, on the host.
+                  (confirm! server "Restart Parensail with the code that is on disk now?")
+                  (reload! (session)))
+                (deliver finished outcome)
+                nil)}
+     op)))
+
+(defn- tells [{:keys [glass draft]}]
+  {:frame (fn [frame]
+            (when-let [text (:draft frame)] (when (and (string? text) (< (count text) 200000)) (reset! draft text)))
+            (glass/frame! glass frame))
+   :print (fn [text] (glass/print! glass text))
+   :repaint (fn [] (glass/repaint! glass))
+   :withdraw (fn [answer] (glass/withdraw! glass answer))})
+
+(defn- show-status! [glass {:keys [definitions saved? evaluated?]}]
+  (glass/banner! glass (when (or evaluated? (and (seq definitions) (not saved?)))
+                         "Live code changed · /live · Ctrl+\\ to restore")))
+
+(defn- start-interface!
+  "Runs for each new image, before anything else uses it."
+  [{:keys [peer glass draft interface image notes started]} server link]
+  (locking peer (reset! peer {:link link}))
+  (push! server)
+  (let [[note] (reset-vals! notes nil)
+        [again?] (reset-vals! started true)]
+    (link/call! link :start (assoc interface :inline? (:inline? glass) :draft @draft :note note :again? again?)))
+  (link/tell! link :size (glass/region glass))
+  (show-status! glass (image/status image)))
+
+(defn run
+  "Serves one interactive terminal until the person leaves. Returns :reload, or a
+  command line that resumes the conversation, or nil."
+  [settings]
+  (let [server (promise)
+        peer (atom nil)
+        glass (glass/connect
+               {:inline? (:inline settings) :mouse? (:mouse settings)
+                :on-input (fn [text]
+                            (image/person-present! (:image @server))
+                            (when-let [{:keys [link]} @peer] (link/tell! link :input text)))
+                :on-size (fn [size] (when-let [{:keys [link]} @peer] (link/tell! link :size size)))
+                :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
+                :on-reset #(glass/offer-recovery! (:glass @server) (image/modified? (:image @server)))
+                :on-recover (fn [choice]
+                              (image/recover! (:image @server) choice))})
+        finished (promise)
+        notes (atom nil)
+        base {:peer peer :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+              :finished finished :notes notes :started (atom false)
+              :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
+        live (image/open settings
+                         {:calls (into {} (for [op [:prompt :evaluate :helpers :invoke :set-model :set-effort :permit :permit-search
+                                                    :add-read :open-page :search :switch :move :chats :find-chat :read-chat :diff :find
+                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-reviews
+                                                    :refresh :live :copy :finish]]
+                                            [op (fn [& args] (apply (get (:operations @server) op) args))]))
+                          :tells (tells base)
+                          :start! (fn [link] (start-interface! @server @server link))
+                          :on-note (fn [note] (reset! notes note))
+                          :show-note! (fn []
+                                        (when-let [note (first (reset-vals! notes nil))]
+                                          (event! base {:type :notice :text note})))
+                          :on-change (fn [status]
+                                       (reset! (:confirmed base) #{})
+                                       (show-status! glass status))
+                          :on-fatal (fn [message] (deliver finished {:fatal message}))
+                          :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
+        app (assoc base :image live)
+        settings (assoc settings :image live :interactive? true
+                        :model-window #(or (config/context-window settings %) (get @(:windows base) %))
+                        :approve #(glass/ask! glass %)
+                        :event! #(event! base %))
+        app (assoc app :settings settings)
+        app (assoc app :operations (operations app))]
+    (deliver server app)
+    (try
+      (reset! (:current app) (open! app {}))
+      (glass/start! glass #(deliver finished :exit))
+      (image/start! live)
+      (let [outcome @finished
+            active @(:current app)]
+        (cond
+          (:fatal outcome) (throw (ex-info (str (:fatal outcome) (when-let [line (some-> active resume-line)] (str "\n" line))) {}))
+          (= :reload outcome) :reload
+          :else (resume-line active)))
+      (finally
+        (reset! peer nil)
+        ((:close! glass))
+        (image/close! live)
+        (when-let [active @(:current app)] ((:close! active)))))))

@@ -38,7 +38,7 @@
         (commands/dispatch! (assoc app :busy? true) "/cd" (first dir))
         (is (nil? @moved))
         (commands/dispatch! app "/cd" (first dir)))
-      (let [changed @moved policy @(permissions/policy changed)]
+      (let [changed (workspace/change settings @moved) policy @(permissions/policy changed)]
         (is (= (.getCanonicalPath b) (:workspace changed)))
         (is (= ["/trusted"] (:executables changed)))
         (is (not (some changed [:resume :read-paths :scratch-origin])))

@@ -1,15 +1,14 @@
 (ns parensail.main
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [parensail.builtins :as builtins]
             [parensail.commands :as commands]
             [parensail.config :as config]
-            [parensail.console :as console]
             [parensail.duration :as duration]
             [parensail.history :as history]
-            [parensail.improve :as improve]
+            [parensail.image :as image]
             [parensail.provider :as provider]
             [parensail.sandbox :as sandbox]
+            [parensail.server :as server]
             [parensail.session :as session]
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
@@ -39,10 +38,7 @@ Piped text is one prompt and cannot answer a permission request.
   --yes                 Run sandboxed cells in scripts without prompting
   --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
   --allow-search        Allow web searches for this invocation, not URL reads or other tools
-  --dev                 Enable sandboxed live definitions and this folder's saved image
-  --improve N           Try up to N reviewed live changes (1–20) for PROMPT. Saves
-                        verified definitions privately for --dev. Default 15m total;
-                        --persist TIME sets the deadline. No workspace writes.
+  --clean               Ignore saved live changes and run the release as installed
   --inline              Keep interactive output in normal terminal scrollback
   --mouse               Capture wheel and drag in fullscreen instead of native selection
   --trace MODE          Interactive cell detail: quiet, compact (default), full
@@ -56,10 +52,9 @@ Starting in your home directory or above opens a private scratch folder instead.
 Files there persist. /cd DIR keeps the conversation and resets the worker and grants.
 Explicit --resume ID and /resume ID keep the current directory; use -C to choose it.
 Use /new for an empty conversation. /history ID reads a saved chat without switching.
-/self source /resume inspects the running release. /live verifies and manages overrides.
-In --dev, live/NAME definitions become /NAME commands. Run /live save to keep the
-verified definitions privately in this folder's profile, /live undo to roll back or
-/live reset to restore built-ins in memory. Omit --dev to bypass saved definitions.
+Ask Parensail to change itself: its agent loop, commands and terminal are live code.
+/live shows the changes. /live save keeps them for later sessions, /live undo removes
+the last one and /live reset returns to the release. /self source NAME shows any code.
 
 Set PARENSAIL_BASE_URL (including API version path), PARENSAIL_MODEL and, if needed,
 PARENSAIL_API_KEY and PARENSAIL_PROTOCOL (openai-chat, openai-responses or anthropic-messages).
@@ -107,18 +102,17 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--dev")
+      ("--yes" "--ask" "--auto" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
-      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--improve" "--read" "--tool" "--allow-command" "--trace")
+      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace")
       (do (when (or (str/blank? value) (= value "-C") (str/starts-with? value "--"))
             (throw (ex-info (str "Expected a value after " arg) {})))
           (recur more (case arg
                         ("--workspace" "-C") (assoc opts :directory value)
                         "--persist" (assoc opts :budget (duration/parse value))
-                        "--improve" (assoc opts :improve (improve/cycles value) :dev true)
                         "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
                         "--read" (update opts :read-paths (fnil conj []) value)
                         "--tool" (update opts :executables (fnil conj []) value)
@@ -134,7 +128,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (print "Allow once? [y/N] ") (flush))
     (= "y" (read-line))))
 
-(defn- script [{:keys [eval prompt budget verbose tty? improve] :as settings} render!]
+(defn- script [{:keys [eval prompt budget verbose tty?] :as settings} render!]
   (let [events (fn [{:keys [type text code title]}]
                  (when (and render! (not= :delta type)) (render! nil))
                  (case type
@@ -145,28 +139,27 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                                (term/message! nil (str "  " title)))
                    :result (when verbose (term/message! nil text))
                    nil))
+        live (when (:connection settings) (image/open settings))
         session (session/open-session
-                 (assoc settings :event! events :interactive? tty?
+                 (assoc settings :image live :event! events :interactive? tty?
                         :approve (partial approve-once (and tty? (not budget)))
-                        :yes (or (:yes settings) improve (and budget (not (:ask settings))))))]
+                        :yes (or (:yes settings) (and budget (not (:ask settings))))))]
     (try
       (cond
         eval (println (term/display (session/evaluate! session eval true)))
-        improve (session/improve! session improve prompt (or budget (duration/parse "15m")) true)
         prompt (do (session/prompt! session prompt budget) (when-not render! (println)))
         :else (doseq [line (take-while #(and % (not= "/exit" (first (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (session/evaluate! session line)))))
       (finally
         ((:close! session))
+        (image/close! live)
         (when render! (render! nil))))))
 
 (defn- run [{:keys [action eval prompt resume no-history ask yes auto budget] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
             (and resume (or action eval no-history)) (and ask (or yes auto budget))
             (and (:allow-search opts) (:read-only? opts))
-            (and (:improve opts) (or action eval ask no-history (str/blank? prompt)))
-            (and (:dev opts) (:read-only? opts))
             (and (:inline opts) (:mouse opts))
             (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
@@ -178,9 +171,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         tty? (boolean (some-> (System/console) .isTerminal))
         interactive? (and tty? (not prompt) (not eval))
         settings (assoc (merge config opts location) :tty? tty? :global-resume? (not= action :acp)
-                        :dev (boolean (:dev opts))
-                        :reserved (when (:dev opts) (into #{"/quit"} (map :name) builtins/all))
-                        :save? (and (not direct?) (not no-history) (or resume interactive? budget (:improve opts)))
+                        :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
                         :executables (into (or (:executables config) []) (:executables opts))
                         :allowed-commands (:allowed-commands opts))
@@ -196,14 +187,24 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         (cond
           (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
           (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
-                           #(session/open-session (merge settings {:interactive? true :save? (not no-history)} %))
+                           (fn [options]
+                             (let [live (image/open settings)
+                                   options (merge settings {:interactive? true :save? (not no-history) :image live} options)
+                                   session (try (session/open-session options)
+                                                (catch Throwable e (image/close! live) (throw e)))]
+                               (assoc session
+                                      :prompt! (fn [& args]
+                                                 (image/person-present! live)
+                                                 (apply (:prompt! session) args))
+                                      :close! #(try ((:close! session)) (finally (image/close! live))))))
                            :no-history no-history :fork? true
                            :list-sessions (fn [dir]
                                             (let [folder (if dir (sandbox/workspace dir)
                                                              (:workspace (workspace/start cwd (:directory opts))))]
                                               (map #(assoc % :cwd folder)
                                                    (history/recent (assoc settings :workspace folder))))))
-          interactive? (console/run settings (commands/registry builtins/all direct?))
+          interactive? (let [outcome (server/run settings)]
+                         (if (= :reload outcome) outcome (when outcome (println outcome))))
           (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
                               (script settings (term/stdout-stream tty)))
           (or prompt direct?) (script settings nil)

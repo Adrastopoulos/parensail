@@ -1,6 +1,6 @@
 (ns parensail.commands.models.model
   (:require [clojure.string :as str]
-            [parensail.session :as session]))
+            [parensail.client :as client]))
 
 (def command
   {:args "[ID]" :help "Show or change the model" :lane :setting
@@ -12,5 +12,5 @@
    :run (fn [{:keys [session say]} arg]
           (cond
             (not arg) (say (:model @(:state session)))
-            (re-matches #"\S+" arg) (do (session/set-model! session arg) (say (str "Model: " arg)))
+            (re-matches #"\S+" arg) (do (client/set-model! arg) (say (str "Model: " arg)))
             :else (say "Usage: /model ID")))})

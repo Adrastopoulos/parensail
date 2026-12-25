@@ -1,6 +1,5 @@
 (ns parensail.views
-  "Presentation functions that run locally by default, or in a live image
-  when redefined. Inputs are data, never sessions, handles or callbacks."
+  "Text of the summaries that several commands and the console show."
   (:require [clojure.string :as str]))
 
 (defn- counted [n noun]

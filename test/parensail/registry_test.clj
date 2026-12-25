@@ -30,6 +30,5 @@
     (is (= [nil] @seen))
     (is (= :exit (commands/dispatch! {:registry direct} "/exit" nil)))
     (is (empty? (commands/completions direct "/search" {})))
-    (is (empty? (commands/completions chat "/allow" {})))
-    (is (= [["100a" nil]] (commands/completions chat "/allow " {:pending "100a"})))
-    (is (empty? (commands/completions chat "/allow " {})))))
+    ;; Only a key answers a request. A command could come from changed code.
+    (is (empty? (commands/completions chat "/allow" {})))))

@@ -4,11 +4,7 @@
             [parensail.commands :as commands]
             [parensail.editor :as editor]
             [parensail.interaction :as interaction]
-            [parensail.terminal :as terminal])
-  (:import [java.io ByteArrayOutputStream]
-           [java.nio.charset StandardCharsets]
-           [org.jline.terminal Size]
-           [org.jline.terminal.impl LineDisciplineTerminal]))
+            [parensail.terminal :as terminal]))
 
 (def ^:private invoices
   [{:id "abcdef01-1234-5678-9012-345678901234" :updated-at 2000 :title "Invoice rounding draft"}
@@ -16,18 +12,15 @@
     :title "Invoice rounding fix /exit"}])
 
 (defn- with-picker [recent files shortcut! f]
-  (let [output (ByteArrayOutputStream.)]
-    (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" output
-                                              StandardCharsets/UTF_8)]
-      (.setSize term (Size. 80 24))
-      (let [choices (atom [])
-            registry (commands/registry builtins/all false)
+  (let [output (StringBuffer.)]
+    (with-open [term (terminal/virtual 80 24)]
+      (let [registry (commands/registry builtins/all false)
             suggest #(commands/completions registry % {:models (constantly ["example-1" "other"])
                                                        :recent recent
                                                        :files files})
-            ui (terminal/open term suggest #(swap! choices conj %) shortcut! nil)
-            send! (fn [^String text] (.processInputBytes term (.getBytes text StandardCharsets/UTF_8)))]
-        (f (assoc ui :output output) send! choices)))))
+            ui (terminal/open term suggest shortcut! nil
+                              {:inline? true :paint! (constantly nil) :print! #(.append output (str % "\n"))})]
+        (f (assoc ui :output output) #(terminal/input! ui %))))))
 
 (defn- with-catalog [recent f]
   (with-picker recent (constantly ["lib/first.clj" "lib/second.clj"]) identity f))
@@ -37,7 +30,7 @@
 
 (deftest arrow-history-on-resume-is-conversation-local-and-never-recalls-executable-commands
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (let [history [{:role "assistant" :content "never show this"}
                      {:role "user" :content "inspect twice"}
                      {:role "tool" :content "overwrite the draft"}
@@ -55,37 +48,24 @@
 
 (deftest pasted-approval-text-cannot-execute-a-shortcut-or-submit-another-turn
   (with-console
-    (fn [ui send! choices]
+    (fn [ui send!]
       (let [prompt "Read this!\n\ny\nKeep the \\path and indentation  "]
         (send! (str "\033[200~" prompt "\033[201~\r"))
         (is (= prompt (terminal/prompt! ui)))
-        (is (empty? @choices))
         (send! "next\r")
         (is (= "next" (terminal/prompt! ui)))))))
 
 (deftest an-interrupted-draft-can-be-recalled-and-edited-without-submitting-it
   (with-console
-    (fn [ui send! choices]
+    (fn [ui send!]
       (send! "half\033\r  a draft\003")
       (is (= ::terminal/interrupt (terminal/prompt! ui)))
       (send! "\033[A!\r")
-      (is (= "half\n  a draft!" (terminal/prompt! ui)))
-      (is (empty? @choices)))))
-
-(deftest deciding-on-a-request-preserves-the-draft-and-keeps-history-clean
-  (with-console
-    (fn [ui send! choices]
-      (send! "aZ\033[D\033yb\033[C!\r")
-      (is (= "abZ!" (terminal/prompt! ui)))
-      (is (= [true] @choices))
-      (send! "\033[A\r")
-      (is (= "abZ!" (terminal/prompt! ui)))
-      (send! "one\033\rtwo\r")
-      (is (= "one\ntwo" (terminal/prompt! ui))))))
+      (is (= "half\n  a draft!" (terminal/prompt! ui))))))
 
 (deftest tab-completes-commands-and-model-names-without-submitting-them
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (send! "/sta\t\r")
       (is (= ["/status"] (commands/parse (terminal/prompt! ui))))
       (send! "/model exa\t\r")
@@ -93,7 +73,7 @@
 
 (deftest enter-on-a-prefix-does-not-run-a-command-or-lose-a-required-argument
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (doseq [[input expected] [["/ex\033[D\033[C\r\025keep working" [nil "keep working"]]
                                 ["/stop" ["/stop"]]
                                 ["/sta\r" ["/status"]]
@@ -106,7 +86,7 @@
 
 (deftest menu-navigation-commits-only-selected-commands-and-keeps-file-mentions-in-the-draft
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (send! "/tr\t\033[B\033[B\r")
       (is (= ["/trace" "full"] (commands/parse (terminal/prompt! ui))))
       (send! "Check @lib\033[B\rand fix it\r")
@@ -114,7 +94,7 @@
 
 (deftest resume-selection-replaces-the-whole-filter-with-only-the-chosen-id
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (let [older (:id (second invoices))
             submit (fn [keys] (send! (str keys "\r")) (commands/parse (terminal/prompt! ui)))]
         (is (= ["/resume"] (submit "/resume")))
@@ -134,13 +114,13 @@
                         {:id (format "%08d-1234-5678-9012-345678901234" i)
                          :updated-at 3000 :title "Newer"}) invoices)]
     (with-catalog (constantly items)
-      (fn [ui send! _]
+      (fn [ui send!]
         (send! "/resume \033[A\r")
         (is (= ["/resume" (:id (last items))] (commands/parse (terminal/prompt! ui))))))))
 
 (deftest a-stream-commits-each-formatted-block-once-without-losing-the-next-prompt
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (let [stream (terminal/stream (assoc ui :color? true))]
         (doseq [chunk ["Check **my" " result**.\n\n" "| Price | Off |\n" "|---|---|\n" "| 199 | 10% |\n" nil]]
           (stream chunk))
@@ -156,7 +136,7 @@
 
 (deftest the-keyboard-queue-path-does-not-run-input-or-trigger-inside-bracketed-paste
   (with-picker nil (constantly []) (fn [action] (case action :chat? true :dequeue "/queue last request" nil))
-    (fn [ui send! _]
+    (fn [ui send!]
       (send! "do this next\021")
       (is (= "/queue do this next" (terminal/prompt! ui)))
       (send! "\033[1;3A!\r")
@@ -170,7 +150,7 @@
   (doseq [[input expected] [["" "/queue verify!"] ["separate draft" "separate draft!"]]]
     (let [stopped (promise)]
       (with-picker nil (constantly []) #(when (= % :escape) (deliver stopped true) "/queue verify")
-        (fn [ui send! _]
+        (fn [ui send!]
           (let [answer (future (terminal/prompt! ui))]
             (try
               (send! (str input "\033"))
@@ -181,7 +161,7 @@
 
 (deftest a-failed-command-shows-the-final-assertion-even-after-a-long-traceback
   (with-console
-    (fn [ui _ _]
+    (fn [ui _]
       (terminal/command-result! ui 1 (str "Traceback\n" (.repeat "deep stack\n" 1000)
                                           "assert price == 179\nAssertionError\n"))
       (is (re-find #"exit 1.*AssertionError" (str (:output ui))))
@@ -190,7 +170,7 @@
 (deftest leaving-history-search-or-typing-an-unbound-meta-key-does-not-cancel-a-turn
   (let [interrupts (atom 0)]
     (with-picker nil (constantly []) #(when (= % :escape) (swap! interrupts inc))
-      (fn [ui send! _]
+      (fn [ui send!]
         (send! "previous answer\r")
         (is (= "previous answer" (terminal/prompt! ui)))
         (send! "\022prev\033\005!\r")
@@ -201,7 +181,7 @@
 
 (deftest compact-traces-fit-the-terminal-and-preserve-the-full-cell
   (with-console
-    (fn [ui send! _]
+    (fn [ui send!]
       (let [{:keys [trace event! cells]} (interaction/events ui false)
             output #(str (:output ui))
             code "(slurp\n  \"src/example.clj\")"
@@ -228,7 +208,7 @@
 
 (deftest only-launched-model-cells-count-and-only-results-are-remembered
   (with-console
-    (fn [ui _ _]
+    (fn [ui _]
       (let [{:keys [event! cells]} (interaction/events ui false)
             evaluating! #(event! {:type :status :text "Evaluating"})
             launched #(:cells @(:activity ui))]
@@ -258,41 +238,11 @@
         (is (= 3 (launched)))
         (is (= [{:code "(/ 1 0)" :result "Error: Divide by zero"}] @cells))))))
 
-(deftest approval-pauses-work-and-shows-code-even-in-quiet-mode
-  (with-console
-    (fn [ui send! _]
-      (let [pending (atom nil)
-            {:keys [approve event!] :as app} (interaction/begin ui pending {:trace "quiet"})
-            activity (:activity ui)
-            code "(inc 1234)"]
-        (try
-          (terminal/begin! ui nil)
-          (event! {:type :cell :code code})
-          (let [waiting (promise)
-                started (:started @activity)]
-            (add-watch activity :approval
-                       (fn [_ _ _ state] (when (:paused state) (deliver waiting state))))
-            (let [answer (future (approve {:cell code}))]
-              (try
-                (let [state (deref waiting 3000 nil)]
-                  (is (= "Cell approval" (:phase state)))
-                  (is (= 0 (:cells state)))
-                  (send! "/status\r")
-                  (is (= "/status" (terminal/prompt! ui)))
-                  (is (re-find #"inc 1234" (str (:output ui))))
-                  (is (interaction/decide! pending nil true))
-                  (is (true? (deref answer 3000 nil)))
-                  (is (nil? (:paused @activity)))
-                  (is (= "Working" (:phase @activity)))
-                  (is (< started (:started @activity))))
-                (finally (future-cancel answer)))))
-          (finally (interaction/close! app)))))))
-
 (deftest file-picker-replaces-the-entire-quoted-span
   (let [path "src/a b/🔎 \"quote\" \\file.clj"
         paths (concat (for [i (range 120)] (str i "/src/a b.clj")) [path])]
     (with-picker nil (constantly paths) identity
-      (fn [ui send! _]
+      (fn [ui send!]
         (send! "🔎 check\033\rhere @\"src/a b\tand fix it\r")
         (is (= (str "🔎 check\nhere @" (pr-str path) " and fix it") (terminal/prompt! ui)))))))
 
@@ -305,6 +255,6 @@
                                 [[] "\r" "@"]]]
     (let [files (atom ["a" "b"])]
       (with-picker nil #(deref files) (fn [action] (when (= :trace action) (reset! files fresh)))
-        (fn [ui send! _]
+        (fn [ui send!]
           (send! (str "Check @\033[B\024" key "next\r"))
           (is (= (str "Check " expected "next") (terminal/prompt! ui))))))))

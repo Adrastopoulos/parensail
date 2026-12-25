@@ -1,6 +1,6 @@
 (ns parensail.commands.chat.resume
   (:require [parensail.sessions :as sessions]
-            [parensail.history :as history]))
+            [parensail.client :as client]))
 
 (def command
   {:args "[ID or title]"
@@ -16,4 +16,4 @@
           (cond
             (not (:save? settings)) (say "Session history is disabled.")
             arg (switch! arg)
-            :else (say (sessions/listing (take 20 (history/all-recent settings))))))})
+            :else (say (sessions/listing (take 20 (client/chats))))))})

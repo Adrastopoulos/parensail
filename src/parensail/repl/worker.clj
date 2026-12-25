@@ -2,7 +2,6 @@
   (:require [clojure.main :as main]
             [clojure.string :as str]
             [clojure.walk :as walk]
-            [parensail.live.image :as image]
             [parensail.repl.files :as files]
             [parensail.repl.shell :as shell]
             [parensail.repl.wire :as wire])
@@ -77,7 +76,6 @@
         owner (Thread/currentThread)
         sink (PrintStream. (OutputStream/nullOutputStream))
         initialized (Object.)
-        delivered (Object.)
         buffer (StringBuilder.)
         writer (bounded-writer buffer)
         finish! (fn [tag text] (wire/send! out [tag text]) (.setLength buffer 0))]
@@ -97,15 +95,12 @@
       (main/repl :prompt (constantly nil)
                  :read (fn [_ exit] (try (wire/receive! in) (catch EOFException _ exit)))
                  :eval (fn [[kind code]]
-                         (case kind
-                           "live" (do (finish! "result" (image/perform code)) delivered)
-                           "init" (do (load-string code) initialized)
-                           (load-string code)))
+                         (let [value (load-string code)]
+                           (if (= kind "init") initialized value)))
                  :print (fn [value]
-                          (cond
-                            (identical? delivered value) nil
-                            (identical? initialized value) (finish! "result" (helpers))
-                            :else (do (pr value) (finish! "result" (str buffer)))))
+                          (if (identical? initialized value)
+                            (finish! "result" (helpers))
+                            (do (pr value) (finish! "result" (str buffer)))))
                  :caught (fn [e]
                            (finish! "error" (str buffer "Error: " (or (:cause (Throwable->map e)) (str e)))))))
     (shutdown-agents)))

@@ -101,6 +101,17 @@
          (catch IOException e (throw (storage-error e))))
     dir))
 
+(defn shared-directory
+  "The private directory above the store of every workspace, not created yet."
+  ^File [{:keys [state-dir]}]
+  (.getCanonicalFile (io/file (or state-dir (default-root)))))
+
+(defn shared-directory! ^File [settings]
+  (let [dir (shared-directory settings)]
+    (try (private-directory! dir)
+         (catch IOException e (throw (storage-error e))))
+    dir))
+
 ;; When a process closes any descriptor of a file, POSIX drops all its locks on
 ;; that file. So the lock is not on the session file, which `recent` reads, and
 ;; a second open in this process must fail before it opens the lock file.

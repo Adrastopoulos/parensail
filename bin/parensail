@@ -18,9 +18,10 @@ launch() {
         fi
         # Caches are specific to the training JDK. Diagnostics must never
         # enter ACP stdout, even if the JDK has been upgraded in place.
-        if [ "$java" -ef "$jdk/bin/java" ] && [ client.aot -nt "$jdk/release" ] && [ -f worker.aot ]; then
+        if [ "$java" -ef "$jdk/bin/java" ] && [ client.aot -nt "$jdk/release" ] && [ -f worker.aot ] && [ -f image.aot ]; then
             set -- -Xlog:all=off:stdout -Xlog:all=warning:stderr -XX:AOTCache=client.aot \
-                "-Dparensail.worker-cache=$(pwd -P)/worker.aot" "$@"
+                "-Dparensail.worker-cache=$(pwd -P)/worker.aot" \
+                "-Dparensail.image-cache=$(pwd -P)/image.aot" "$@"
         fi
         set -- "$java" "$@"
     else

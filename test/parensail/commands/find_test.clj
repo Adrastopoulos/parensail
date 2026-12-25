@@ -4,6 +4,7 @@
             [clojure.test :refer [deftest is]]
             [parensail.builtins :as builtins]
             [parensail.commands :as commands]
+            [parensail.core :refer [with-core]]
             [parensail.project :as project]
             [parensail.search :as search]
             [parensail.terminal :as term])
@@ -22,7 +23,7 @@
     (if-let [run @pending]
       (with-redefs [term/browse! (fn [_ title body] [title body])
                     term/note! (fn [_ message] [message])]
-        (run))
+        (with-core {:workspace root} run))
       result)))
 
 (deftest discovery-and-display

@@ -1,6 +1,7 @@
 (ns parensail.provider.http
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
+            [parensail.agent :as agent]
             [parensail.provider :as provider])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.net InetSocketAddress]
@@ -56,7 +57,8 @@
         (.shutdownNow executor)))))
 
 (defn complete [connection messages & {:as options}]
-  (provider/complete (merge {:connection connection :model "model-a" :emit identity} options) messages))
+  (provider/complete (merge {:connection connection :model "model-a" :emit identity :tool (agent/tool nil)} options)
+                     messages))
 
 (defn error-of [f]
   (try (f) nil (catch Exception e e)))

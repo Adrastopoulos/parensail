@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [parensail.agent :as agent]
             [parensail.host :as host]
+            [parensail.provider :as provider]
             [parensail.repl.host :as repl])
   (:import [java.util.concurrent CancellationException ExecutionException]))
 
@@ -9,9 +10,12 @@
   (with-open [worker (repl/start workspace {:read-only? true :operations inspection-ops})]
     (let [session {:connection connection :workspace workspace :model model
                    :guidance guidance :operations inspection-ops
-                   :read-only? true :turn-limit 12 :emit (constantly nil)
+                   :read-only? true :turn-limit 12
+                   :complete (provider/completer {:connection connection :model model :emit (constantly nil)})
                    :evaluate (fn [code _] (repl/evaluate worker code))}]
-      (:content (peek (agent/turn session (agent/initial-history session) task))))))
+      ;; This loop runs in the core as released, so a live change to the
+      ;; author's loop cannot influence its reviewer.
+      (:content (peek (agent/run session [] task))))))
 
 (defn- cancel-job! [jobs id job]
   ;; Completion may win the race with cancel. Leave that report for await.

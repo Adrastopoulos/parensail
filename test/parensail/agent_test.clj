@@ -3,6 +3,7 @@
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
             [parensail.agent :as agent]
+            [parensail.provider :as provider]
             [parensail.session :as session]
             [parensail.provider.http :as http]
             [parensail.provider.turns :as turns])
@@ -48,8 +49,8 @@
         reply (apply http/sse (:openai-chat turns/text-turn))]
     (http/with-provider :openai-chat [(call "a") (call "b") (call "c") (call "d") reply]
       (fn [connection requests]
-        (let [session {:connection connection :model "model-a" :emit identity :tool-history-chars 32
-                       :evaluate (fn [_ _] "1")}
+        (let [session {:complete (provider/completer {:connection connection :model "model-a" :emit identity})
+                       :tool-history-chars 32 :evaluate (fn [_ _] "1")}
               completed (agent/turn session [{:role "system" :content "Keep it short."}] "Investigate.")
               sent #(get-in @requests [% :body :messages])
               ids #(mapv :tool_call_id (filter :tool_call_id %))]
@@ -70,4 +71,4 @@
             (try (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503" ((:prompt! s) "once")))
                  (finally ((:close! s)))))
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503"
-                                (agent/turn session [] "review"))))))))
+                                (agent/turn {:complete (provider/completer session)} [] "review"))))))))
