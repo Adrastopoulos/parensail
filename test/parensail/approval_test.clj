@@ -10,9 +10,18 @@
         pages (iterate #(pager/move % :forward) (approval/layout panel 64 18))
         displayed (map #(approval/visible % 62) (take (count code) pages))]
     (is (= code (vec (distinct (rest (mapcat :lines displayed))))))
-    (doseq [{:keys [controls]} displayed]
+    (doseq [controls (map #(str/join "\n" (:controls %)) displayed)]
       (is (str/includes? controls "Alt+Y"))
       (is (not (str/includes? controls "Alt+A"))))))
+
+(deftest a-longer-answer-names-its-scope-even-in-a-narrow-terminal
+  (let [controls (fn [action width]
+                   (:controls (-> (approval/panel action) (approval/layout (+ 2 width) 20) (approval/visible width))))
+        command {:outside-sandbox ["gh" "pr" "create" "--title" "Fix"]}]
+    (is (= ["Alt+Y allow   Alt+N deny   Alt+A always this exact command   Alt+S always gh pr create …"] (controls command 100)))
+    (is (= ["Alt+Y allow   Alt+N deny" "Alt+A always this exact command" "Alt+S always gh pr create …"] (controls command 40)))
+    (is (= ["Alt+Y allow   Alt+N deny   Alt+A always browser click   Alt+S always every tool of browser"]
+           (controls {:mcp :browser :tool "click" :arguments {:x 1}} 100)))))
 
 (deftest wrapped-command-arguments-preserve-spaces-and-punctuation
   (let [args ["/bin/echo" "  x  50%  --   a b  "]
@@ -30,5 +39,5 @@
         manual (preview {:GET url :operator? true})
         model (preview {:GET url})]
     (is (str/includes? (first (:lines manual)) url))
-    (is (not (str/includes? (:controls manual) "Alt+A")))
-    (is (str/includes? (:controls model) "Alt+A"))))
+    (is (not (str/includes? (str (:controls manual)) "Alt+A")))
+    (is (str/includes? (str (:controls model)) "Alt+A"))))

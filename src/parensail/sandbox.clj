@@ -102,8 +102,14 @@
     (when (= "worktrees" (some-> worktrees .getName))
       (.getParentFile worktrees))))
 
+(defn- in-git-directory?
+  "Whether the protection rules recognize this path as repository metadata by its name."
+  [path]
+  (some #(.equalsIgnoreCase ".git" (str %)) (.toPath (io/file path))))
+
 (defn- linked-metadata
-  "Metadata that Git keeps outside a linked worktree, without hooks or other worktrees."
+  "Metadata that Git keeps outside a linked worktree, without other worktrees. A
+  commit in the worktree runs the shared hooks, and writes only what is in :write."
   [^File root ^File private]
   (let [shared (shared-directory private)]
     ;; Files in the workspace are untrusted. Git's own record, outside the
@@ -112,8 +118,11 @@
                (not (.startsWith (.toPath private) (.toPath root)))
                (= shared (pointer private "commondir" ""))
                (= (io/file root ".git") (pointer private "gitdir" "")))
-      (into [private] (map #(io/file shared %))
-            ["config" "info" "logs" "objects" "packed-refs" "refs" "reftable" "shallow"]))))
+      {:read (into [private] (map #(io/file shared %))
+                   ["config" "hooks" "info" "logs" "objects" "packed-refs" "refs" "reftable" "shallow"])
+       :write (when (in-git-directory? shared)
+                (into [private] (map #(io/file shared %))
+                      ["logs" "objects" "refs" "packed-refs" "packed-refs.lock" "packed-refs.new"]))})))
 
 (defn- protected-metadata
   "The Git directory that .git names. It can be inside the workspace under another name."
@@ -127,6 +136,7 @@
 (def ^:private classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":")))
 (def ^:private developer (delay (developer-tools)))
 (def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
+(def ^:private protection (slurp (io/resource "parensail/protect.sb")))
 
 (defn- with-libraries
   "Access to the files that Clojure programs need, for the worker and project commands."
@@ -141,21 +151,42 @@
                           ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
                    %)))
 
-(defn- builder [root {:keys [read-paths read-only? executables]} scratch argv]
+(defn- builder
+  "git comes from parensail.git/open: :env, a :read directory, and a :socket that
+  signs commits. home comes from parensail.home/locate. dirs are other directories
+  that the user opened for writing, and cwd one of them to run in."
+  [root {:keys [read-paths read-only? executables git home dirs cwd cleanup?]} scratch argv]
   (let [cli (System/getProperty "parensail.clojure")
         tools @developer
         executables (when-not read-only? executables)
+        git (when-not read-only? git)
         private (pointer (io/file root) ".git" "gitdir: ")
+        linked (linked-metadata (io/file root) private)
+        dirs (when-not read-only? dirs)
+        other (map #(linked-metadata (io/file %) (pointer (io/file %) ".git" "gitdir: ")) dirs)
+        ;; A repository under another name has no path that the protection rules know.
+        unnamed (vec (remove in-git-directory?
+                             (cons (protected-metadata (io/file root) private)
+                                   (map #(protected-metadata (io/file %) (pointer (io/file %) ".git" "gitdir: ")) dirs))))
         readable (concat (:readable tools)
-                         (linked-metadata (io/file root) private)
+                         (:read linked)
+                         (mapcat :read other)
+                         (some-> (:read git) list)
+                         (map second home)
                          read-paths)
+        writable (vec (when-not read-only? (concat dirs (:write linked) (mapcat :write other))))
         ;; Executables are always literal grants, never directory subpaths.
         readable-count (count readable)
         files (concat readable executables)
         bins (concat [(str jdk "/bin")]
                      (when cli [(str cli "/bin")])
                      (some-> (:bin tools) list)
-                     ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]
+                     ["/usr/bin" "/bin" "/usr/sbin" "/sbin" "/opt/homebrew/bin" "/usr/local/bin"]
+                     (when scratch
+                       (keep (fn [[relative target]]
+                               (cond (.isFile (io/file target)) (.getParent (io/file scratch relative))
+                                     (.isDirectory (io/file target "bin")) (str (io/file scratch relative "bin"))))
+                             home))
                      (map #(.getParent (io/file %)) executables))
         grants (map-indexed (fn [i file]
                               (format "(allow file-read* (%s (param \"READ%d\")))"
@@ -163,14 +194,21 @@
                                         "subpath" "literal") i))
                             files)
         profile (str profile-source (str/join "\n" grants)
-                     (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))"))
+                     (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))")
+                     (apply str (map #(format "\n(allow file-read* file-write* (subpath (param \"WRITE%d\")))" %)
+                                     (range (count writable))))
+                     (when (:socket git) "\n(allow network-outbound (literal (param \"SOCKET\")))")
+                     (when-not cleanup? protection)
+                     (apply str (map #(format "(deny file-write* (subpath (param \"GIT%d\")))" %) (range (count unnamed)))))
         command (concat ["/usr/bin/sandbox-exec" "-D" (str "WORKSPACE=" root) "-D" (str "JDK=" jdk)
-                         "-D" (str "GIT=" (protected-metadata (io/file root) private))
                          "-D" (str "ACCESS=" (if read-only? "read" "write"))]
+                        (mapcat (fn [i dir] ["-D" (str "GIT" i "=" dir)]) (range) unnamed)
                         (when scratch ["-D" (str "SCRATCH=" scratch)])
+                        (when (:socket git) ["-D" (str "SOCKET=" (:socket git))])
+                        (mapcat (fn [i file] ["-D" (str "WRITE" i "=" file)]) (range) writable)
                         (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) files)
                         ["-p" profile "--"] argv)
-        builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file root)))]
+        builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file (or cwd root))))]
     (doto (.environment builder)
       .clear
       (.put "HOME" (or scratch "/var/empty"))
@@ -182,6 +220,7 @@
       (.put "GIT_OPTIONAL_LOCKS" "0")
       (.put "LANG" "en_US.UTF-8"))
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
+    (.putAll (.environment builder) (or (:env git) {}))
     builder))
 
 (defn- resolver-options!
@@ -220,7 +259,9 @@
   [scratch]
   ;; The user's worktree can be moved or removed while a session is open.
   ;; The JDK is already a trusted read-only mount, independent of the project.
-  (builder jdk {:read-only? true} scratch
+  ;; Only this directory is writable. It can hold the worktree of an agent,
+  ;; whose .git file must go too.
+  (builder jdk {:read-only? true :cleanup? true} scratch
            ["/bin/sh" "-c" "chmod -R u+rwx \"$HOME\"; rm -rf \"$HOME\""]))
 
 (defn launch-image
@@ -242,6 +283,7 @@
         command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
                         (when-let [dir (:worker-scratch access)] [(str "-Djava.io.tmpdir=" dir)])
+                        (when (seq (:dirs access)) [(str "-Dparensail.dirs=" (str/join ":" (:dirs access)))])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
     (-> (builder (workspace dir) (with-libraries access) (:worker-scratch access) command)
         (.redirectError ProcessBuilder$Redirect/INHERIT)

@@ -6,7 +6,8 @@
             [parensail.repl.shell :as shell]
             [parensail.repl.wire :as wire])
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
-            OutputStream PrintStream StringReader Writer]))
+            OutputStream PrintStream StringReader Writer]
+           [java.util Base64]))
 
 (def ^:private output-limit 16384)
 
@@ -64,6 +65,17 @@
                         (throw (ex-info value {})))))
                   {::operation op}))))))
 
+(defn- send-image!
+  "Sends a file in parts, because one message has a size limit."
+  [in out ^InputStream file]
+  (loop [part (.readNBytes file 1500000)]
+    (let [more (.readNBytes file 1500000)
+          last? (zero? (alength more))]
+      (wire/send! out ["image" {:data (.encodeToString (Base64/getEncoder) part) :last? last?}])
+      (when-not last? (recur more))))
+  (let [[status value] (wire/receive! in)]
+    (if (= status "ok") value (throw (ex-info value {})))))
+
 (defn- helpers []
   (str/join "\n" (for [[n v] (sort (ns-publics 'user))
                        :let [{:keys [arglists doc]} (meta v)]
@@ -85,7 +97,11 @@
     (binding [*ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
               *print-length* 100 *print-level* 12
               files/*changed!* #(when (identical? owner (Thread/currentThread))
-                                  (wire/send! out ["edit" %]))]
+                                  (wire/send! out ["edit" %]))
+              files/*image!* (fn [file]
+                               (when-not (identical? owner (Thread/currentThread))
+                                 (throw (ex-info "Call file/image on the REPL thread." {})))
+                               (send-image! in out file))]
       (alias 'file 'parensail.repl.files)
       (alias 'str 'clojure.string)
       (alias 'io 'clojure.java.io)

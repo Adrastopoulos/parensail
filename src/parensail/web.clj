@@ -146,15 +146,16 @@
   never sends another GET, and cannot switch destinations. A new read replaces it."
   [approve]
   (let [last-page (atom nil)
-        part (fn [{:keys [url title text status]} offset]
+        part (fn [{:keys [url title text status headers]} offset]
                (cond-> (assoc (page/window text offset) :url url :status status)
+                 (zero? offset) (assoc :headers headers)
                  (seq title) (assoc :title (clip (one-line title) 240))))]
     (fn
       ([url]
        (when-not (and (string? url) (<= 1 (count url) 2048))
          (throw (ex-info "Expected a page URL of up to 2048 characters." {})))
-       (let [{:keys [status body location content-type]} (host/fetch approve url)
-             address {:status status :url url}]
+       (let [{:keys [status body location content-type headers]} (host/fetch approve url)
+             address {:status status :url url :headers headers}]
          (reset! last-page nil)
          (cond
            (<= 300 status 399) (cond-> address location (assoc :location (clip (one-line location) 2048)))

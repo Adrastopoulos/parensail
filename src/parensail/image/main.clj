@@ -132,6 +132,7 @@
                                  :changed (fn [] (console/changed!))
                                  :size (fn [size] (console/size! size))
                                  :paused (fn [on?] (console/paused! on?))
+                                 :attach (fn [images] (swap! client/attachments merge images))
                                  :input (fn [text] (.put keys text))}
                          :calls {:boot boot
                                  :start (fn [options] (console/start! options))

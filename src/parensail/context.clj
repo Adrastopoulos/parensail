@@ -1,5 +1,6 @@
 (ns parensail.context
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]))
 
 (def ^:private progress-chars 4096)
 (def default-tool-budget 65536)
@@ -25,9 +26,9 @@
   (loop [i (dec (count messages)), pending 0, rounds 0, chars 0, keep-from 0]
     (if (neg? i)
       [0 rounds chars]
-      (let [{:keys [role content tool_calls]} (nth messages i)]
+      (let [{:keys [role content tool_calls] :as message} (nth messages i)]
         (cond
-          (= role "tool") (recur (dec i) (+ pending (count content)) rounds chars keep-from)
+          (= role "tool") (recur (dec i) (+ pending (count content) (attachment/cost message)) rounds chars keep-from)
           (and (= role "assistant") (seq tool_calls))
           (let [total (+ chars pending (count content)
                          (reduce + 0 (map #(count (get-in % [:function :arguments])) tool_calls)))]

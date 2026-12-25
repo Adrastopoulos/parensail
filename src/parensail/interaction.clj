@@ -3,6 +3,7 @@
   A running agent takes corrections from the queue at tool boundaries, but a
   correction never interrupts a write."
   (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.client :as client]
             [parensail.terminal :as term]
             [parensail.views :as views])
@@ -86,7 +87,8 @@
                     (do (when (and title (not @reported?)) (term/cell! ui title code))
                         (preview-result ui text))
                     (and compact? (not @reported?))
-                    (if title (term/completed! ui title code text) (preview-result ui text)))))
+                    (if title (term/completed! ui title code text) (preview-result ui text))))
+                (term/images! ui {:images (:images event)}))
       :host (term/status! ui (cond (:outside-sandbox action) "Host command"
                                    (:search action) (str "Searching " (:provider action))
                                    (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
@@ -124,7 +126,7 @@
       (let [item (.peek items)]
         (if (and (= :steer (:kind item)) (.remove items item))
           (recur (conj parts (:label item)))
-          (when (seq parts) (str/join "\n\n" parts)))))))
+          (when (seq parts) (attachment/prompt (str/join "\n\n" parts) @client/attachments)))))))
 
 (defn begin [ui {:keys [verbose trace]}]
   (let [executor (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS (LinkedBlockingQueue.) (.factory (Thread/ofVirtual)))
@@ -174,7 +176,7 @@
     (swap! active update :generation inc)
     (.clear (.getQueue runner))
     (when-let [^Thread thread (:thread @active)] (.interrupt thread)))
-  (when (seq (some-> @client/current :jobs deref)) (client/call! :cancel-reviews))
+  (when (seq (some-> @client/current :jobs deref)) (client/call! :cancel-agents))
   nil)
 
 (defn close! [{:keys [^ThreadPoolExecutor runner ^Thread ticker] :as app}]

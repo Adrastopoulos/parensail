@@ -1,6 +1,7 @@
 (ns parensail.editor
   "JLine owns the editable buffer. Suggestions are a decoration, never input."
   (:require [clojure.string :as str]
+            [parensail.client :as client]
             [parensail.commands :as commands]
             [parensail.draft :as draft]
             [parensail.mention :as mention])
@@ -150,6 +151,22 @@
       (.add history ^String line))
     (.setHistory reader history)))
 
+(defn- backspace!
+  "Backspace removes the label of an image as one character."
+  [^LineReaderImpl reader]
+  (let [widgets (.getWidgets reader)
+        id LineReader/BACKWARD_DELETE_CHAR
+        ^Widget released (.get (.getBuiltinWidgets reader) id)]
+    ;; Replace the widget, not the key: history search looks for its name.
+    (.put widgets id
+          (reify Widget
+            (apply [_]
+              (let [buf (.getBuffer reader)
+                    label (re-find #"\[Image \d+\]\z" (.upToCursor buf))]
+                (if (contains? @client/attachments label)
+                  (= (count label) (.backspace buf (int (count label))))
+                  (.apply released))))))))
+
 (defn- screen-keys! [^LineReaderImpl reader keys shortcut! point! finding?]
   (bind! keys ["\006"] #(shortcut! :search))
   (bind! keys ["\033c"] #(shortcut! :copy))
@@ -178,6 +195,7 @@
     (bind! keys ["\017"] #(shortcut! :inspect))
     (bind! keys ["\024"] #(shortcut! :trace))
     (bind! keys ["\033[Z"] #(shortcut! :effort))
+    (backspace! reader)
     (screen-keys! reader keys shortcut! point! (:draft screen))))
 
 (defn create

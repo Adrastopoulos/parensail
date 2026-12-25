@@ -1,14 +1,22 @@
 (ns parensail.provider.openai-responses
   "OpenAI Responses, used without stored responses."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]))
 
-(defn- encode [{:keys [role content tool_calls tool_call_id]}]
+(defn- input [{:keys [content images]}]
+  (if images
+    (into (if (str/blank? content) [] [{:type "input_text" :text content}])
+          (map (fn [image] {:type "input_image" :image_url (attachment/data-url image)}))
+          images)
+    content))
+
+(defn- encode [{:keys [role content images tool_calls tool_call_id] :as message}]
   (if (= "tool" role)
-    [{:type "function_call_output" :call_id tool_call_id :output content}]
+    [{:type "function_call_output" :call_id tool_call_id :output (input message)}]
     (cond->> (for [{:keys [id function]} tool_calls]
                {:type "function_call" :call_id id
                 :name (:name function) :arguments (:arguments function)})
-      (seq content) (cons {:role role :content content}))))
+      (or images (seq content)) (cons {:role role :content (input message)}))))
 
 (defn- body [{:keys [model effort tool]} items]
   ;; With store false, reasoning items hold their encrypted content, and the

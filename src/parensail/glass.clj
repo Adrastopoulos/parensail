@@ -3,7 +3,8 @@
   receives keys. It cannot write to the terminal, so it can neither imitate nor
   hide a request for consent, and its keys can never answer one."
   (:require [clojure.string :as str]
-            [parensail.approval :as approval])
+            [parensail.approval :as approval]
+            [parensail.media :as media])
   (:import [java.io Closeable]
            [java.nio.charset StandardCharsets]
            [java.util Base64]
@@ -43,7 +44,7 @@
     choices (mapv #(colored glass (.bold yellow) %) choices)
     request (let [{:keys [lines controls]} (approval/visible (approval/layout request cols rows) (- cols 2))]
               (-> (mapv #(colored glass yellow (str "  ┃ " (str/replace % #"[\p{Cc}]" " "))) lines)
-                  (conj (colored glass (.bold yellow) (str "  " controls)))))))
+                  (into (map #(colored glass (.bold yellow) (str "  " %))) controls)))))
 
 (defn- measure [{:keys [^Terminal terminal]}]
   (let [size (.getSize terminal)]
@@ -170,7 +171,7 @@
       (resized! glass))))
 
 (defn ask!
-  "Shows action and waits for the person's key. Returns true, false or :session."
+  "Shows action and waits for the person's key. Returns true, false, :session or :wide."
   [{:keys [^ReentrantLock asking on-pause waiting] :as glass} action]
   (.lockInterruptibly asking)
   (let [decision (promise)
@@ -224,10 +225,10 @@
 ;; Keys
 
 (def ^:private tokens
-  #"(?s)\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[56]~|\u001b[yna]|.")
+  #"(?s)\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[56]~|\u001b[ynas]|.")
 
 (def ^:private consent-keys
-  {"\u001by" true "\u0019" true "\u001bn" false "\u000e" false "\u001ba" :session})
+  {"\u001by" true "\u0019" true "\u001bn" false "\u000e" false "\u001ba" :session "\u001bs" :wide})
 
 (defn- page! [{:keys [state waiting] :as glass} action]
   (let [{:keys [cols rows]} (measure glass)
@@ -262,7 +263,7 @@
       (and request (contains? consent-keys token))
       ;; A key pressed as the request appears was meant for something else.
       (let [answer (consent-keys token)]
-        (when (and settled? (or (not= :session answer) (approval/reusable? action)))
+        (when (and settled? (or (boolean? answer) (approval/offers? action answer)))
           (deliver decision answer))
         nil)
       (and request (pos? (:end (approval/layout request (:cols (measure glass)) (:rows (measure glass))) 0))
@@ -270,20 +271,66 @@
       (do (page! glass (if (= "\u001b[5~" token) :back :forward)) nil)
       :else (or (relative glass token) token))))
 
+(def ^:private paste-start "\u001b[200~")
+(def ^:private paste-end "\u001b[201~")
+(def ^:private path-limit 4096)
+
+(defn- cut-end
+  "How many of the last characters of text can be the start of a paste's end."
+  [^String text]
+  (or (some #(when (.endsWith text (subs paste-end 0 %)) %) (range (dec (count paste-end)) 0 -1)) 0))
+
 (defn typed!
   "Takes the core's own keys out of terminal input. Sends the rest to the image.
-  Pasted text is never a key."
-  [{:keys [paste? on-input state] :as glass} text]
+  Pasted text is never a key. With :on-attach, Ctrl+V and a paste that is only
+  file paths go there instead. Nothing else in the core can name such a file."
+  [{:keys [paste? held cut on-input on-attach state] :as glass} text]
   (swap! state assoc :typed (System/nanoTime))
-  (let [rest (StringBuilder.)]
-    (doseq [token (re-seq tokens text)]
-      (case token
-        "\u001b[200~" (vreset! paste? true)
-        "\u001b[201~" (vreset! paste? false)
-        nil)
-      (when-let [kept (if (or @paste? (= token "\u001b[201~")) token (handle! glass token))]
-        (.append rest ^String kept)))
-    (when (pos? (.length rest)) (on-input (str rest)))))
+  (let [text (str @cut text)
+        ;; One read can end within the mark that ends a paste.
+        start (str/last-index-of text paste-start)
+        end (str/last-index-of text paste-end)
+        pasting? (if (or start end) (> (or start -1) (or end -1)) @paste?)
+        at (- (count text) (long (if pasting? (cut-end text) 0)))
+        _ (vreset! cut (subs text at))
+        text (subs text 0 at)
+        rest (StringBuilder.)
+        send! (fn []
+                (when (pos? (.length rest)) (on-input (str rest)))
+                (.setLength rest 0))
+        ;; A short paste waits for its end, as in the editor, which also shows it only then.
+        release! (fn []
+                   (when-let [^StringBuilder waiting @held]
+                     (.append rest ^String paste-start)
+                     (.append rest waiting)
+                     (vreset! held nil)))]
+    (doseq [^String token (re-seq tokens text)]
+      (cond
+        (= token paste-start)
+        (do (release!)
+            (vreset! paste? true)
+            (if on-attach (vreset! held (StringBuilder.)) (.append rest token)))
+
+        (= token paste-end)
+        (let [content (some-> @held str)
+              paths (when content (media/paths content))]
+          (vreset! paste? false)
+          (if paths
+            (do (vreset! held nil) (send!) (on-attach {:paths paths :text content}))
+            (do (release!) (.append rest token))))
+
+        @paste?
+        (if-let [^StringBuilder waiting @held]
+          (do (.append waiting token)
+              (when (> (.length waiting) (long path-limit)) (release!)))
+          (.append rest token))
+
+        :else
+        (when-let [^String kept (handle! glass token)]
+          (if (and on-attach (= "\u0016" kept))
+            (do (send!) (on-attach {:clipboard? true}))
+            (.append rest kept)))))
+    (send!)))
 
 (defn- read-keys! [{:keys [^Terminal terminal left?] :as glass} on-end]
   (let [^NonBlockingReader reader (.reader terminal)
@@ -300,9 +347,11 @@
             (.append text (char c))
           ;; A chord arrives in one burst. A lone Escape waits a little longer.
             (loop []
-              (let [n (.length text)
-                    c (.read reader (long (if (= "\u001b" (str text)) 40 1)))]
-                (when (and (>= c 0) (< n 65536)) (.append text (char c)) (recur))))
+              (let [n (.length text)]
+                ;; Leave the rest of a long paste in the reader.
+                (when (< n 65536)
+                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*)?$" (.substring text (max 0 (- n 8)))) 40 1)))]
+                    (when (>= c 0) (.append text (char c)) (recur))))))
             (let [batch (str text)]
               (.setLength text 0)
               (typed! glass batch))
@@ -315,10 +364,10 @@
 
 (defn open
   "Wraps an open terminal. The callbacks receive input, sizes and decisions."
-  [^Terminal terminal {:keys [inline? mouse? on-input on-size on-pause on-recover on-reset]}]
+  [^Terminal terminal {:keys [inline? mouse? on-input on-attach on-size on-pause on-recover on-reset]}]
   {:terminal terminal :display (Display. terminal (not inline?)) :inline? inline? :mouse? mouse? :color? (colors?)
-   :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :state (atom {}) :waiting (atom nil)
-   :asking (ReentrantLock. true) :on-input on-input :on-size on-size :on-pause on-pause :on-recover on-recover
+   :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :held (volatile! nil) :cut (volatile! "") :state (atom {}) :waiting (atom nil)
+   :asking (ReentrantLock. true) :on-input on-input :on-attach on-attach :on-size on-size :on-pause on-pause :on-recover on-recover
    :on-reset on-reset})
 
 (defn supported? [^Terminal terminal]

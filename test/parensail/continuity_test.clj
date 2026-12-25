@@ -1,6 +1,7 @@
 (ns parensail.continuity-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.attachment :as attachment]
             [parensail.context :as context]))
 
 (def ^:private milestone
@@ -190,3 +191,10 @@
             (is (and (> size 6000) (= 1 (:kept-rounds result))))
             (is (<= size (if overflow? 1536 budget))))
           (recur after result (inc i)))))))
+
+(deftest images-count-against-the-tool-history-budget
+  (let [image {:image "one" :media-type "image/png" :width 4 :height 3}
+        messages (into (update (exchange "a" "one") 1 assoc :images [image image]) (exchange "b" "two"))
+        size (+ 16 (* 2 attachment/char-cost))]
+    (is (= size (:kept-tool-chars (context/project messages size))))
+    (is (= 1 (:omitted-rounds (context/project messages (dec size)))))))

@@ -75,7 +75,7 @@
         (is (thrown-with-msg? Exception #"does not exist" (sandbox/read-path workspace "missing")))
         (is (thrown-with-msg? Exception #"not a regular file" (sandbox/read-path workspace "/dev/null")))))))
 
-(deftest git-reads-a-linked-worktree-without-access-to-its-hooks-siblings-or-main-checkout
+(deftest git-reads-a-linked-worktree-without-access-to-its-siblings-or-main-checkout
   (with-directory
     (fn [root]
       (let [main (repository! (io/file root "main"))
@@ -93,10 +93,11 @@
             (is (str/includes? (git "\"diff\"") "-one\n+two"))
             (is (str/includes? (git "\"show\" \"HEAD\"") "First change"))
             (is (str/includes? (git "\"log\" \"--oneline\" \"main\"") "First change"))
-            (doseq [path ["../main/file" "../main/.git/HEAD" "../main/.git/hooks/local"
-                          "../main/.git/worktrees/sibling/HEAD" "../sibling/file"]]
+            (doseq [path ["../main/file" "../main/.git/HEAD" "../main/.git/worktrees/sibling/HEAD" "../sibling/file"]]
               (is (denied? (cell (str "(slurp " (pr-str path) ")"))) path))
-            (doseq [path [".git" "../main/.git/config" "../main/.git/worktrees/linked/HEAD"]]
+            (doseq [path [".git" "../main/.git/config" "../main/.git/hooks/local"
+                          "../main/.git/worktrees/linked/gitdir" "../main/.git/HEAD"
+                          "../main/.git/worktrees/sibling/HEAD"]]
               (is (denied? (cell (str "(spit " (pr-str path) " \"changed\")"))) path))))))))
 
 (deftest a-git-file-cannot-grant-a-repository-that-does-not-name-the-workspace
@@ -121,7 +122,7 @@
           (spit (io/file forged "commondir") (str (io/file main ".git")))
           (is (unreadable? forged)))))))
 
-(deftest a-cell-cannot-change-or-create-git-metadata-anywhere-in-the-workspace
+(deftest a-cell-cannot-change-or-create-a-repository-s-commands-anywhere-in-the-workspace
   (with-directory
     (fn [workspace]
       (repository! (io/file workspace "nested"))
@@ -133,7 +134,7 @@
         (let [cell #(repl/evaluate worker %)]
           (is (denied? (cell "(spit \"nested/.git/config\" \"changed\")")))
           (is (denied? (cell "(spit \"bare/hooks/pre-commit\" \"changed\")")))
-          (doseq [command ["\"mkdir\" \"plain/.GIT\"" "\"mv\" \"plain\" \"nested/.git/plain\""
+          (doseq [command ["\"mkdir\" \"plain/.GIT\"" "\"mv\" \"plain\" \"nested/.git/modules/config\""
                            "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
             (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))

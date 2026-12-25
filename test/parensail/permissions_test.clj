@@ -35,7 +35,7 @@
     (is (authorize {:cell "(+ 1 2)"}))
     (is (authorize {:outside-sandbox ["pwd"]}))
     (doseq [action [{:GET "https://example.org"} {:mcp :server :tool "update"}
-                    {:read-only-review "review"} {:outside-sandbox ["pwd" "-L"]}]]
+                    {:agent "review" :model "m"} {:outside-sandbox ["pwd" "-L"]}]]
       (is (thrown-with-msg? Exception #"unattended" (authorize action))))
     (permissions/change! policy :workspace)
     (is (false? (permissions/authorize! policy (constantly false) {:GET "https://example.org"})))
@@ -61,6 +61,70 @@
     (permissions/search! policy :ask)
     (is (false? (request query)))
     (is (thrown? clojure.lang.ExceptionInfo (permissions/search! (permissions/policy {:read-only? true}) :on)))))
+
+(deftest a-wide-answer-covers-what-its-label-says-and-no-more
+  (let [allowed (fn [first-action answer]
+                  (let [policy (permissions/policy {:interactive? true})]
+                    (is (true? (permissions/authorize! policy (constantly answer) first-action)))
+                    #(permissions/authorize! policy (constantly false) %)))
+        click {:mcp :browser :tool "click" :arguments {:x 1}}]
+    (let [ok? (allowed click :session)]
+      (is (ok? (assoc click :arguments {:x 2})))
+      (is (not (ok? {:mcp :browser :tool "type"})))
+      (is (not (ok? {:mcp :mail :tool "click"}))))
+    (let [ok? (allowed click :wide)]
+      (is (ok? {:mcp :browser :tool "type"}))
+      (is (ok? {:mcp :browser :request :list-tools}))
+      (is (not (ok? {:mcp :mail :tool "type"}))))
+    (let [ok? (allowed {:outside-sandbox ["gh" "pr" "create" "--title" "A"] :cwd "/w"} :wide)]
+      (is (ok? {:outside-sandbox ["gh" "pr" "create" "--title" "B"] :cwd "/w"}))
+      (is (not (ok? {:outside-sandbox ["gh" "pr" "merge" "1"] :cwd "/w"})))
+      (is (not (ok? {:outside-sandbox ["gh"] :cwd "/w"}))))
+    (let [ok? (allowed {:GET "https://docs.example.org/a?q=1"} :wide)]
+      (is (ok? {:GET "https://docs.example.org/b"}))
+      (is (not (ok? {:GET "https://docs.example.org.evil.test/b"})))
+      (is (not (ok? {:GET "http://docs.example.org/b"}))))
+    ;; An answer that the request did not offer is not consent.
+    (is (false? (permissions/authorize! (permissions/policy {:interactive? true}) (constantly :wide)
+                                        {:outside-sandbox ["sh" "-c" "true"]})))))
+
+(deftest a-url-that-the-person-wrote-can-only-be-read-as-written-or-shortened
+  (let [texts ["What is this? https://eip.example.com/eip/start.do;jsessionid=3F0A.app1 (see also http://a.example/x?q=1)." nil]
+        typed? (partial permissions/typed-url? texts)]
+    (doseq [url ["https://eip.example.com/eip/start.do;jsessionid=3F0A.app1" "https://eip.example.com/eip/start.do"
+                 "https://eip.example.com/eip/" "https://eip.example.com/eip" "https://eip.example.com" "http://a.example/x?q=1" "http://a.example/x"]]
+      (is (typed? url) url))
+    (doseq [url ["https://eip.example.com/eip/start" "https://eip.example.com/other" "https://eip.example.com/eip/start.do?leak=secret"
+                 "https://eip.example.com/eip/start.do;jsessionid=secret" "http://eip.example.com/eip/start.do" "https://eip.example.co"
+                 "https://b.example/" "http://a.example/x?q=2" "http://a.example/x?q=1&s=secret"]]
+      (is (not (typed? url)) url))))
+
+(deftest programs-that-run-their-arguments-have-no-prefix
+  (doseq [argv [["sh" "-c" "x"] ["python3" "run"] ["/tmp/tool" "run"] ["./tool" "run"] ["git" "push" "origin"] ["git" "-c" "a=b" "commit"]
+                ["git" "config" "x"] ["gh" "api" "user"] ["gh" "pr"] ["npx" "tool"] ["curl" "x"] ["tool"]
+                ;; The agent can write the scripts that these run.
+                ["npm" "run" "build"] ["npm" "install"] ["cargo" "build"]]]
+    (is (nil? (permissions/command-prefix argv)) (str argv)))
+  (is (= [["git" "commit"] ["gh" "pr" "create"] ["wt-slot" "claim"]]
+         (map permissions/command-prefix [["git" "commit" "-m" "x"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo" "branch"]]))))
+
+(deftest kept-approvals-return-in-a-later-session-of-the-same-project-only
+  (let [root (.toFile (Files/createTempDirectory "kept" (make-array FileAttribute 0)))
+        folder #(doto (io/file root %) .mkdirs)
+        open (fn [dir answer] (session/open-session {:workspace (folder dir) :state-dir (str (folder "state")) :save? true :commands true
+                                                     :interactive? true :event! identity :approve (constantly answer)}))
+        run "(:exit (host/run \"/usr/bin/true\"))"
+        try-run (fn [s] (try (session/evaluate! s run) (catch Exception e (ex-message e)) (finally ((:close! s)))))]
+    (try
+      (let [s (open "a" :session)]
+        (session/evaluate! s run)
+        (is (= 1 (session/keep-grants! s true)))
+        ((:close! s)))
+      (is (= "0" (try-run (open "a" false))))
+      (is (re-find #"declined" (try-run (open "b" false))))
+      (let [s (open "a" false)] (session/keep-grants! s false) ((:close! s)))
+      (is (re-find #"declined" (try-run (open "a" false))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest only-writable-web-enabled-sessions-can-access-search-and-page-operations
   (doseq [[options expected] [[{:web false} #{}]

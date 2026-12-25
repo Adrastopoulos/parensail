@@ -185,7 +185,7 @@
      :operations
      (cond-> {"project/instructions"
               {:usage "(project/instructions dir) check nested AGENTS.md before editing under a relative directory"
-               :invoke (partial scoped workspace)}}
+               :invoke (fn ([] (scoped workspace ".")) ([dir] (scoped workspace dir)))}}
        (seq catalog)
        (assoc "skill/load"
               {:usage (skill-usage catalog (reduce + (map :omitted (vals scopes))))

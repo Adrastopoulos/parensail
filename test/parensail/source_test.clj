@@ -43,7 +43,7 @@
         (is (thrown? clojure.lang.ExceptionInfo (open redirect 0)))
         (is (thrown? clojure.lang.ExceptionInfo (open article -1)))
         (is (thrown? clojure.lang.ExceptionInfo ((web/page-reader (constantly true)) article 0))))
-      (is (= {:status 302 :url redirect :location "/private"} (open redirect)))
+      (is (= {:status 302 :url redirect :headers {"location" "/private"} :location "/private"} (open redirect)))
       (is (thrown? clojure.lang.ExceptionInfo (open article 0)))
       (is (= [article article redirect] @calls))
       (is (= ["/article" "/redirect"] @seen))

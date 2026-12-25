@@ -5,11 +5,14 @@
   operation that widens access or shows other data needs the person's key."
   (:require [clojure.string :as str]
             [parensail.activity :as activity]
+            [parensail.attachment :as attachment]
             [parensail.config :as config]
             [parensail.glass :as glass]
             [parensail.history :as history]
             [parensail.image :as image]
             [parensail.link :as link]
+            [parensail.memory :as memory]
+            [parensail.media :as media]
             [parensail.permissions :as permissions]
             [parensail.project :as project]
             [parensail.provider :as provider]
@@ -19,7 +22,8 @@
             [parensail.sessions :as sessions]
             [parensail.transfer :as transfer]
             [parensail.workspace :as workspace])
-  (:import [java.time Duration]))
+  (:import [java.time Duration]
+           [java.util.concurrent ExecutorService Executors]))
 
 (def ^:private operator-operations
   "REPL functions that a command may call for the person. All of them only read."
@@ -37,7 +41,8 @@
    :meter (activity/snapshot (:meter session))
    :skills (:skills session) :sources (:sources session) :web-results @(:web-results session)
    :functions (update-vals (session/functions session) :usage)
-   :jobs (into {} (for [[id {:keys [model task job]}] @(:jobs session)] [id {:model model :task task :done? (realized? job)}]))
+   :jobs (into {} (for [[id {:keys [job] :as entry}] @(:jobs session)]
+                    [id (assoc (select-keys entry [:model :task :write? :requests :doing]) :done? (realized? job))]))
    :worker? (some? @(:worker session))
    :search? (some? (:search! session)) :open-page? (some? (:open-page! session))
    :windows @windows :build (runtime/info) :live (image/status image)})
@@ -61,8 +66,13 @@
   (doseq [source [state policy paths web-results jobs]]
     (add-watch source ::push (fn [_ _ before after] (when-not (identical? before after) (push! server))))))
 
-(defn- event! [{:keys [peer]} event]
-  (when-let [{:keys [link]} @peer] (link/tell! link :event event)))
+(defn- event!
+  "Shows an event. A notice from before the interface starts waits for it, and one
+  from after its end is printed when the terminal is free."
+  [{:keys [peer unsent]} event]
+  (if-let [{:keys [link]} @peer]
+    (link/tell! link :event event)
+    (when (= :notice (:type event)) (swap! unsent conj event))))
 
 ;; Consent
 
@@ -80,7 +90,31 @@
     (watch! server opened)
     opened))
 
-(defn- switch! [{:keys [current settings] :as server} selector]
+(defn- pasted-images [readings]
+  (some (fn [paths] (when (every? media/image-file? paths) (mapv media/read-file paths))) readings))
+
+(defn- attach!
+  "Puts the images of a paste or of the clipboard in the draft. The request comes
+  from the terminal's keys, never from the live image, which learns only the
+  references. A paste that names no images stays text."
+  [{:keys [peer staged labels current] :as server} {:keys [clipboard? paths text]}]
+  (let [tell! (fn [& message] (when-let [{:keys [link]} @peer] (apply link/tell! link message)))
+        paste! (fn [text] (tell! :input (str "\u001b[200~" text "\u001b[201~")))]
+    (try
+      (if-let [images (if clipboard? [(media/clipboard!)] (pasted-images paths))]
+        (let [used (concat (keys @labels) (keys (attachment/labelled (:messages @(:state @current)))))
+              added (map attachment/label (iterate inc (attachment/next-number used)))
+              added (zipmap added (mapv #(media/add! staged %) images))]
+          (swap! labels merge added)
+          (tell! :attach added)
+          ;; As typed text: JLine repeats a paste that it reads together with an earlier one.
+          (tell! :input (str (str/join " " (attachment/labels (str/join (keys added)))) " ")))
+        (paste! text))
+      (catch clojure.lang.ExceptionInfo e
+        (when text (paste! text))
+        (event! server {:type :notice :text (ex-message e)})))))
+
+(defn- switch! [{:keys [current settings labels] :as server} selector]
   (let [old @current
         fork? (= :fork selector)
         id (when (string? selector) selector)]
@@ -93,6 +127,7 @@
     (let [opened (open! server (cond-> (assoc (dissoc (:settings old) :fork :source) :resume id)
                                  fork? (assoc :fork (:id old) :source ((:fork-snapshot old)))))]
       (reset! current opened)
+      (reset! labels {})
       ((:close! old))
       {:from (:id old) :id (:id opened)})))
 
@@ -159,6 +194,9 @@
                 (when (#{:workspace :auto} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
                 (permissions/change! (:policy (session)) mode)
                 nil)
+      :keep-grants (fn [keep?]
+                     (when keep? (confirm! server "Keep the approvals of this session for all later sessions in this project?"))
+                     (session/keep-grants! (session) (true? keep?)))
       :permit-search (fn [scope]
                        (case scope
                          :on (confirm! server "Allow the agent to search the web without asking?")
@@ -187,6 +225,13 @@
       :read-chat (fn [selector]
                    (confirm! server (str "Show saved conversation " selector "?"))
                    (select-keys (history/read-snapshot (:settings (session)) selector) [:id :messages]))
+      ;; The agent has the same facts, and can also remove them.
+      :memories (fn [] (if-let [memory (:memory (session))]
+                         (mapv #(-> (select-keys % [:id :text :scope :stale :always :at])
+                                    (assoc :sources (mapv (some-fn :file :url :quote) (:sources %))))
+                               (memory/all memory))
+                         (throw (ex-info "Memory is off in this session." {}))))
+      :forget-memory (fn [id] (memory/forget! (:memory (session)) id))
       :diff (fn [path] (project/diff (workspace) path))
       :find (fn [text] (project/search (workspace) text))
       :candidates (fn [] (project/candidates (workspace)))
@@ -200,7 +245,7 @@
                    models))
       :runtime (fn [] (session/runtime-info (session)))
       :reloadable (fn [] (session/reloadable? (session)))
-      :cancel-reviews (fn [] ((:cancel-reviews! (session))) nil)
+      :cancel-agents (fn [] ((:cancel-agents! (session))) nil)
       :refresh (fn [] nil)
       :live (fn [action] (live! server action))
       :copy (fn [text]
@@ -230,13 +275,14 @@
 
 (defn- start-interface!
   "Runs for each new image, before anything else uses it."
-  [{:keys [peer glass draft interface image notes started]} server link]
+  [{:keys [peer glass draft labels interface image notes started]} server link]
   (locking peer (reset! peer {:link link}))
   (push! server)
   (let [[note] (reset-vals! notes nil)
         [again?] (reset-vals! started true)]
-    (link/call! link :start (assoc interface :inline? (:inline? glass) :draft @draft :note note :again? again?)))
+    (link/call! link :start (assoc interface :inline? (:inline? glass) :draft @draft :attachments @labels :note note :again? again?)))
   (link/tell! link :size (glass/region glass))
+  (run! #(event! server %) (first (reset-vals! (:unsent server) [])))
   (show-status! glass (image/status image)))
 
 (defn run
@@ -245,11 +291,18 @@
   [settings]
   (let [server (promise)
         peer (atom nil)
+        ;; Reading an image takes a moment. The keys after it must wait, but the
+        ;; core's own keys must not.
+        ^ExecutorService inputs (Executors/newSingleThreadExecutor (.factory (Thread/ofVirtual)))
         glass (glass/connect
                {:inline? (:inline settings) :mouse? (:mouse settings)
                 :on-input (fn [text]
                             (image/person-present! (:image @server))
-                            (when-let [{:keys [link]} @peer] (link/tell! link :input text)))
+                            (.execute inputs #(when-let [{:keys [link]} @peer] (link/tell! link :input text))))
+                :on-attach (when-not (= :repl (:action settings))
+                             (fn [source]
+                               (image/person-present! (:image @server))
+                               (.execute inputs #(attach! @server source))))
                 :on-size (fn [size] (when-let [{:keys [link]} @peer] (link/tell! link :size size)))
                 :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
                 :on-reset #(glass/offer-recovery! (:glass @server) (image/modified? (:image @server)))
@@ -257,13 +310,15 @@
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:peer peer :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+        base {:peer peer :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+              :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
         live (image/open settings
-                         {:calls (into {} (for [op [:prompt :evaluate :helpers :invoke :set-model :set-effort :permit :permit-search
+                         {:calls (into {} (for [op [:prompt :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
                                                     :add-read :open-page :search :switch :move :chats :find-chat :read-chat :diff :find
-                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-reviews
+                                                    :memories :forget-memory
+                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-agents
                                                     :refresh :live :copy :finish]]
                                             [op (fn [& args] (apply (get (:operations @server) op) args))]))
                           :tells (tells base)
@@ -280,6 +335,7 @@
         app (assoc base :image live)
         settings (assoc settings :image live :interactive? true
                         :model-window #(or (config/context-window settings %) (get @(:windows base) %))
+                        :staged (:staged base)
                         :approve #(glass/ask! glass %)
                         :event! #(event! base %))
         app (assoc app :settings settings)
@@ -297,6 +353,8 @@
           :else (resume-line active)))
       (finally
         (reset! peer nil)
+        (.shutdownNow inputs)
         ((:close! glass))
         (image/close! live)
-        (when-let [active @(:current app)] ((:close! active)))))))
+        (try (when-let [active @(:current app)] ((:close! active)))
+             (finally (run! #(println (:text %)) @(:unsent app))))))))

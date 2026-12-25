@@ -7,6 +7,7 @@
            [java.nio.file.attribute FileAttribute]))
 
 (def ^:dynamic *changed!* nil)
+(def ^:dynamic *image!* "Sends the bytes of a stream to the host as an image." nil)
 (def ^:private edits (review/tracker))
 
 (defn changes
@@ -15,15 +16,19 @@
   ([path] (review/report edits path)))
 (def ^:private no-links (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
 (def ^:private ^Path workspace (.toPath (.getCanonicalFile (io/file "."))))
+(def ^:private added
+  "Other directories that the user allowed. The sandbox enforces them."
+  (mapv #(.toPath (io/file %)) (remove str/blank? (str/split (System/getProperty "parensail.dirs" "") #":"))))
 
 (defn- target [path]
   (when-not (or (and (string? path) (not (str/blank? path))) (instance? java.io.File path))
     (throw (ex-info "Use a relative workspace file path." {})))
   (let [p (.toPath (io/file path))
         real (.toPath (.getCanonicalFile (io/file path)))]
-    (when (or (.isAbsolute p) (Files/isSymbolicLink p) (not (.startsWith real workspace))
+    (when (or (Files/isSymbolicLink p)
+              (not (if (.isAbsolute p) (some #(.startsWith real ^Path %) added) (.startsWith real workspace)))
               (and (Files/exists real no-links) (not (Files/isRegularFile real no-links))))
-      (throw (ex-info "Use a regular file inside this workspace." {})))
+      (throw (ex-info "Use a regular file with a path relative to this workspace, or absolute in an added directory." {})))
     real))
 
 (defn- common [a b]
@@ -151,6 +156,17 @@
         (if (seq rows)
           (str/join "\n" rows)
           (throw (ex-info "First line is past the end of the file." {})))))))
+
+(defn image
+  "Attach a PNG, JPEG, GIF or WebP workspace file to the current tool result."
+  [path]
+  (let [file (target path)]
+    (when-not *image!* (throw (ex-info "Images cannot be attached here." {})))
+    ;; The host ends a worker that sends more than this.
+    (when (> (Files/size file) (* 32 1024 1024))
+      (throw (ex-info "An image file can have up to 32 MiB." {})))
+    (with-open [in (Files/newInputStream file (make-array OpenOption 0))]
+      (*image!* in))))
 
 (defn- positions [^String text ^String needle]
   ;; Advance by one, not by match length: overlapping hits count too.

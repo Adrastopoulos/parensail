@@ -75,3 +75,9 @@
     (if (remove-scratch! scratch)
       (swap! @owned #(when % (update % :paths disj scratch)))
       (binding [*out* *err*] (println "parensail: temporary-file cleanup failed; will retry on shutdown.")))))
+
+(defn discard!
+  "Deletes a directory that is not from scratch!, because it had to outlive this process."
+  [scratch]
+  (swap! @owned #(when % (update % :paths conj scratch)))
+  (clean! scratch))

@@ -167,6 +167,6 @@
     (try
       (is (thrown-with-msg? Exception #"declined" (host/fetch (constantly false) url)))
       (is (empty? @paths))
-      (is (= {:status 302 :location "/other" :body ""} (host/fetch #(= url (:GET %)) url)))
+      (is (= {:status 302 :headers {"location" "/other"} :location "/other" :body ""} (host/fetch #(= url (:GET %)) url)))
       (is (= ["/start"] @paths))
       (finally (.stop server 0)))))

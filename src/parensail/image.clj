@@ -4,6 +4,7 @@
   exactly how the running image differs from the release."
   (:refer-clojure :exclude [reset!])
   (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.image.store :as store]
             [parensail.introspection :as introspection]
             [parensail.link :as link]
@@ -153,7 +154,7 @@
                      nil)
            :finish (fn [outcome] (swap! script assoc :finished outcome) nil)
            :chats (constantly []) :candidates (constantly []) :directories (constantly []) :catalog (constantly [])
-           :git-status (constantly nil) :refresh (constantly nil) :cancel-reviews (constantly nil)}
+           :git-status (constantly nil) :refresh (constantly nil) :cancel-agents (constantly nil)}
    :tells {:frame (fn [frame] (swap! script assoc :frame frame))
            :defect (fn [text] (swap! script assoc :defect text))}})
 
@@ -181,6 +182,7 @@
 
 (defn- message? [{:keys [role content tool_calls tool_call_id] :as message}]
   (and (map? message) (#{"system" "user" "assistant" "tool"} role) (string? content)
+       (attachment/valid? message)
        (or (not= role "tool") (string? tool_call_id))
        (or (nil? tool_calls)
            (and (= role "assistant")
@@ -207,8 +209,13 @@
     (throw (ex-info "The agent loop returned messages that cannot be saved or continued." {:defect true})))
   messages)
 
-(defn- restore [{:keys [natives]} messages]
+(defn- restore
+  "The core's own copy of messages from the image. known-image? tells which
+  images this conversation has, so live code cannot name another one."
+  [{:keys [natives]} known-image? messages]
   (when-not (every? message? messages) (fail "The live image sent an invalid message."))
+  (when-not (every? (or known-image? (constantly false)) (mapcat :images messages))
+    (fail "The live image sent a reference to an image that is not part of this conversation."))
   (mapv (fn [message]
           (let [original (get @natives (transfer/reference message))]
             (if (= original message) original (with-meta message nil))))
@@ -518,10 +525,10 @@
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))
 
-(defn- turn-calls [image {:keys [complete evaluate on-request checkpoint!]} transcript strict?]
+(defn- turn-calls [image {:keys [complete evaluate on-request checkpoint! known-image?]} transcript strict?]
   {:complete (fn [tool packed]
                (spend! image)
-               (let [reply (keep-native! image (complete tool (restore image (transfer/unpack packed))))]
+               (let [reply (keep-native! image (complete tool (restore image known-image? (transfer/unpack packed))))]
                  (first (transfer/pack [reply]))))
    :evaluate (fn [code title]
                (when-not (and (string? code) (or (nil? title) (string? title))) (fail "Invalid cell."))
@@ -529,7 +536,7 @@
    :on-request (fn [projection] (when on-request (on-request projection)) nil)
    :checkpoint (fn [change]
                  (vswap! transcript transfer/apply-change change)
-                 (checkpoint! (check-transcript! (restore image @transcript) strict?))
+                 (checkpoint! (check-transcript! (restore image known-image? @transcript) strict?))
                  nil)})
 
 (defn run-turn!
@@ -546,7 +553,7 @@
     (try
       (clojure.core/reset! active (turn-calls image params transcript strict?))
       (let [change (link/call! link :turn (assoc (plain-params params) :live-note note) (transfer/pack messages) prompt)
-            completed (check-transcript! (restore image (transfer/apply-change @transcript change)) strict?)]
+            completed (check-transcript! (restore image (:known-image? params) (transfer/apply-change @transcript change)) strict?)]
         (when-not (and (= "system" (:role (first completed))) (= "assistant" (:role (peek completed))))
           (throw (ex-info "The agent loop returned an incomplete turn." {:defect true})))
         ;; A turn that ends with the definitions that it started with proves them.
