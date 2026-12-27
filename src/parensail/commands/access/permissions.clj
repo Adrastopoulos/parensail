@@ -4,11 +4,12 @@
             [parensail.command-line :as command-line]
             [parensail.commands :as commands]))
 
-(defn summary [{:keys [policy paths settings search!]}]
+(defn summary [{:keys [policy paths settings search! operations]}]
   (let [{:keys [mode grants commands search]} @policy
         tools (:executables settings)]
     (str "Mode: " (name mode) " · host grants: " (+ (count grants) (count commands))
          (when search! (str " · web search: " (name search)))
+         (when (contains? operations "policy/check") " · command policy on")
          (when (seq tools) (str "\nExecutables: " (str/join ", " tools)))
          (when (seq @paths) (str "\nRead-only: " (str/join ", " @paths))))))
 
@@ -31,7 +32,7 @@
 
 (def command
   {:repl? true :args "[workspace|full|auto|ask|reset|keep|forget]"
-   :help "Show or change what runs without asking. Full asks nothing. Keep saves the approvals below for this project"
+   :help "Change approvals. Full still enforces policy and asks about sign-ins and sensitive pushes. Keep saves approvals for this project"
    :suggest (fn [_ arg] (commands/matching arg ["workspace" "full" "auto" "ask" "reset" "keep" "forget"]))
    :run (fn [{:keys [say]} arg]
           (case arg

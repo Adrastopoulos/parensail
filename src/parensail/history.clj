@@ -108,6 +108,16 @@
   ^File [{:keys [state-dir]}]
   (.getCanonicalFile (io/file (or state-dir (default-root)))))
 
+(defn check-mount!
+  "Even a read-only mount must not expose sign-ins, or the files that name
+  commands the core runs with the person's account."
+  [{:keys [private-files] :as settings} path]
+  (let [mount (canonical path)]
+    (doseq [file (conj private-files (io/file (shared-directory settings) "credentials"))
+            :let [private (canonical file)]]
+      (when (or (inside? private mount) (inside? mount private))
+        (throw (ex-info "Use a narrower directory. This path includes private configuration or sign-ins." {}))))))
+
 (defn shared-directory! ^File [settings]
   (let [dir (shared-directory settings)]
     (try (private-directory! dir)

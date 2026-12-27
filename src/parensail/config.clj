@@ -1,7 +1,9 @@
 (ns parensail.config
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [parensail.mcp.config :as mcp-config]
+            [parensail.policy :as policy]))
 
 (defn- default-dir []
   (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))
@@ -36,9 +38,15 @@
                 :let [windows (:context-windows scope {})]]
           (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
             (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
-        (if-let [init (:init-file config)]
-          (assoc config :init (slurp (io/file (.getParentFile (.getAbsoluteFile file)) init)))
-          config))
+        (let [beside #(io/file (.getParentFile (.getAbsoluteFile file)) %)
+              private (cond-> [file]
+                        (:policy-file config) (conj (beside (:policy-file config)))
+                        (:mcp-file config) (conj (mcp-config/source (:mcp-file config))))]
+          (cond-> config
+            (or (:mcp-file config) (:policy-file config)) (assoc :private-files private)
+            (:init-file config) (assoc :init (slurp (beside (:init-file config))))
+            (:policy-file config) (assoc :command-policy (policy/read-policy (beside (:policy-file config))))
+            (:mcp-file config) (assoc :mcp (mcp-config/servers (:mcp-file config) (:mcp config {}))))))
       {})))
 
 (defn- user-home [env]

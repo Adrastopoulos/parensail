@@ -10,15 +10,17 @@
   [action answer]
   (contains? (permissions/scopes action) answer))
 
-(defn- describe [{:keys [cell outside-sandbox cwd GET search provider limit mcp tool arguments agent write? add-dir same-project? model
-                         read-session save-definitions widen continue push remote url rewrite? changes hook] :as action}]
+(defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments agent write? add-dir same-project? model
+                         read-session save-definitions login widen continue push remote url rewrite? changes hook] :as action}]
   (cond
     cell (str "Evaluate in workspace:\n" cell)
     widen (str widen "\nParensail's live code was changed in this session, so confirm that you asked for this.")
     continue (str "Changed live code has sent " continue " model requests since your last key. Continue?")
+    login (str "Sign in to " login " in your browser?\nThe agent can then use its tools with your account, within your other permissions.\n" url)
     push (str (if rewrite? "Rewrite" "Push to") " branch " (pr-str push) " on " remote " (" url ")"
               (when rewrite? ". Commits that are only on the remote are removed from the branch.")
               (when changes (str "\n" changes)))
+    (:watch-pr action) (str "Watch " (:watch-pr action) " with your GitHub account?\nRead pull request status and required checks with gh.")
     hook (str "Run the " hook " hook of this project outside the sandbox?\n"
               "It can run any command that the project's files name, with your account.")
     read-session (str "Share text from saved conversation " read-session " with this agent and its model?\n"
@@ -27,7 +29,10 @@
     outside-sandbox (str "Run on host: " (command-line/text outside-sandbox)
                          (when cwd (str "\nIn " (pr-str (str cwd))))
                          (when (= ["git" "commit"] (take 2 outside-sandbox))
-                           "\nIts hooks can run any command that the project's files name, with your account."))
+                           "\nIts hooks can run any command that the project's files name, with your account.")
+                         (when language-server
+                           (str "\nThe " language-server " server runs this project's build with your account and network access."
+                                " It may execute code from the project. Permission lasts until reset or a change of mode.")))
     GET (str "HTTP GET " (pr-str GET))
     search (str "Search via " provider " · " limit " results\n  " (pr-str search))
     mcp (str "MCP " (symbol mcp) " · " (or tool "list tools") (when arguments (str " " (pr-str arguments))))

@@ -91,7 +91,7 @@
                 (term/images! ui {:images (:images event)}))
       :host (term/status! ui (cond (:outside-sandbox action) "Host command"
                                    (:search action) (str "Searching " (:provider action))
-                                   (:mcp action) "MCP" (:GET action) "Fetching" :else "Working"))
+                                   (:mcp action) "MCP" (:login action) "Waiting for the sign-in" (:GET action) "Fetching" :else "Working"))
       :notice (term/note! ui text)
       :status (do
                 ;; Only model evaluations have a preceding proposal.
@@ -176,7 +176,8 @@
     (swap! active update :generation inc)
     (.clear (.getQueue runner))
     (when-let [^Thread thread (:thread @active)] (.interrupt thread)))
-  (when (seq (some-> @client/current :jobs deref)) (client/call! :cancel-agents))
+  (when (or (get-in @client/current [:operations "job/start"]) (seq (some-> @client/current :jobs deref)))
+    (client/call! :cancel-work))
   nil)
 
 (defn close! [{:keys [^ThreadPoolExecutor runner ^Thread ticker] :as app}]

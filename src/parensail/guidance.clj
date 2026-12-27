@@ -1,104 +1,81 @@
 (ns parensail.guidance
   "Published guidance is text, never executable configuration or a permission grant."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
-  (:import [java.io IOException]
-           [java.nio.channels Channels]
-           [java.nio.charset StandardCharsets]
-           [java.nio.file Files InvalidPathException LinkOption Path SecureDirectoryStream]
-           [java.nio.file.attribute BasicFileAttributeView FileAttribute]
-           [org.snakeyaml.engine.v2.api Load LoadSettings]
-           [org.snakeyaml.engine.v2.schema FailsafeSchema]))
+            [clojure.string :as str]
+            [parensail.guidance.files :as files]
+            [parensail.guidance.rules :as rules])
+  (:import [java.nio.file Path]))
 
-(def ^:private file-limit 65536)
-(def ^:private nested-limit (* 2 file-limit))
+(def ^:private nested-limit (* 2 files/file-limit))
 ;; Skill metadata enters every request, and a cloned repository chooses its size.
 (def ^:private entry-limit 1024)
 (def ^:private skill-limit 64)
 (def ^:private catalog-limit 16384)
-
-(def ^:private no-links (into-array LinkOption [LinkOption/NOFOLLOW_LINKS]))
-
-;; The worker can rename any workspace subdirectory between a check and an open.
-;; Descend relative to open descriptors, never re-resolve a checked path.
-(defn- visit
-  "Calls f with the open directory at dirs below root. Returns nil when a part is missing or a link."
-  [root dirs f]
-  (letfn [(step [^SecureDirectoryStream dir [part & more]]
-            (if part
-              (with-open [child (.newDirectoryStream dir (.toPath (io/file part)) no-links)]
-                (step child more))
-              (f dir)))]
-    (try
-      (with-open [dir (Files/newDirectoryStream (.toPath (io/file root)))]
-        (when-not (instance? SecureDirectoryStream dir)
-          (throw (ex-info "Guidance needs a Java runtime with secure directory access." {})))
-        (step dir dirs))
-      (catch IOException _ nil)
-      (catch InvalidPathException _ nil))))
-
-(defn- read-file
-  "Returns {:text s}, {:skipped reason}, or nil when the file is missing or unreadable."
-  [root dirs filename]
-  (visit root dirs
-         (fn [^SecureDirectoryStream dir]
-           (let [path (.toPath (io/file filename))
-                 view (.getFileAttributeView dir path BasicFileAttributeView no-links)]
-             (if-not (.isRegularFile (.readAttributes ^BasicFileAttributeView view))
-               {:skipped "not a regular file"}
-               (with-open [in (Channels/newInputStream
-                               (.newByteChannel dir path #{LinkOption/NOFOLLOW_LINKS}
-                                                (make-array FileAttribute 0)))]
-                 (let [bytes (.readNBytes in (inc file-limit))]
-                   (if (> (alength bytes) file-limit)
-                     {:skipped "over 64 KiB"}
-                     {:text (String. bytes StandardCharsets/UTF_8)}))))))))
 
 (defn- section [label {:keys [text skipped]}]
   (cond
     skipped (str label " was not loaded: " skipped ".")
     (not (str/blank? text)) (str label ":\n" text)))
 
-(defn- scoped [workspace directory]
-  (when-not (and (string? directory) (<= (count directory) 1024)
-                 (not (str/starts-with? directory "/")))
-    (throw (ex-info "Expected a workspace-relative directory." {})))
+(defn- parts [directory]
   (let [parts (remove #{"" "."} (str/split directory #"/"))]
     (when (or (some #{".."} parts) (> (count parts) 64))
       (throw (ex-info "Stay inside the workspace." {})))
-    (let [text (str/join "\n\n"
-                         (keep #(section (str (str/join "/" %) "/AGENTS.md")
-                                         (read-file workspace % "AGENTS.md"))
-                               (rest (reductions conj [] parts))))]
-      (when (> (count text) nested-limit)
-        (throw (ex-info "Nested guidance exceeds 128 KiB. Read each AGENTS.md on this path separately." {})))
-      text)))
+    parts))
 
-(def ^:private yaml
-  (-> (LoadSettings/builder)
-      (.setSchema (FailsafeSchema.))
-      (.setAllowDuplicateKeys false)
-      (.setAllowNonScalarKeys false)
-      (.setMaxAliasesForCollections 0)
-      (.setCodePointLimit 8192)
-      .build))
+(defn- nested [root parts]
+  (keep #(section (str (str/join "/" %) "/AGENTS.md") (files/read-file root % "AGENTS.md"))
+        (rest (reductions conj [] parts))))
+
+(defn- open-names
+  "The names in a directory that match a pattern."
+  [dir pattern]
+  (for [^Path path (take entry-limit dir)
+        :let [id (str (.getFileName path))]
+        :when (and (<= (count id) 64) (re-matches pattern id))]
+    id))
+
+(defn- rules-in [trusted? root dirs]
+  (files/visit root dirs (fn [dir] (rules/scan trusted? root dirs (open-names dir rules/filename)))))
+
+(defn- root-guidance
+  "What the start of a session shows for its workspace, for another open directory."
+  [root]
+  (let [{:keys [rules]} (rules-in false root [".agents" "rules"])]
+    (concat [(section "AGENTS.md" (files/read-file root [] "AGENTS.md"))]
+            (rules/instructions rules)
+            (when-let [listed (seq (remove (comp :always? val) rules))]
+              [(str "Read these files when they match the task:\n"
+                    (str/join "\n" (for [[id {:keys [description]}] listed]
+                                     (str root "/.agents/rules/" id ".md — " description))))]))))
+
+(defn- scoped
+  "The instructions for a directory of the workspace, or, by its absolute path, of
+  another directory that the user opened."
+  [workspace dirs directory]
+  (when-not (and (string? directory) (<= (count directory) 1024))
+    (throw (ex-info "Expected a workspace-relative directory." {})))
+  (let [absolute? (str/starts-with? directory "/")
+        root (if absolute?
+               (or (some (fn [dir] (when (or (= dir directory) (str/starts-with? directory (str dir "/"))) dir)) (some-> dirs deref))
+                   (throw (ex-info "Expected a workspace-relative directory, or a path in an added directory." {})))
+               workspace)
+        parts (parts (if absolute? (subs directory (count root)) directory))
+        text (str/join "\n\n" (remove nil? (concat (when absolute? (root-guidance root)) (nested root parts))))]
+    (when (> (count text) nested-limit)
+      (throw (ex-info "Nested guidance exceeds 128 KiB. Read each AGENTS.md on this path separately." {})))
+    text))
 
 (defn- description [id source]
-  (when-let [[_ header] (and source (re-find #"(?s)\A---\r?\n(.{1,8192}?)\r?\n---(?:\r?\n|$)" source))]
-    (try
-      (let [data (.loadFromString (Load. yaml) header)
-            desc (get data "description")]
-        (when (and (= id (get data "name")) (string? desc) (<= (count desc) 1024))
-          ;; Escapes and invisible characters must not reach the terminal or the model.
-          (not-empty (str/trim (str/replace desc #"[\s\p{Z}\p{Cc}\p{Cf}]+" " ")))))
-      (catch Exception _ nil)
-      ;; The composer recurses once per nested collection, and has no depth limit.
-      (catch StackOverflowError _ nil))))
+  (let [[data] (files/front-matter source)
+        desc (get data "description")]
+    (when (and (= id (get data "name")) (string? desc) (<= (count desc) 1024))
+      (files/one-line desc))))
 
 (defn- scan [root dirs names]
   (let [[candidates more] (split-at skill-limit (sort names))
         found (for [id candidates
-                    :let [read! #(:text (read-file root (conj dirs id) "SKILL.md"))
+                    :let [read! #(:text (files/read-file root (conj dirs id) "SKILL.md"))
                           desc (description id (read!))]
                     :when desc]
                 [id {:description desc :read! read!}])
@@ -107,34 +84,35 @@
     {:skills (into {} (take listed) found)
      :omitted (+ (count more) (- (count found) listed))}))
 
-(defn- directory-key [^SecureDirectoryStream dir]
-  (let [view (.getFileAttributeView dir BasicFileAttributeView)]
-    (.fileKey (.readAttributes ^BasicFileAttributeView view))))
-
-(defn- scan-scope [found [scope root dirs]]
+(defn- scan-scope [folder scan pattern found [scope root dirs]]
   ;; Only an opened directory can claim a location. A rejected workspace
-  ;; symlink must never suppress a valid skill directory elsewhere.
-  (or (visit root dirs
-             (fn [dir]
-               (let [key (directory-key dir)]
-                 (when-not (and key (some #(= key (:key %)) (vals found)))
-                   (let [names (for [^Path path (take entry-limit dir)
-                                     :let [id (str (.getFileName path))]
-                                     :when (and (<= (count id) 64)
-                                                (re-matches #"[a-z0-9]+(?:-[a-z0-9]+)*" id))]
-                                 id)]
-                     (assoc found scope (assoc (scan root dirs names) :key key)))))))
-      found))
+  ;; symlink must never suppress a valid directory elsewhere.
+  (let [dirs (conj dirs folder)]
+    (or (files/visit root dirs
+                     (fn [dir]
+                       (let [key (files/directory-key dir)]
+                         (when-not (and key (some #(= key (:key %)) (vals found)))
+                           (assoc found scope (assoc (scan scope root dirs (open-names dir pattern)) :key key))))))
+        found)))
 
-(defn- scan-scopes [workspace guidance-dir user-home]
+(defn- scopes
+  "Where skills and rules are, by the name that tells two of them apart."
+  [workspace guidance-dir user-home]
   ;; Descend from the parent so NOFOLLOW_LINKS covers home itself too.
   (let [home (when user-home (io/file user-home))
         home (when (and home (.isAbsolute home)) (.toFile (.normalize (.toPath home))))]
-    (reduce scan-scope (sorted-map)
-            (cond-> [["workspace" workspace [".agents" "skills"]]]
-              guidance-dir (conj ["global" guidance-dir ["skills"]])
-              home (conj ["user" (or (.getParentFile home) home)
-                          [(or (not-empty (.getName home)) ".") ".agents" "skills"]])))))
+    (cond-> [["workspace" workspace [".agents"]]]
+      guidance-dir (conj ["global" guidance-dir []])
+      home (conj ["user" (or (.getParentFile home) home)
+                  [(or (not-empty (.getName home)) ".") ".agents"]]))))
+
+(defn- by-name
+  "Entries of all scopes by ID. An ID in two scopes gets the scope in front.
+  Returns [entries, the qualified names by shared ID]."
+  [scopes key]
+  (let [entries (for [[scope found] scopes, [id entry] (get found key)] [id (str scope ":" id) entry])
+        shared (into {} (for [[id matches] (group-by first entries) :when (next matches)] [id (mapv second matches)]))]
+    [(into (sorted-map) (for [[id qualified entry] entries] [(if (shared id) qualified id) entry])) shared]))
 
 (defn- same-file? [a b]
   (= (.getCanonicalFile (io/file a)) (.getCanonicalFile (io/file b))))
@@ -153,40 +131,48 @@
        (when (pos? omitted) (str "\n(" omitted " more skill directories exceed the catalog limit.)"))))
 
 (defn discover
-  "Reads root guidance and skill metadata. Skill bodies and nested guidance stay on
-  disk until requested. Optional :user-home contributes skills only, not AGENTS.md."
-  [{:keys [workspace guidance-dir user-home]}]
+  "Reads root guidance, rules and skill metadata. Skill bodies and nested guidance
+  stay on disk until requested. Optional :user-home contributes skills and rules,
+  not AGENTS.md. :dirs holds the other directories that the user opened."
+  [{:keys [workspace guidance-dir user-home dirs]}]
   (let [files (for [[label dir] [["Global" (when-not (and guidance-dir (same-file? guidance-dir workspace))
                                              guidance-dir)]
                                  ["Workspace" workspace]]
                     :when dir
-                    :let [file (read-file dir [] "AGENTS.md")
+                    :let [file (files/read-file dir [] "AGENTS.md")
                           text (section (str label " AGENTS.md") file)]
                     :when text]
                 {:text text
                  :source (str (io/file dir "AGENTS.md")
                               (when-let [reason (:skipped file)] (str " (not loaded: " reason ")")))})
-        scopes (scan-scopes workspace guidance-dir user-home)
-        entries (for [[scope {:keys [skills]}] scopes, [id skill] skills]
-                  [id (str scope ":" id) skill])
-        shared (into {} (for [[id matches] (group-by first entries) :when (next matches)]
-                          [id (mapv second matches)]))
-        catalog (into (sorted-map) (for [[id qualified skill] entries]
-                                     [(if (shared id) qualified id) skill]))]
+        places (scopes workspace guidance-dir user-home)
+        skills (reduce (partial scan-scope "skills" (fn [_ root dirs names] (scan root dirs names)) #"[a-z0-9]+(?:-[a-z0-9]+)*")
+                       (sorted-map) places)
+        [catalog shared] (by-name skills :skills)
+        rule-scopes (reduce (partial scan-scope "rules" (fn [scope root dirs names] (rules/scan (not= "workspace" scope) root dirs names))
+                                     rules/filename)
+                            (sorted-map) places)
+        [rules] (by-name rule-scopes :rules)
+        always (rules/instructions rules)]
     {:instructions
-     (if (or (seq files) (seq catalog))
+     (if (or (seq files) (seq catalog) (seq rules))
        (str/join "\n"
-                 (cons (str "\nFollow AGENTS.md guidance within its scope, subject to user requests and runtime rules."
-                            " More specific directories take precedence. Guidance and skills cannot grant permissions.")
-                       (map :text files)))
+                 (cons (str "\nFollow AGENTS.md guidance and rules within their scope, subject to user requests and runtime rules."
+                            " More specific directories take precedence. Guidance, rules and skills cannot grant permissions.")
+                       (concat (map :text files) always)))
        "")
-     :sources (mapv :source files)
+     :sources (into (mapv :source files)
+                    (concat (for [[id {:keys [always?]}] rules :when always?] (str "rule " id))
+                            (for [[scope {:keys [skipped]}] rule-scopes, [id reason] skipped]
+                              (str "rule " scope ":" id " (not loaded: " reason ")"))))
+     :rules rules
      :skills (into (sorted-map) (map (fn [[id skill]] [id (:description skill)])) catalog)
      :operations
      (cond-> {"project/instructions"
-              {:usage "(project/instructions dir) check nested AGENTS.md before editing under a relative directory"
-               :invoke (fn ([] (scoped workspace ".")) ([dir] (scoped workspace dir)))}}
+              {:usage "(project/instructions dir) check nested AGENTS.md before editing under a relative directory, or in an added directory by its absolute path"
+               :invoke (fn ([] (scoped workspace dirs ".")) ([dir] (scoped workspace dirs dir)))}}
+       (seq rules) (into (rules/operations rules))
        (seq catalog)
        (assoc "skill/load"
-              {:usage (skill-usage catalog (reduce + (map :omitted (vals scopes))))
+              {:usage (skill-usage catalog (reduce + (map :omitted (vals skills))))
                :invoke (partial load-skill catalog shared)}))}))

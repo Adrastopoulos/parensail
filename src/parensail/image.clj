@@ -154,7 +154,7 @@
                      nil)
            :finish (fn [outcome] (swap! script assoc :finished outcome) nil)
            :chats (constantly []) :candidates (constantly []) :directories (constantly []) :catalog (constantly [])
-           :git-status (constantly nil) :refresh (constantly nil) :cancel-agents (constantly nil)}
+           :git-status (constantly nil) :jobs (constantly []) :cancel-work (constantly nil)}
    :tells {:frame (fn [frame] (swap! script assoc :frame frame))
            :defect (fn [text] (swap! script assoc :defect text))}})
 

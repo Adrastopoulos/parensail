@@ -33,9 +33,9 @@
 (defn scopes
   "What a person can allow besides this one action: :session, and maybe :wide.
   Each is a :grant and a :label."
-  [{:keys [mcp tool outside-sandbox hook GET search cell operator? save-definitions widen continue push agent add-dir same-project?] :as action}]
+  [{:keys [mcp tool outside-sandbox hook GET search cell operator? save-definitions widen continue push login agent add-dir same-project?] :as action}]
   (cond
-    (or cell operator? save-definitions widen continue push) nil
+    (or cell operator? save-definitions widen continue push login) nil
     mcp (let [server (name mcp)]
           (cond-> {:wide {:grant {:mcp mcp} :label (str "every tool of " server)}}
             tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})))
@@ -130,8 +130,8 @@
       (and (:search action) (= :off search)) (throw (ex-info "Web search is disabled for this session." {}))
       (and (:search action) (= :on search)) true
       ;; Only the person selects this mode. A push that can remove or publish the
-      ;; work of others still needs an answer.
-      (and (= mode :full) (not (:push action))) true
+      ;; work of others still needs an answer. A sign-in needs the person anyway.
+      (and (= mode :full) (not (:push action)) (not (:login action))) true
       (some #(covers? % action) grants) true
       (and (:outside-sandbox action) (contains? commands (:outside-sandbox action))) true
       ;; This is a tool error, not a user refusal: a background task can still

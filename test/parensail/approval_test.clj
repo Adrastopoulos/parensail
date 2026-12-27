@@ -41,3 +41,8 @@
     (is (str/includes? (first (:lines manual)) url))
     (is (not (str/includes? (str (:controls manual)) "Alt+A")))
     (is (str/includes? (str (:controls model)) "Alt+A"))))
+
+(deftest a-language-server-on-the-host-says-that-it-runs-the-project-build
+  (let [text (:text (approval/panel {:outside-sandbox ["/bin/kotlin-lsp" "--stdio"] :cwd "/work" :language-server "Kotlin"}))]
+    (is (str/includes? text "Run on host: /bin/kotlin-lsp --stdio"))
+    (is (str/includes? text "runs this project's build with your account"))))

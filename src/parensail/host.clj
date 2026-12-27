@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [parensail.command-line :as command-line]
             [parensail.home :as home]
+            [parensail.policy :as policy]
             [parensail.process :as process]
             [parensail.sandbox :as sandbox])
   (:import [java.io ByteArrayOutputStream IOException InputStream]
@@ -79,20 +80,30 @@
         (and dirs (some #{dir} @dirs)) dir
         :else (throw (ex-info (str "Not an open directory: " (pr-str dir) ". Ask with (project/add-dir path).") {}))))
 
+(defn argv [args]
+  (let [args (arguments args)]
+    (if (next args) args (command-line/parse (first args)))))
+
+(defn project-task
+  "Capture the grants of the starting cell, not those of a later turn."
+  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home executables command-policy]} cwd argv]
+  (policy/command! command-policy cwd argv)
+  (let [access {:read-paths (when paths @paths) :read-only? read-only? :executables executables
+                :git (some-> git deref) :home home :dirs (when dirs @dirs) :cwd cwd}]
+    (fn [progress!]
+      (let [scratch (process/scratch!)]
+        (try
+          (home/link! home scratch)
+          (execute (sandbox/project-command workspace access scratch argv) {:progress! progress!} command-timeout-seconds)
+          (finally (process/clean! scratch)))))))
+
 (defn project
   "The last argument can be a map with the :dir to run in."
-  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home] :as opts} & args]
+  [opts & args]
   (let [options (when (map? (last args)) (last args))
         cwd (directory opts (get options "dir"))
-        argv (arguments (if options (butlast args) args))
-        scratch (process/scratch!)]
-    (try
-      (home/link! home scratch)
-      (execute (sandbox/project-command workspace {:read-paths (when paths @paths) :read-only? read-only?
-                                                   :executables (:executables opts) :git (some-> git deref) :home home
-                                                   :dirs (when dirs @dirs) :cwd cwd}
-                                        scratch argv) opts command-timeout-seconds)
-      (finally (process/clean! scratch)))))
+        argv (arguments (if options (butlast args) args))]
+    ((project-task opts cwd argv) (:progress! opts))))
 
 (defn inspect
   "Runs a built-in command that only reads the workspace. Without a writable home,
@@ -111,8 +122,7 @@
 (defn run
   "One string is a shell line and several are exact arguments, as for sh in the worker."
   [{:keys [workspace approve command-timeout-seconds] :as session} & args]
-  (let [args (arguments args)
-        argv (if (next args) args (command-line/parse (first args)))]
+  (let [argv (argv args)]
     (approve! approve {:outside-sandbox argv :cwd workspace})
     ;; Downloads and builds are slow. The person sees the output and can stop it.
     (watched session [(command-line/text argv)]

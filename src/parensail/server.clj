@@ -6,12 +6,15 @@
   (:require [clojure.string :as str]
             [parensail.activity :as activity]
             [parensail.attachment :as attachment]
+            [parensail.code :as code]
             [parensail.config :as config]
             [parensail.glass :as glass]
             [parensail.history :as history]
             [parensail.image :as image]
+            [parensail.jobs :as jobs]
             [parensail.link :as link]
             [parensail.memory :as memory]
+            [parensail.mcp :as mcp]
             [parensail.media :as media]
             [parensail.permissions :as permissions]
             [parensail.project :as project]
@@ -27,7 +30,7 @@
 
 (def ^:private operator-operations
   "REPL functions that a command may call for the person. All of them only read."
-  #{"self/source" "self/doc" "self/references" "skill/load"})
+  #{"self/source" "self/doc" "self/references" "skill/load" "rule/load"})
 
 ;; State that the interface mirrors
 
@@ -39,7 +42,7 @@
                     :init? (boolean (:init settings))
                     :profile (select-keys (:profile settings) [:context-windows]))
    :meter (activity/snapshot (:meter session))
-   :skills (:skills session) :sources (:sources session) :web-results @(:web-results session)
+   :skills (:skills session) :rules (:rules session) :sources (:sources session) :web-results @(:web-results session)
    :functions (update-vals (session/functions session) :usage)
    :jobs (into {} (for [[id {:keys [job] :as entry}] @(:jobs session)]
                     [id (assoc (select-keys entry [:model :task :write? :requests :doing]) :done? (realized? job))]))
@@ -193,6 +196,8 @@
       :permit (fn [mode]
                 (when (#{:workspace :auto :full} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
                 (permissions/change! (:policy (session)) mode)
+                (when (not= mode :full)
+                  (when-let [service (:navigation (session))] (code/revoke! service)))
                 nil)
       :keep-grants (fn [keep?]
                      (when keep? (confirm! server "Keep the approvals of this session for all later sessions in this project?"))
@@ -231,6 +236,17 @@
                                     (assoc :sources (mapv (some-fn :file :url :quote) (:sources %))))
                                (memory/all memory))
                          (throw (ex-info "Memory is off in this session." {}))))
+      :logins (fn []
+                (confirm! server "Let changed live code list your connected services?" :logins)
+                (mcp/logins (:clients (session))))
+      :login (fn [name]
+               (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
+               (confirm! server (str "Sign in to " (pr-str name) " in your browser?"))
+               (mcp/sign-in! (:clients (session)) (keyword name)))
+      :logout (fn [name]
+                (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
+                (confirm! server (str "Remove the stored sign-in for " (pr-str name) "?"))
+                (mcp/sign-out! (:clients (session)) (keyword name)))
       :forget-memory (fn [id] (memory/forget! (:memory (session)) id))
       :diff (fn [path] (project/diff (workspace) path))
       :find (fn [text] (project/search (workspace) text))
@@ -245,8 +261,11 @@
                    models))
       :runtime (fn [] (session/runtime-info (session)))
       :reloadable (fn [] (session/reloadable? (session)))
-      :cancel-agents (fn [] ((:cancel-agents! (session))) nil)
-      :refresh (fn [] nil)
+      :cancel-work (fn [] ((:cancel-work! (session))) nil)
+      :jobs (fn [] (when-let [pool (:background (session))] (jobs/listing pool)))
+      :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
+      :stop-job (fn [id] (jobs/stop! (:background (session)) id))
+      :wake (fn [id] (session/wake! (session) id) nil)
       :live (fn [action] (live! server action))
       :copy (fn [text]
               (when (and (image/modified? (:image server)) (not (glass/recent-key? glass)))
@@ -282,6 +301,9 @@
         [again?] (reset-vals! started true)]
     (link/call! link :start (assoc interface :inline? (:inline? glass) :draft @draft :attachments @labels :note note :again? again?)))
   (link/tell! link :size (glass/region glass))
+  ;; An image may have stopped between a completion event and its queued turn.
+  (when-let [pool (:background @(:current server))]
+    (doseq [id (jobs/ready pool)] (link/tell! link :event {:type :job-ready :id id :wake? true})))
   (run! #(event! server %) (first (reset-vals! (:unsent server) [])))
   (show-status! glass (image/status image)))
 
@@ -317,9 +339,9 @@
         live (image/open settings
                          {:calls (into {} (for [op [:prompt :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
                                                     :add-read :open-page :search :switch :move :chats :find-chat :read-chat :diff :find
-                                                    :memories :forget-memory
-                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-agents
-                                                    :refresh :live :copy :finish]]
+                                                    :memories :forget-memory :logins :login :logout
+                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-work
+                                                    :jobs :job-result :stop-job :wake :live :copy :finish]]
                                             [op (fn [& args] (apply (get (:operations @server) op) args))]))
                           :tells (tells base)
                           :start! (fn [link] (start-interface! @server @server link))
@@ -333,7 +355,7 @@
                           :on-fatal (fn [message] (deliver finished {:fatal message}))
                           :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
         app (assoc base :image live)
-        settings (assoc settings :image live :interactive? true
+        settings (assoc settings :image live :interactive? true :background? (not (:budget settings))
                         :model-window #(or (config/context-window settings %) (get @(:windows base) %))
                         :staged (:staged base)
                         :approve #(glass/ask! glass %)

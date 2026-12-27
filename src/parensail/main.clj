@@ -32,7 +32,8 @@ Piped text is one prompt and cannot answer a permission request.
   --no-history          Keep this conversation in memory only
   --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
   --auto                No prompts. Run workspace cells; block ungranted host actions.
-  --full                No prompts. Also run host commands and tools with your account.
+  --full                Run host commands and tools with your account. Personal policy
+                        still applies; sign-ins and sensitive pushes need confirmation.
                         Keep it on with :full true in the settings file.
   --read PATH           Also mount a file or directory read-only (repeatable)
   --tool FILE           Add a trusted executable to the workspace PATH (repeatable)
@@ -79,6 +80,13 @@ for an existing MCP tool accepting {:query text}. /search sends your query direc
 /web on allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
+/login lists sign-ins. /login NAME opens the browser and /login NAME off forgets
+one. Sign-ins stay in private files, or in memory with --no-history. Servers without
+automatic registration take :oauth {:client-id \"…\" :client-secret-env \"NAME\"
+:scope \"a b\" :port 3000}, and :redirect-uri if fixed. :headers maps each HTTP
+header to a trusted shell command that prints its value. :enabled false skips a server.
+:mcp-file names a trusted JSON file with mcpServers (absolute or ~/ path). It runs
+stdio servers and !command headers on the host. Entries in :mcp take precedence.
 Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
 An approval can also cover a tool, a server or a command such as gh pr create.
 /permissions lists them, and /permissions keep saves them for this project.
@@ -90,6 +98,10 @@ Memory keeps facts about each project on this computer: /memory shows them, and
 :memory {:shared {:type :hindsight :server :name}}
 It then receives your prompts and the answers, but no tool results.
 :agents {:limit 8} sets how many agents can run at a time.
+In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
+unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
+The agent resumes on completion. /jobs lists jobs, /jobs ID shows output and
+/jobs stop ID stops one. /stop, changing workspace and leaving the chat stop jobs.
 :init-file names a sandboxed prelude next to config.edn. The first model request,
 /tools or evaluation loads it. Opening or resuming a session does not run it.
 :executables lists additional absolute or ~/ tool paths. Only the named files are
@@ -99,11 +111,26 @@ Parensail configuration directory). By default ~/.agents/skills is also searched
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance
 lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
+Rules live in rules/NAME.md alongside skills. /rules lists them. YAML front matter:
+alwaysApply: true adds instructions, description lists a rule for (rule/load name),
+and condition (a regular expression or list, personal files only) holds a matching
+cell once, so the model reads the rule before acting.
+:policy-file names trusted Clojure beside config.edn. Its last form returns a
+function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
+Return a reason to refuse an action, or nil. This checks command helpers and
+workspace grants, not arbitrary code. Full access is not a sandbox.
 :tool-history-chars overrides the tool history limit. Default: one character per
 known context token, up to 131072 characters, or 65536 when the window is unknown.
 This limits retained text, not tokens. An image counts as 6400 characters. The latest exchange always stays intact.
 :answer-history-chars (16384) limits earlier answers, in addition to the latest.
 Use /context to see omissions and /recall to search the full conversation.
+Code navigation uses installed language servers. Use (code/references path line \"name\"),
+code/definition or code/implementations with 1-based lines. Add 2 for the second
+occurrence. (code/symbols \"Order\" [path]), (code/outline path) and (code/problems path)
+search declarations and diagnostics. A :note flags incomplete results. Page with {:from n}.
+TypeScript, Python, Go and Clojure run offline. Kotlin and Rust ask to run on the host
+because their builds need your account. Override commands or add a server with
+:language-servers {:clojure {:command [\"/path/clojure-lsp\"] :extensions [\"clj\"]}}.
 :command-timeout-seconds optionally bounds project/run and host/run commands.
 Saved sessions include prompts and tool results in local plaintext. Use --no-history
 for sensitive work. Resuming restores the conversation, not live variables or grants.")

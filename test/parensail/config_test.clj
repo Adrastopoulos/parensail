@@ -54,6 +54,21 @@
       (is (thrown-with-msg? Exception #":context-windows" (read-edn config)))))
   (is (= {:context-windows {}} (read-edn "{:context-windows {}}"))))
 
+(deftest imported-service-profiles-keep-disabled-servers-out-and-local-overrides-win
+  (let [file (File/createTempFile "parensail-services" ".json")
+        load! #(read-edn (pr-str {:mcp-file (str file) :mcp {:local {:command "own"}}}))]
+    (try
+      (spit file (str "{\"mcpServers\":{\"local\":{\"command\":\"other\"},\"off\":{\"enabled\":false},"
+                      "\"remote\":{\"url\":\"https://example.org/mcp\",\"headers\":{\"X-API\":\"!printf value\"},"
+                      "\"oauth\":{\"clientId\":\"registered\",\"callbackPort\":8131,\"scope\":\"read\"}}}}"))
+      (is (= {:local {:command "own"}
+              :remote {:url "https://example.org/mcp" :headers {"X-API" "printf value"}
+                       :oauth {:client-id "registered" :port 8131 :scope "read"}}}
+             (:mcp (load!))))
+      (spit file "{\"mcpServers\":{\"remote\":{\"url\":\"https://example.org/mcp\",\"headers\":{\"A\":\"touch foo\"}}}}")
+      (is (thrown-with-msg? Exception #"!command" (load!)))
+      (finally (.delete file)))))
+
 (deftest discovery-home-is-absolute-and-optional
   (let [home (.getAbsoluteFile (io/file "synthetic-home"))
         env {"HOME" (str home)}
