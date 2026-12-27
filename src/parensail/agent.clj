@@ -41,7 +41,8 @@
                   (when live-note (str "\n" live-note))
                   (when (contains? operations "memory/save")
                     "\nWith memory/save, keep facts for later sessions: the user's standing preferences, decisions, and what took effort to find. Name their sources.")
-                  (when-let [servers (get-in operations ["mcp/servers" :usage])] (str "\n" servers))
+                  (when-let [servers (get-in operations ["mcp/servers" :usage])]
+                    (str "\n" servers ". (mcp/tools server) lists tools, (mcp/tools server tool) gives the schema. (mcp/call server tool args) takes a map."))
                   (when (and (not unattended?) (contains? operations "job/start"))
                     (str "\nFor long work use (job/start \"shell line\")"
                          (when (contains? operations "job/watch-pr") " or (job/watch-pr \"owner/repo\" number); use {:host true} on job/start for host commands")
@@ -59,6 +60,10 @@
   [functions]
   {:name "repl"
    :description (str "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
+                     (when (contains? functions "file/view")
+                       "\n(file/view \"a\" \"b\") prints numbered files. (file/view \".\") previews a small folder in one call. (sh \"shell line\") returns :exit :out :err.")
+                     (when (contains? functions "file/edit")
+                       "\n(file/edit path old new) replaces one exact match, (file/write path text) writes a file. Both show the user a diff.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
                      (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
    :parameters {:type "object" :required ["title" "code"] :additionalProperties false

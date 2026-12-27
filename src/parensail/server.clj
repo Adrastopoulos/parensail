@@ -196,6 +196,7 @@
       :permit (fn [mode]
                 (when (#{:workspace :auto :full} mode) (confirm! server (str "Change the permission mode to " (name mode) "?")))
                 (permissions/change! (:policy (session)) mode)
+                (when (#{:ask :reset} mode) (mcp/forget-catalogs! (:clients (session))))
                 (when (not= mode :full)
                   (when-let [service (:navigation (session))] (code/revoke! service)))
                 nil)

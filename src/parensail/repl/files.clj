@@ -20,15 +20,20 @@
   "Other directories that the user allowed. The sandbox enforces them."
   (mapv #(.toPath (io/file %)) (remove str/blank? (str/split (System/getProperty "parensail.dirs" "") #":"))))
 
-(defn- target [path]
+(defn- resolve-path [path]
   (when-not (or (and (string? path) (not (str/blank? path))) (instance? java.io.File path))
     (throw (ex-info "Use a relative workspace file path." {})))
   (let [p (.toPath (io/file path))
         real (.toPath (.getCanonicalFile (io/file path)))]
     (when (or (Files/isSymbolicLink p)
-              (not (if (.isAbsolute p) (some #(.startsWith real ^Path %) added) (.startsWith real workspace)))
-              (and (Files/exists real no-links) (not (Files/isRegularFile real no-links))))
+              (not (if (.isAbsolute p) (some #(.startsWith real ^Path %) added) (.startsWith real workspace))))
       (throw (ex-info "Use a regular file with a path relative to this workspace, or absolute in an added directory." {})))
+    real))
+
+(defn- target [path]
+  (let [real (resolve-path path)]
+    (when (and (Files/exists real no-links) (not (Files/isRegularFile real no-links)))
+      (throw (ex-info "Use a regular file." {})))
     real))
 
 (defn- common [a b]
@@ -156,6 +161,52 @@
         (if (seq rows)
           (str/join "\n" rows)
           (throw (ex-info "First line is past the end of the file." {})))))))
+
+(defn- excerpt! [^Path path n]
+  (try
+    (with-open [in (java.io.BufferedReader.
+                    (java.io.InputStreamReader.
+                     (Files/newInputStream path (into-array OpenOption no-links))
+                     (.newDecoder java.nio.charset.StandardCharsets/UTF_8)))]
+      (loop [i 1]
+        (if (> i n)
+          (when-not (= -1 (.read in)) (println "[more lines]"))
+          (when-let [line (read-line! in true)]
+            (if (str/includes? line "\u0000")
+              (println "[binary]")
+              (do (println (str i ": " (clip line 512))) (recur (inc i))))))))
+    (catch java.nio.charset.CharacterCodingException _ (println "[not UTF-8]"))
+    (catch java.io.IOException e (println "[cannot read]" (ex-message e)))))
+
+(defn- folder! [^Path dir]
+  ;; A directory is a request to inspect this level, not to follow links or
+  ;; recurse into a whole checkout. Limit entries before sorting or reading.
+  (with-open [entries (Files/newDirectoryStream dir)]
+    (let [children (->> (iterator-seq (.iterator entries))
+                        (remove #(str/starts-with? (str (.getFileName ^Path %)) "."))
+                        (take 65) (sort-by str))
+          inspect? (<= (count children) 12)]
+      (doseq [^Path child (take 64 children)]
+        (let [name (str (.getFileName child))]
+          (cond (Files/isDirectory child no-links) (println (str name "/"))
+                (Files/isRegularFile child no-links)
+                (let [size (Files/size child)]
+                  (println name (str size "B"))
+                  (when (and inspect? (<= size 4096)
+                             (not (re-find #"(?i)(?:^id_|secret|credential|password|token|^auth\.|\.(pem|key|p12|pfx|jks)$|\.env\b)" name)))
+                    (excerpt! child 50)))
+                :else (println name "[skipped]"))))
+      (when (> (count children) 64) (println "[more entries]")))))
+
+(defn view
+  "Print numbered previews of one or more files, or the visible children of a directory."
+  [first-path & more]
+  (doseq [path (cons first-path more)]
+    (println "---" (str path))
+    (let [file (resolve-path path)]
+      (cond (Files/isDirectory file no-links) (folder! file)
+            (Files/isRegularFile file no-links) (excerpt! file 100)
+            :else (println "[not a regular file or directory]")))))
 
 (defn image
   "Attach a PNG, JPEG, GIF or WebP workspace file to the current tool result."

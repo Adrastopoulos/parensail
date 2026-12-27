@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.image :as image]
             [parensail.provider.http :as http]
             [parensail.session :as session])
   (:import [java.nio.file Files]
@@ -34,6 +35,21 @@
                 (is (= "xx" (slurp mark)))
                 (finally ((:close! resume))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-cold-script-can-use-its-helpers-in-the-first-cell
+  (let [answer (http/sse {:choices [{:delta {:content "OK"} :finish_reason "stop"}]} "[DONE]")
+        cell (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "a" :function {:name "repl" :arguments "{\"code\":\"(zoom 21)\"}"}}]}
+                                   :finish_reason "tool_calls"}]} "[DONE]")]
+    (http/with-provider :openai-chat [cell answer]
+      (fn [connection requests]
+        (let [live (image/open {:no-history true})
+              s (session/open-session {:connection connection :model "a" :image live :init "(defn zoom [n] (* 2 n))"
+                                       :event! identity :prompt "calculate" :yes true :workspace "." :no-history true})]
+          (try
+            (session/prompt! s "calculate")
+            (is (str/includes? (get-in @requests [0 :body :messages 0 :content]) "zoom"))
+            (is (= "42" (:content (peek (get-in @requests [1 :body :messages])))))
+            (finally ((:close! s)) (image/close! live))))))))
 
 (deftest failed-initialization-never-sends-a-prompt-to-the-provider
   (http/with-provider :openai-chat []

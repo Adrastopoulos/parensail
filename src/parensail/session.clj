@@ -187,12 +187,20 @@
 
 (declare functions)
 
-(defn- run-turn! [{:keys [settings]} params messages prompt]
+(defn- run-turn! [{:keys [settings worker] :as session} params messages prompt]
   ;; The same loop runs in the live image, or in this process for a client
   ;; that has none.
-  (if-let [live (:image settings)]
-    (image/run-turn! live params messages prompt)
-    (agent/run params messages prompt)))
+  (let [live (:image settings)
+        ;; In a one-shot client neither JVM is warm. Load the trusted prelude
+        ;; on its usual serial lane while the independent live image boots.
+        startup (when (and live (:prompt settings) (:init settings) (not (:read-only? settings)) (not @worker))
+                  (future (image/start! live)))
+        params (assoc params :helpers (helpers! session))]
+    (when startup
+      (try @startup (catch java.util.concurrent.ExecutionException e (throw (ex-cause e)))))
+    (if live
+      (image/run-turn! live params messages prompt)
+      (agent/run params messages prompt))))
 
 (defn- turn! [{:keys [event! state settings operations paths cancel-work! images] :as session} prompt]
   (let [complete (fn [request]
@@ -236,7 +244,7 @@
           prompt (if context (assoc sent :context context) prompt)
           ;; Without a saved round, the next try starts from the same messages.
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
-          completed (try (run-turn! session (assoc params :helpers (helpers! session)) messages prompt)
+          completed (try (run-turn! session params messages prompt)
                          (catch Exception e
                            (cancel-work!)
                            (give-again!)
@@ -296,6 +304,7 @@
    "file/edit" {:usage "(file/edit path old new) or (file/edit path [[old new] ...])"}
    "file/image" {:usage "(file/image path) attaches a PNG, JPEG, GIF or WebP file to this result, so that you can see it"}
    "file/lines" {:usage "(file/lines path first last) numbered lines, up to 100"}
+   "file/view" {:usage "(file/view path ...) print numbered file previews. A folder shows its visible entries with previews for small text files. Use file/lines for more."}
    "file/write" {:usage "(file/write path text) replace or create a file"}
    "sh" {:usage "(sh \"git status | head\") runs a shell line, (sh \"git\" \"log\" \"-3\" :dir \"x\") exact arguments. Returns :exit, :out, :err."}})
 
@@ -303,7 +312,7 @@
   "The built-in REPL functions of this session by name, each with its :usage."
   [{:keys [operations settings]}]
   (-> (sorted-map)
-      (into (if (:read-only? settings) (select-keys worker-functions ["file/image" "file/lines" "sh"]) worker-functions))
+      (into (if (:read-only? settings) (select-keys worker-functions ["file/image" "file/lines" "file/view" "sh"]) worker-functions))
       (into operations)))
 
 (defn capabilities

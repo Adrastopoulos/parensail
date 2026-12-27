@@ -82,6 +82,12 @@
                     (is (true? (permissions/authorize! policy (constantly answer) first-action)))
                     #(permissions/authorize! policy (constantly false) %)))
         click {:mcp :browser :tool "click" :arguments {:x 1}}]
+    (let [list-tools {:mcp :browser :request :list-tools}
+          ok? (allowed list-tools :session)]
+      (is (ok? list-tools))
+      (is (not (ok? (assoc list-tools :mcp :mail))))
+      (is (not (ok? click)))
+      (is (not (ok? {:login "browser"}))))
     (let [ok? (allowed click :session)]
       (is (ok? (assoc click :arguments {:x 2})))
       (is (not (ok? {:mcp :browser :tool "type"})))
