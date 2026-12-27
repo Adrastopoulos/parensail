@@ -167,10 +167,10 @@
 
 (defn suggestions [line]
   (when-let [{:keys [direct? bench recent files directories]} @app]
-    (let [{:keys [state skills web-results]} @client/current]
+    (let [{:keys [state skills rules web-results]} @client/current]
       (commands/completions
        (registry direct?) line
-       {:skills skills :sources @web-results
+       {:skills skills :rules rules :sources @web-results
         :recent #(@recent) :directories #(@directories %)
         :files (when-not direct? #(@files)) :models (:models bench)
         :model-details (fn [id]
@@ -197,7 +197,13 @@
       :result ((:workspace! bench))
       :status (when (= "Thinking" (:text event)) ((:discover! bench)))
       nil)
-    (interaction/handle-event! app event)))
+    (if (= :job-ready (:type event))
+      (do (refresh-files! app)
+          ((:workspace! bench))
+          (if (:wake? event)
+            (interaction/enqueue! app (str "Job " (:id event)) :background #(client/wake! (:id event)))
+            (term/note! (:ui app) (:text event))))
+      (interaction/handle-event! app event))))
 
 (defn input! [text] (when-let [{:keys [ui]} @app] (term/input! ui text)))
 (defn size! [{:keys [cols rows]}] (when-let [{:keys [ui]} @app] (term/resize! ui cols rows)))

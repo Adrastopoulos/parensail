@@ -51,7 +51,7 @@
     (fn [workspace config]
       (doseq [dir [config nil (io/file config "missing")]
               :let [found (discover workspace dir)]]
-        (is (= {:instructions "" :sources [] :skills {}} (dissoc found :operations)))
+        (is (= {:instructions "" :sources [] :skills {} :rules {}} (dissoc found :operations)))
         (is (= ["project/instructions"] (keys (:operations found))))))))
 
 (deftest nested-guidance-loads-on-request-from-broad-to-specific
@@ -218,6 +218,39 @@
           (refused #"global:check or user:check or workspace:check" (invoke found "skill/load" "check"))
           (doseq [[id desc] (:skills found)]
             (is (str/includes? (invoke found "skill/load" id) desc))))))))
+
+(deftest a-workspace-cannot-hide-personal-rules-or-run-its-regular-expressions
+  (with-dirs
+    (fn [workspace config]
+      (let [home (io/file (.getParentFile workspace) "home")]
+        (write! home ".agents/rules/conventions.md" "---\nalwaysApply: true\n---\nPersonal standard.")
+        (write! workspace ".agents/rules/conventions.md" "---\ndescription: Read for testing.\n---\nProject standard.")
+        (write! workspace ".agents/rules/unsafe.md" "---\ncondition: '.*'\n---\nNo automatic triggers.")
+        (write! config "rules/hook.md" "---\ncondition: ['touch', 'write']\n---\nCheck first.")
+        (link! workspace ".agents/rules/linked.md" (io/file home ".agents/rules/conventions.md"))
+        (let [found (guidance/discover (home-settings workspace config home))]
+          (is (str/includes? (:instructions found) "Personal standard."))
+          (is (not (str/includes? (:instructions found) "Project standard.")))
+          (is (str/includes? (get-in found [:operations "rule/load" :usage]) "Read for testing."))
+          (is (= "Project standard." (invoke found "rule/load" "workspace:conventions")))
+          (is (= "Personal standard." (invoke found "rule/load" "user:conventions")))
+          (refused #"Unknown" (invoke found "rule/load" "linked"))
+          (is (nil? (get-in found [:rules "unsafe" :patterns])))
+          (is (= 2 (count (get-in found [:rules "hook" :patterns])))))))))
+
+(deftest instructions-of-an-added-directory-stop-at-its-boundary
+  (with-dirs
+    (fn [workspace config]
+      (let [dirs (atom [])
+            path (.getCanonicalPath config)
+            found (guidance/discover {:workspace workspace :dirs dirs})]
+        (write! config ".agents/rules/local.md" "---\nalwaysApply: true\n---\nLocal convention.")
+        (write! config "src/AGENTS.md" "Nested direction.")
+        (refused #"added" (invoke found "project/instructions" path))
+        (swap! dirs conj path)
+        (is (re-find #"(?s)Local convention.*Nested direction" (invoke found "project/instructions" (str path "/src"))))
+        (refused #"workspace" (invoke found "project/instructions" (str path "/../repo")))
+        (refused #"added" (invoke found "project/instructions" (str path "-other")))))))
 
 (deftest linked-scopes-cannot-hide-skills-or-redirect-body-reads
   (with-dirs

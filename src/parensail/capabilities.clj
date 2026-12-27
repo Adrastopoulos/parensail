@@ -1,5 +1,6 @@
 (ns parensail.capabilities
-  (:require [parensail.attachment :as attachment]
+  (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.git :as git]
             [parensail.host :as host]
             [parensail.mcp :as mcp]
@@ -20,17 +21,30 @@
                                  (catch clojure.lang.ExceptionInfo e {:type "image" :error (ex-message e)}))
                             item)))))
 
+(defn- brief
+  "A tool with the first sentence of its description."
+  [{:keys [name description]}]
+  (let [text (str/trim (str/replace (first (str/split (str/triml (or description "")) #"\n\s*\n" 2)) #"\s+" " "))
+        sentence (or (re-find #"^.*?[.!?](?= \p{Lu}|$)" text) text)]
+    (cond-> {:name name}
+      (seq sentence) (assoc :description (if (> (count sentence) 160) (str (subs sentence 0 159) "…") sentence)))))
+
 (defn- mcp-operations [{:keys [mcp approve clients attach-image!]}]
-  (let [servers (vec (sort (map name (keys mcp))))
+  (let [clients (mcp/attended clients approve)
+        servers (vec (sort (map name (keys mcp))))
         list-tools (fn [id]
                      (let [server (server-id mcp id)]
                        (host/approve! approve {:mcp server :request :list-tools})
                        (mcp/redact (mcp server) (mcp/tools clients server))))]
     {"mcp/servers" {:usage (str "(mcp/servers) => " (pr-str servers))
                     :invoke (fn [] servers)}
-     "mcp/tools" {:usage "(mcp/tools server) lists tool names, descriptions and input schemas"
-                  :invoke (fn ([] (list-tools (if (= 1 (count servers)) (first servers) nil)))
-                            ([id] (list-tools id)))}
+     "mcp/tools" {:usage (str "(mcp/tools server) lists tool names with a short description. Before you call a tool, get its full"
+                              " description and input schema with (mcp/tools server \"tool_name\")")
+                  :invoke (fn ([] (mapv brief (list-tools (when (= 1 (count servers)) (first servers)))))
+                            ([id] (mapv brief (list-tools id)))
+                            ([id tool]
+                             (or (some #(when (= tool (:name %)) %) (list-tools id))
+                                 (throw (ex-info "Unknown tool. Use (mcp/tools server)." {})))))}
      "mcp/call" {:usage "(mcp/call server \"tool_name\" {:arg value}) attaches images of the answer to this result"
                  :invoke (fn [id tool args]
                            (let [server (server-id mcp id)]
@@ -39,10 +53,10 @@
                              (host/approve! approve {:mcp server :tool tool :arguments args})
                              (mcp/redact (mcp server) (attach-images attach-image! (mcp/call clients server tool args)))))}}))
 
-(defn web-operations [{:keys [web-results event!] :as session}]
+(defn web-operations [{:keys [web-results event! approve] :as session}]
   ;; Keep human-initiated searches out of model-visible web/results. Each
   ;; operation set has its own cache; only the public terminal view is shared.
-  (let [ops (web/operations session)
+  (let [ops (web/operations (update session :clients mcp/attended approve))
         own-results (atom [])]
     (if-let [search (get-in ops ["web/search" :invoke])]
       (-> ops

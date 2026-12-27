@@ -88,6 +88,7 @@
         owner (Thread/currentThread)
         sink (PrintStream. (OutputStream/nullOutputStream))
         initialized (Object.)
+        operations (wire/receive! in)
         buffer (StringBuilder.)
         writer (bounded-writer buffer)
         finish! (fn [tag text] (wire/send! out [tag text]) (.setLength buffer 0))]
@@ -96,6 +97,8 @@
     (System/setErr sink)
     (binding [*ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
               *print-length* 100 *print-level* 12
+              shell/*check!* (when (contains? operations "policy/check")
+                               (fn [& args] (apply (find-var 'policy/check) args)))
               files/*changed!* #(when (identical? owner (Thread/currentThread))
                                   (wire/send! out ["edit" %]))
               files/*image!* (fn [file]
@@ -107,7 +110,7 @@
       (alias 'io 'clojure.java.io)
       (alias 'sh 'parensail.repl.shell)
       (refer 'parensail.repl.shell :only '[sh])
-      (install! in out (wire/receive! in))
+      (install! in out operations)
       (main/repl :prompt (constantly nil)
                  :read (fn [_ exit] (try (wire/receive! in) (catch EOFException _ exit)))
                  :eval (fn [[kind code]]

@@ -49,6 +49,7 @@
         ;; Show everything the turn reported before what follows it.
         (finally (link/settle! @core)))))
 
+(defn wake! [id] (try (call! :wake id) (finally (link/settle! @core))))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))
 (defn helpers! [] (call! :helpers))
 (defn functions [session] (:operations session))
@@ -59,6 +60,9 @@
 (defn permit-search! [scope] (call! :permit-search scope))
 (defn memories [] (call! :memories))
 (defn forget-memory! [id] (call! :forget-memory id))
+(defn logins [] (call! :logins))
+(defn login! [server] (call! :login server))
+(defn logout! [server] (call! :logout server))
 (defn add-read! [path] (call! :add-read path))
 (defn switch! [selector] (call! :switch selector))
 (defn move! [path] (call! :move path))

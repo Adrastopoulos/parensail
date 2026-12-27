@@ -140,7 +140,7 @@
     (when-let [{:keys [^Thread thread]} (:turn @session)]
       (swap! session assoc-in [:turn :cancelled?] true)
       (when thread (.interrupt thread)))
-    (when-let [cancel! (:cancel-agents! @session)] (cancel!))))
+    (when-let [cancel! (:cancel-work! @session)] (cancel!))))
 
 (defn- end-turn! [session]
   (locking session
@@ -205,7 +205,7 @@
             (if (:not-found (ex-data e)) (unknown-session! (or fork resume)) (throw e))))]
     (try
       (when (and fork (= fork id)) (fail! -32600 "A fork must have a new session ID."))
-      (reset! session (select-keys opened [:id :prompt! :add-image! :close! :cancel-agents! :fork-snapshot]))
+      (reset! session (select-keys opened [:id :prompt! :add-image! :close! :cancel-work! :fork-snapshot]))
       (when replay?
         (run! #(event! connection session %) (mapcat replay messages))
         (when (and resume (string? pending))

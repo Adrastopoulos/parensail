@@ -41,8 +41,16 @@
                   (when live-note (str "\n" live-note))
                   (when (contains? operations "memory/save")
                     "\nWith memory/save, keep facts for later sessions: the user's standing preferences, decisions, and what took effort to find. Name their sources.")
+                  (when-let [servers (get-in operations ["mcp/servers" :usage])] (str "\n" servers))
+                  (when (and (not unattended?) (contains? operations "job/start"))
+                    (str "\nFor long work use (job/start \"shell line\")"
+                         (when (contains? operations "job/watch-pr") " or (job/watch-pr \"owner/repo\" number); use {:host true} on job/start for host commands")
+                         ". Do other work, then end the turn. Completion wakes you. Do not poll."))
+                  (when (contains? operations "policy/check")
+                    "\nPersonal command policy applies even in full access. Respect refusals.")
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
+                  (when-let [rules (get-in operations ["rule/load" :usage])] (str "\n" rules))
                   (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills)))}])
 
 (defn tool

@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [parensail.agent :as agent]
             [parensail.git :as git]
+            [parensail.guidance.rules :as rules]
             [parensail.history :as history]
             [parensail.host :as host]
             [parensail.process :as process]
@@ -29,15 +30,16 @@
   "Runs one agent to its end. It has no way to ask anyone, so nothing outside
   its sandbox is available. Its loop runs in the core as released, so a live
   change to the main agent's loop cannot influence its reviewers."
-  [{:keys [connection guidance progress!]} {:keys [model effort task workspace operations read-only? note requests] :as options}]
+  [{:keys [connection guidance progress! rules]} {:keys [model effort task workspace operations read-only? note requests] :as options}]
   (with-open [worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
-    (let [session {:workspace workspace :model model :guidance guidance :operations operations
+    (let [due (rules/watcher rules)
+          session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    :on-request (fn [_] (progress! nil))
                    :complete (provider/completer {:connection connection :model model :effort effort :emit (constantly nil)})
                    :evaluate (fn [code title]
                                (when title (progress! title))
-                               (repl/evaluate worker code))}]
+                               (or (:text (due code)) (repl/evaluate worker code)))}]
       (:content (peek (agent/run session [] task))))))
 
 (defn- read-task [{:keys [workspace operations-in] :as settings} request]
@@ -50,7 +52,7 @@
    git diff --cached --quiet && exit 0
    on=$(git symbolic-ref -q HEAD)
    [ -z \"$on\" ] || [ \"$on\" = \"refs/heads/$1\" ] || git switch -q --detach || exit 1
-   git commit -q --no-verify -m 'Save unfinished work of an agent'")
+   git commit -q -m 'Save unfinished work of an agent'")
 
 ;; A worktree lies with the saved chats, not with temporary files, because its
 ;; work must survive the end of this process. agent.edn beside it tells whose it is.
@@ -114,7 +116,7 @@
         worktree (try (assoc (git/add-worktree! workspace folder branch) :folder folder)
                       (catch Exception e (process/discard! folder) (throw e)))
         dir (:dir worktree)
-        access {:git (delay (git/open dir)) :home home :executables executables}
+        access {:git (delay (git/open dir)) :home home :executables executables :command-policy (:command-policy settings)}
         run (fn [& args] (apply host/project (assoc access :workspace dir :command-timeout-seconds command-timeout-seconds) args))]
     (record! folder worktree (git/project workspace))
     (swap! jobs vary-meta assoc-in [::writers (subs id 0 8)] {:finished finished :dir dir})
