@@ -22,6 +22,7 @@
 
 Interactive work runs in the workspace sandbox. Host operations require consent.
 Piped text is one prompt and cannot answer a permission request.
+In scripts only the final answer goes to stdout. --verbose sends cells and results to stderr.
 
   -C, --workspace DIR   Work in DIR instead of the launch directory
   --model ID            Select a model; --models lists available IDs
@@ -87,6 +88,9 @@ automatic registration take :oauth {:client-id \"…\" :client-secret-env \"NAME
 header to a trusted shell command that prints its value. :enabled false skips a server.
 :mcp-file names a trusted JSON file with mcpServers (absolute or ~/ path). It runs
 stdio servers and !command headers on the host. Entries in :mcp take precedence.
+(mcp/tools server) and (mcp/tools server name) share the catalog until reset,
+reconnection or a server change. (mcp/tools server {:refresh true}) reloads it.
+Alt+A on a discovery request allows listing that server, not calling its tools.
 Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
 An approval can also cover a tool, a server or a command such as gh pr create.
 /permissions lists them, and /permissions keep saves them for this project.
@@ -98,6 +102,9 @@ Memory keeps facts about each project on this computer: /memory shows them, and
 :memory {:shared {:type :hindsight :server :name}}
 It then receives your prompts and the answers, but no tool results.
 :agents {:limit 8} sets how many agents can run at a time.
+(file/view \"a\" \"b\") prints numbered file previews. Give a directory for its
+visible entries and previews of small text files. (file/lines path start end)
+reads a range. File and directory reads happen inside the workspace sandbox.
 In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
 unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
 The agent resumes on completion. /jobs lists jobs, /jobs ID shows output and
@@ -176,7 +183,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         events (fn [{:keys [type text code title]}]
                  (when (and render! (not= :delta type)) (render! nil))
                  (case type
-                   :delta (if render! (render! text) (do (print (term/display text)) (flush)))
+                   ;; The same response can contain a progress sentence and a
+                   ;; tool call. Stream on a terminal; scripts get the final message below.
+                   :delta (when render! (render! text))
                    :notice (term/message! nil text)
                    :cell (cond verbose (term/message! nil code)
                                (and render! title (not= "quiet" (:trace settings)))
@@ -195,7 +204,12 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                                     (if (seq images)
                                       {:content prompt :images (mapv #(media/add! (:own (:images session)) %) images)}
                                       prompt)
-                                    budget) (when-not render! (println)))
+                                    budget)
+                   (when-not render!
+                     (let [text (term/display (:content (peek (:messages @(:state session)))))]
+                       (print text)
+                       (when-not (str/ends-with? text "\n") (println))
+                       (flush))))
         :else (doseq [line (take-while #(and % (not= "/exit" (first (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (session/evaluate! session line)))))

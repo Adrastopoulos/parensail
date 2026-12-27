@@ -240,6 +240,23 @@
             (is (= [(pasted text) :event] [input op]))
             (is (str/includes? (:text event) "60000×60000"))))))))
 
+(deftest a-script-prints-only-the-final-answer-even-if-earlier-replies-included-prose
+  (with-files
+    (fn [_ settings]
+      (http/with-provider :openai-chat
+        [(http/sse {:choices [{:delta {:content "Checking now." :tool_calls [{:index 0 :id "a"
+                                                                              :function {:name "repl" :arguments "{\"code\":\"(+ 3 4)\"}"}}]}
+                               :finish_reason "tool_calls"}]} "[DONE]")
+         (answer "7\n")]
+        (fn [connection requests]
+          (let [trace (java.io.StringWriter.)
+                stdout (binding [*err* trace]
+                         (with-out-str (#'main/script (assoc settings :connection connection :prompt "Give the number only."
+                                                             :verbose true :yes true) nil)))]
+            (is (= "7\n" stdout))
+            (is (str/includes? (str trace) "(+ 3 4)"))
+            (is (= "7" (:content (peek (get-in @requests [1 :body :messages])))))))))))
+
 (deftest a-script-sends-the-files-that-its-options-name
   (with-files
     (fn [root settings]

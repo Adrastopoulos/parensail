@@ -32,19 +32,21 @@
 (defn- mcp-operations [{:keys [mcp approve clients attach-image!]}]
   (let [clients (mcp/attended clients approve)
         servers (vec (sort (map name (keys mcp))))
-        list-tools (fn [id]
+        list-tools (fn [id refresh?]
                      (let [server (server-id mcp id)]
-                       (host/approve! approve {:mcp server :request :list-tools})
-                       (mcp/redact (mcp server) (mcp/tools clients server))))]
+                       (mcp/catalog clients server refresh?
+                                    #(host/approve! approve {:mcp server :request :list-tools}))))]
     {"mcp/servers" {:usage (str "(mcp/servers) => " (pr-str servers))
                     :invoke (fn [] servers)}
-     "mcp/tools" {:usage (str "(mcp/tools server) lists tool names with a short description. Before you call a tool, get its full"
-                              " description and input schema with (mcp/tools server \"tool_name\")")
-                  :invoke (fn ([] (mapv brief (list-tools (when (= 1 (count servers)) (first servers)))))
-                            ([id] (mapv brief (list-tools id)))
+     "mcp/tools" {:usage (str "(mcp/tools server) lists tools. (mcp/tools server \"tool_name\") returns the full description and input schema."
+                              " Both use one catalog per connection. (mcp/tools server {:refresh true}) fetches it again.")
+                  :invoke (fn ([] (mapv brief (list-tools (when (= 1 (count servers)) (first servers)) false)))
+                            ([id] (mapv brief (list-tools id false)))
                             ([id tool]
-                             (or (some #(when (= tool (:name %)) %) (list-tools id))
-                                 (throw (ex-info "Unknown tool. Use (mcp/tools server)." {})))))}
+                             (if (= {"refresh" true} tool)
+                               (mapv brief (list-tools id true))
+                               (or (some #(when (= tool (:name %)) %) (list-tools id false))
+                                   (throw (ex-info "Unknown tool. Use (mcp/tools server) or (mcp/tools server {:refresh true})." {}))))))}
      "mcp/call" {:usage "(mcp/call server \"tool_name\" {:arg value}) attaches images of the answer to this result"
                  :invoke (fn [id tool args]
                            (let [server (server-id mcp id)]

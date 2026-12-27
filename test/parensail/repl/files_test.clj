@@ -6,6 +6,26 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+(deftest a-folder-preview-skips-links-hidden-and-private-files-and-bounds-the-read
+  (let [root (.toFile (Files/createTempDirectory "view" (make-array FileAttribute 0)))
+        src (doto (io/file root "src") .mkdir)
+        link (io/file src "link")]
+    (try
+      (doseq [name [".config" "service.key" "tokens.json" "other.env.local"]] (spit (io/file src name) "private"))
+      (spit (io/file root "other") "not requested")
+      (Files/createSymbolicLink (.toPath link) (.toPath (io/file root "other")) (make-array FileAttribute 0))
+      (spit (io/file src "large") (.repeat "huge" 5000))
+      (spit (io/file src "a") "line one\nline two\n")
+      (spit (io/file src "b") "more\n")
+      (with-open [worker (repl/start root {:read-only? true})]
+        (doseq [source ["(file/view \"src\")" "(file/view \"src/a\" \"src/b\")"]]
+          (let [result (repl/evaluate worker source)]
+            (is (str/includes? result "2: line two"))
+            (is (str/includes? result "1: more"))
+            (is (not (re-find #"private|not requested|huge|\.config" result)))))
+        (is (str/includes? (repl/evaluate worker "(file/view \"..\")") "Error:")))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest two-far-apart-changes-remain-reviewable-without-workspace-snapshots
   (let [root (.toFile (Files/createTempDirectory "review" (make-array FileAttribute 0)))
         events (atom []) file (io/file root "item")]

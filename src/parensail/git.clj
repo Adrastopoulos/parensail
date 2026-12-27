@@ -40,6 +40,16 @@
 (defn- setting [workspace name] (output workspace "config" "--get" name))
 (defn- enabled? [workspace name] (= "true" (output workspace "config" "--type=bool" "--get" name)))
 
+(defn- identity-settings [workspace]
+  ;; Ask only for the non-secret scalar settings we pass to sandboxed Git.
+  ;; Git emits key LF value NUL in precedence order. Typed fields such as
+  ;; paths and booleans still go through Git's own conversion separately.
+  (let [text (output workspace "config" "-z" "--get-regexp" "^(user\\.(name|email)|core\\.(autocrlf|eol)|gpg\\.format)$")]
+    (reduce (fn [settings record]
+              (let [[k v] (str/split record #"\n" 2)]
+                (assoc settings k (not-empty (str/trim-newline (or v ""))))))
+            {} (when text (str/split text #"\u0000")))))
+
 (def ^:private protected-config #"(?i)(?:.*/)?\.git/(?:modules/.*/|worktrees/[^/]*/)?config[^/]*")
 
 (defn- included
@@ -170,9 +180,10 @@ exit 1
         private (process/scratch!)
         ;; The core would run the program, and copy the file, that this names.
         trusted? (try (check-config! workspace) true (catch clojure.lang.ExceptionInfo _ false))
-        email (setting workspace "user.email")
+        values (identity-settings workspace)
+        email (values "user.email")
         signed? (enabled? workspace "commit.gpgsign")
-        format (or (setting workspace "gpg.format") "openpgp")
+        format (or (values "gpg.format") "openpgp")
         ssh? (and trusted? signed? email (= "ssh" format))
         key (when ssh? (signing-key workspace private))
         server (when key (doto (ServerSocketChannel/open StandardProtocolFamily/UNIX)
@@ -182,7 +193,7 @@ exit 1
                           ;; Git would record the tracked branch in its protected configuration.
                           ["branch.autoSetupMerge" "false"]
                           ["commit.gpgsign" (str signed?)]]
-                         (keep (fn [name] (when-let [value (setting workspace name)] [name value]))
+                         (keep (fn [name] (when-let [value (values name)] [name value]))
                                ["user.name" "user.email" "core.autocrlf" "core.eol"])
                          (when ignore
                            (io/copy ignore (io/file dir "ignore"))

@@ -611,5 +611,6 @@
 
 (defn close! [{:keys [state] :as image}]
   (when image
-    (swap! state assoc :closed? true)
-    (stop-image! image)))
+    (locking state
+      (swap! state assoc :closed? true)
+      (stop-image! image))))

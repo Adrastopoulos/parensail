@@ -34,7 +34,16 @@ fi
 
 mkdir -p "$root" "$bin"
 stage=$(mktemp -d "$root/install.XXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+# HotSpot needs the final path while training. Until the release is ready,
+# roll back a failed upgrade rather than discarding the last working build.
+finish() {
+    if [ -d "$stage/old" ] && [ ! -f "$stage/ready" ]; then
+        if [ -d "$app" ]; then mv "$app" "$stage/incomplete" || return 1; fi
+        mv "$stage/old" "$app" || return 1
+    fi
+    rm -rf -- "$stage"
+}
+trap finish EXIT
 mkdir -p "$stage/app/bin"
 cp -R deps.edn src resources "$stage/app/"
 # Bind the source commit to this build. An export has no commit, and must not
@@ -80,25 +89,31 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
                             "-Dparensail.deps=../deps" "-cp" cp "clojure.main"] (:main-opts run))]
           (spit "launch.args" (clojure.string/join "\n" (map pr-str args)))
           (spit "../classpath" cp))'
-    cp=$(cat ../classpath)
-    # AOT caches require a jar-only classpath and identical module permissions.
-    # Train without opening any project, session or configured endpoint. The
-    # worker has its own cache so it never needs the terminal's native access.
-    if "$jdk/bin/java" -XX:+PrintFlagsFinal -version 2>&1 | grep -q ' AOTCacheOutput '; then
-        "$jdk/bin/java" --enable-native-access=ALL-UNNAMED -XX:AOTCacheOutput=client.aot \
-            -cp "$cp" clojure.main -e '(require (quote parensail.main) (quote parensail.acp))
-            (.close (:client (parensail.provider/connect {:protocol :openai-chat :base-url "http://127.0.0.1"})))' >/dev/null
-        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism -XX:AOTCacheOutput=worker.aot \
-            -cp "$cp" clojure.main -e '(require (quote parensail.repl.worker))' >/dev/null
-        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism -XX:AOTCacheOutput=image.aot \
-            -cp "$cp" clojure.main -e '(require (quote parensail.image.main))' >/dev/null
-    fi
     "$jdk/bin/java" @launch.args --help >/dev/null
 )
 if [ -d "$app" ]; then mv "$app" "$stage/old"; fi
-if ! mv "$stage/app" "$app"; then
-    if [ -d "$stage/old" ]; then mv "$stage/old" "$app"; fi
-    exit 1
+mv "$stage/app" "$app"
+# The client launches in app/, but worker and image have different working
+# directories. HotSpot checks the exact training paths, including the jar name.
+# Train those JVMs only once the jar is at its final, canonical location. Publish
+# the client cache last so a launch during training never uses an incomplete set.
+jdk=$(cat "$app/.parensail-install")
+if "$jdk/bin/java" -XX:+PrintFlagsFinal -version 2>&1 | grep -q ' AOTCacheOutput '; then
+    (
+        cd "$app"
+        cp=$(cat "$stage/classpath")
+        "$jdk/bin/java" --enable-native-access=ALL-UNNAMED "-XX:AOTCacheOutput=$stage/client.aot" \
+            -cp "$cp" clojure.main -e '(require (quote parensail.main) (quote parensail.acp))
+            (.close (:client (parensail.provider/connect {:protocol :openai-chat :base-url "http://127.0.0.1"})))' >/dev/null
+        cp="$(pwd -P)/$cp"
+        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism "-XX:AOTCacheOutput=$stage/worker.aot" \
+            -cp "$cp" clojure.main -e '(require (quote parensail.repl.worker))' >/dev/null
+        "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism "-XX:AOTCacheOutput=$stage/image.aot" \
+            -cp "$cp" clojure.main -e '(require (quote parensail.image.main))' >/dev/null
+        mv "$stage/worker.aot" "$stage/image.aot" .
+        mv "$stage/client.aot" .
+    )
 fi
 if [ ! -L "$link" ]; then ln -s "$app/bin/parensail" "$link"; fi
+: > "$stage/ready"
 printf 'Installed %s\n' "$link"

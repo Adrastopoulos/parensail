@@ -38,7 +38,8 @@
     (or cell operator? save-definitions widen continue push login) nil
     mcp (let [server (name mcp)]
           (cond-> {:wide {:grant {:mcp mcp} :label (str "every tool of " server)}}
-            tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})))
+            tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})
+            (= :list-tools (:request action)) (assoc :session {:grant action :label (str "list tools of " server)})))
     outside-sandbox (let [prefix (command-prefix outside-sandbox)]
                       (cond-> {:session {:grant action :label "this exact command"}}
                         prefix (assoc :wide {:grant {:prefix prefix} :label (str (str/join " " prefix) " …")})))

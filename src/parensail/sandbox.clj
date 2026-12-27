@@ -143,7 +143,7 @@
   [access]
   ;; Only the launcher chooses the Clojure distribution and prepared libraries. A
   ;; project or tool request must never nominate a directory for an implicit grant.
-  (update access :read-paths
+  (update (assoc access :project-runtime? true) :read-paths
           #(concat classpath
                    (some-> (prepared-dependencies) list)
                    (when-let [cli (System/getProperty "parensail.clojure")]
@@ -155,7 +155,7 @@
   "git comes from parensail.git/open: :env, a :read directory, and a :socket that
   signs commits. home comes from parensail.home/locate. dirs are other directories
   that the user opened for writing, and cwd one of them to run in."
-  [root {:keys [read-paths read-only? executables git home dirs cwd cleanup?]} scratch argv]
+  [root {:keys [read-paths read-only? executables git home dirs cwd cleanup? project-runtime?]} scratch argv]
   (let [cli (System/getProperty "parensail.clojure")
         tools @developer
         executables (when-not read-only? executables)
@@ -194,6 +194,9 @@
                                         "subpath" "literal") i))
                             files)
         profile (str profile-source (str/join "\n" grants)
+                     ;; Node loads its linked OpenSSL version's public config at startup.
+                     ;; Permit that file, not Homebrew's etc/ directory or adjacent keys.
+                     (when project-runtime? "\n(allow file-read* (regex #\"^/opt/homebrew/etc/openssl(@[0-9.]+)?/openssl\\.cnf$\"))")
                      (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))")
                      (apply str (map #(format "\n(allow file-read* file-write* (subpath (param \"WRITE%d\")))" %)
                                      (range (count writable))))

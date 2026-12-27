@@ -120,12 +120,17 @@
 (defn- connect [{:keys [command] :as config}]
   (let [^Sinks$One ended (Sinks/one)
         headers (atom nil)
+        catalog (atom nil)
         transport (if command
                     (stdio-transport (start-process config) ended)
                     (http-transport config headers))]
     {:ended (.asMono ended)
-     :headers headers
+     :headers headers :catalog catalog
      :client (-> (McpClient/async transport)
+                 (.toolsChangeConsumer (reify Function
+                                         (apply [_ _]
+                                           (reset! catalog (Object.))
+                                           (Mono/empty))))
                  (.clientInfo (.build (McpSchema$Implementation/builder "parensail" "dev")))
                  (.initializationTimeout (Duration/ofSeconds 30))
                  (.requestTimeout (Duration/ofSeconds 60))
@@ -215,6 +220,7 @@
     (try
       (->edn (.block (^[Iterable] Mono/firstWithSignal [(send client) ended])))
       (catch Exception e
+        (reset! (:catalog connection) (Object.))
         ;; A failed initial handshake needs a fresh transport. For an
         ;; expired session the SDK already owns re-initialization; closing
         ;; it here races that handshake. Never replay the failed request.
@@ -255,6 +261,28 @@
           (cond-> {:name name :input-schema inputSchema}
             description (assoc :description description)))
         (:tools (request session server #(.listTools ^McpAsyncClient %)))))
+
+(defn forget-catalogs! [{:keys [connections]}]
+  (doseq [{:keys [catalog]} (vals @connections)] (reset! catalog (Object.))))
+
+(defn catalog
+  "One discovery yields every schema. Reuse that redacted result only on the
+  connection it came from. A new request still needs permission, even on a miss."
+  [{:keys [connections] :as session} server refresh? authorize!]
+  (or (when (and connections (not refresh?))
+        (some-> (get @connections server) :catalog deref :tools))
+      (do
+        ;; Approval precedes even starting the stdio process or running a header command.
+        (authorize!)
+        (let [active (some-> connections deref (get server) :catalog)
+              ticket (Object.)
+              _ (when active (reset! active ticket))
+              result (redact (get-in session [:servers server]) (tools session server))]
+          ;; A new connection starts at nil. A reset or list change during the
+          ;; request replaces the marker, so a late reply cannot undo it.
+          (when-let [catalog (some-> connections deref (get server) :catalog)]
+            (compare-and-set! catalog (when (identical? catalog active) ticket) {:tools result}))
+          result))))
 
 (defn call [session server tool arguments]
   (let [{:keys [content structuredContent isError]}

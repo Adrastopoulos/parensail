@@ -2,6 +2,7 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [parensail.capabilities :as capabilities]
             [parensail.mcp :as mcp]
             [parensail.mcp.server :as server])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
@@ -131,6 +132,50 @@
       (.close session)
       (is (= #{(str "Bearer " (System/getenv "HOME"))} (set (map :authorization @requests))))
       (is (= {:method "DELETE" :session "s1"} (select-keys (last @requests) [:method :session])))
+      (finally (stop)))))
+
+(deftest one-discovery-serves-all-pages-and-schemas-but-never-authorizes-a-tool-call
+  (let [{:keys [url requests stop]} (start-http mcp-http)
+        servers {:remote {:url url} :other {:url url}}
+        allowed? (atom true)
+        listed #(count (filter (fn [r] (and (= "POST" (:method r)) (= "tools/list" (get (json/read-str (:body r)) "method")))) @requests))]
+    (try
+      (with-open [clients (mcp/open-session servers)]
+        (let [ops (capabilities/operations {:mcp servers :clients clients :approve (fn [_] @allowed?)})
+              tools (get-in ops ["mcp/tools" :invoke])
+              call (get-in ops ["mcp/call" :invoke])]
+          (is (= ["echo" "refuse"] (mapv :name (tools "remote"))))
+          (reset! allowed? false)
+          (is (= "object" (get-in (tools "remote" "refuse") [:input-schema :type])))
+          (is (= "echo" (:name (tools "remote" "echo"))))
+          (is (thrown-with-msg? Exception #"declined" (call "remote" "echo" {})))
+          (is (thrown-with-msg? Exception #"declined" (tools "other")))
+          (is (thrown-with-msg? Exception #"declined" (tools "remote" {"refresh" true})))
+          (is (= 2 (listed)))
+          (reset! allowed? true)
+          (is (= 2 (count (tools "remote" {"refresh" true}))))
+          (is (= 4 (listed)))
+          (mcp/forget-catalogs! clients)
+          (reset! allowed? false)
+          (is (thrown-with-msg? Exception #"declined" (tools "remote" "echo")))))
+      (finally (stop)))))
+
+(deftest a-failed-catalog-is-not-replayed-or-silently-retried
+  (let [down? (atom true)
+        {:keys [url stop]} (start-http (fn [r]
+                                         (if @down? [429 {"Content-Type" "application/json"} "{}"] (mcp-http r))))
+        servers {:remote {:url url}}
+        allowed? (atom true)]
+    (try
+      (with-open [clients (mcp/open-session servers)]
+        (let [ops (capabilities/operations {:mcp servers :clients clients :approve (fn [_] @allowed?)})
+              tools (get-in ops ["mcp/tools" :invoke])]
+          (is (thrown-with-msg? Exception #"429" (tools "remote")))
+          (reset! down? false)
+          (reset! allowed? false)
+          (is (thrown-with-msg? Exception #"declined" (tools "remote")))
+          (reset! allowed? true)
+          (is (= "refuse" (:name (tools "remote" "refuse"))))))
       (finally (stop)))))
 
 (deftest a-rate-limit-does-not-send-the-server-body-back-as-instructions
