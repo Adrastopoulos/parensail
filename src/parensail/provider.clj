@@ -1,0 +1,299 @@
+(ns parensail.provider
+  "Model endpoints over HTTP. An adapter for each wire protocol translates the
+  session history to a request, and the event stream to one assistant message."
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [parensail.activity :as activity]
+            [parensail.provider.anthropic-messages :as anthropic-messages]
+            [parensail.provider.openai-chat :as openai-chat]
+            [parensail.provider.openai-responses :as openai-responses])
+  (:import [clojure.lang ExceptionInfo]
+           [java.io BufferedReader IOException InputStream]
+           [java.net URI URISyntaxException URLEncoder]
+           [java.net.http HttpClient HttpClient$Version HttpRequest
+            HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers]
+           [java.nio.charset StandardCharsets]
+           [java.time Duration]
+           [java.util.concurrent CompletableFuture ExecutionException Future TimeUnit TimeoutException]))
+
+(def ^:private adapters
+  {:openai-chat openai-chat/adapter
+   :openai-responses openai-responses/adapter
+   :anthropic-messages anthropic-messages/adapter})
+
+;; Models can reason for minutes before the first token, so this limits silence
+;; and not the length of a turn. HttpRequest's own timeout includes the body.
+(def ^:private silence-limit-ms (* 10 60 1000))
+
+(defn- endpoint [base-url]
+  (let [base (str/replace (str base-url) #"/+$" "")
+        ^URI uri (try (URI. base) (catch URISyntaxException _ nil))]
+    (when-not (and uri (.getHost uri) (not (.getUserInfo uri))
+                   (not (.getQuery uri)) (not (.getFragment uri))
+                   (or (= "https" (.getScheme uri))
+                       (and (= "http" (.getScheme uri))
+                            (#{"localhost" "127.0.0.1" "[::1]"} (.getHost uri)))))
+      (throw (ex-info "Use an HTTPS or loopback provider URL without credentials or a query." {})))
+    base))
+
+(defn connect
+  "Returns a reusable connection. :base-url includes the version path, such as
+  https://api.openai.com/v1. A nil or blank :api-key sends no credential."
+  [{:keys [protocol base-url api-key]}]
+  (when-not (adapters protocol)
+    (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
+  (let [api-key (when-not (str/blank? api-key) api-key)]
+    ;; The HTTP client repeats an invalid header value in its error message.
+    (when-not (re-matches #"[!-~]*" (str api-key))
+      (throw (ex-info "The provider API key contains a space or an invalid character." {})))
+    {:protocol protocol
+     :base-url (endpoint base-url)
+     ;; A function, so that a printed connection does not show the key.
+     :api-key (constantly api-key)
+     ;; The client does not follow redirects, which could send the key elsewhere.
+     :client (-> (HttpClient/newBuilder)
+                 (.version HttpClient$Version/HTTP_1_1)
+                 (.connectTimeout (Duration/ofSeconds 10))
+                 .build)}))
+
+(defn- connection-failed [cause]
+  (ex-info (str "Provider connection failed: "
+                (or (ex-message cause) (.getSimpleName (class cause))))
+           {} cause))
+
+(defn- await-io [^Future pending]
+  (try
+    (.get pending silence-limit-ms TimeUnit/MILLISECONDS)
+    (catch TimeoutException _
+      (throw (ex-info "Provider stopped responding." {})))
+    (catch ExecutionException e
+      (throw (connection-failed (ex-cause e))))
+    ;; An interrupted caller must not leave the exchange running.
+    (finally (.cancel pending true))))
+
+(defn- parse-json [text]
+  (try (json/read-str text :key-fn keyword)
+       (catch Exception _ (throw (ex-info "Provider sent invalid JSON." {})))))
+
+(defn- read-json [^InputStream body]
+  (parse-json (await-io (future (slurp body :encoding "UTF-8")))))
+
+(defn- fail [{:keys [api-key]} summary body data]
+  (let [body (if (sequential? body) (first body) body)
+        error (or (:error body) (get-in body [:response :error]) body)
+        message (if (string? error) error (:message error))]
+    (throw (ex-info (cond-> summary
+                      (string? message)
+                      (str ": " (cond-> message (api-key) (str/replace (api-key) "[redacted]"))))
+                    data))))
+
+(defn- open ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
+  (let [builder (.header (HttpRequest/newBuilder (URI. (str base-url path))) "User-Agent" "parensail")]
+    (doseq [[header value] ((:headers (adapters protocol)) (api-key))]
+      (.header builder header value))
+    (when body
+      (.header builder "Content-Type" "application/json")
+      (.POST builder (HttpRequest$BodyPublishers/ofString (json/write-str body))))
+    (let [^HttpResponse response (await-io (.sendAsync client (.build builder)
+                                                       (HttpResponse$BodyHandlers/ofInputStream)))
+          status (.statusCode response)]
+      (if (= 200 status)
+        (.body response)
+        (with-open [^InputStream body (.body response)]
+          (fail connection (str "Provider returned HTTP " status)
+                (try (read-json body) (catch ExceptionInfo _ nil))
+                {:status status}))))))
+
+(defn- model-entries [connection]
+  (->> (iteration
+        (fn [cursor]
+          (with-open [body (open connection
+                                 (str "/models" (when cursor
+                                                  (str "?after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
+                                 nil)]
+            (let [page (read-json body)]
+              (when-not (and (map? page) (contains? page :data))
+                (throw (ex-info "Provider did not return a model list." {})))
+              page)))
+        :vf :data
+        ;; Only the Anthropic list has pages.
+        :kf #(when (:has_more %) (:last_id %)))
+       (into [] cat)))
+
+(defn models
+  "Returns the sorted model IDs that the endpoint lists."
+  [connection]
+  (sort (keep :id (model-entries connection))))
+
+;; Each field counts prompt and output together. max_tokens limits only the
+;; output, and max_input_tokens only the prompt, so neither is a context window.
+(def ^:private context-window-paths
+  [[:context_window] [:context_length] [:max_context_length] [:max_model_len]
+   [:top_provider :context_length]])
+
+(defn catalog
+  "Returns the listed models as {:id string :context-window tokens} maps, sorted
+  by unique ID. A model without a reported context window has no :context-window.
+  When the endpoint reports different windows for one ID, the smallest one holds."
+  [connection]
+  (->> (for [{:keys [id] :as entry} (model-entries connection)
+             :when (and (string? id) (not (str/blank? id)))]
+         {id (filterv pos-int? (map #(get-in entry %) context-window-paths))})
+       (apply merge-with into (sorted-map))
+       (mapv (fn [[id windows]]
+               (cond-> {:id id}
+                 (seq windows) (assoc :context-window (apply min windows)))))))
+
+(defn- next-line
+  "Reads one line of body on the calling thread, or returns nil at its end.
+  Only the wait for this line counts as silence."
+  [^InputStream body ^BufferedReader reader]
+  (let [wait (doto (CompletableFuture.)
+               (.whenComplete (fn [_ timeout] (when timeout (.close body))))
+               (.orTimeout silence-limit-ms TimeUnit/MILLISECONDS))
+        line (try (.readLine reader) (catch IOException e e))
+        silent? (not (.complete wait nil))]
+    (cond
+      ;; The HTTP client reports an interrupted read as an IOException.
+      (Thread/interrupted) (throw (InterruptedException.))
+      silent? (throw (ex-info "Provider stopped responding." {}))
+      (instance? IOException line) (throw (connection-failed line))
+      :else line)))
+
+(defn- next-event [body reader]
+  ;; A stream that ends inside an event did not complete it.
+  (loop [data []]
+    (when-let [line (next-line body reader)]
+      (cond
+        (str/starts-with? line "data:") (recur (conj data (str/triml (subs line 5))))
+        (and (= "" line) (seq data)) (str/join "\n" data)
+        :else (recur data)))))
+
+(defn- events [connection body]
+  (let [reader (io/reader body :encoding "UTF-8")]
+    (->> (repeatedly #(next-event body reader))
+         (take-while #(and % (not= "[DONE]" %)))
+         (map (fn [data]
+                (let [event (parse-json data)]
+                  (when (or (:error event) (#{"error" "response.failed"} (:type event)))
+                    (fail connection "Provider reported a stream error" event {}))
+                  event))))))
+
+(defn- assistant-message [stops {:keys [stop text calls]}]
+  (when-not stop
+    (throw (ex-info "Provider disconnected before the turn finished." {})))
+  (when-not (and (or (seq calls) (seq text))
+                 (every? (comp seq :id) calls)
+                 (contains? (stops (if (seq calls) :calls :text)) stop))
+    (throw (ex-info (str "Incomplete model response (" stop ").") {})))
+  (cond-> {:role "assistant" :content text}
+    (seq calls) (assoc :tool_calls
+                       (mapv (fn [{:keys [id name arguments]}]
+                               {:id id :type "function" :function {:name name :arguments arguments}})
+                             calls))))
+
+(defn- counters [protocol report]
+  (let [anthropic? (= protocol :anthropic-messages)
+        input (or (:prompt_tokens report) (:input_tokens report))
+        output (or (:completion_tokens report) (:output_tokens report))
+        read (if anthropic?
+               (:cache_read_input_tokens report)
+               (or (get-in report [:prompt_tokens_details :cached_tokens])
+                   (get-in report [:input_tokens_details :cached_tokens])))
+        write (if anthropic?
+                (:cache_creation_input_tokens report)
+                (or (get-in report [:prompt_tokens_details :cache_write_tokens])
+                    (get-in report [:input_tokens_details :cache_write_tokens])))]
+    (cond-> {}
+      (nat-int? input) (assoc :input input)
+      (nat-int? output) (assoc :output output)
+      (nat-int? read) (assoc :cache-read read)
+      (nat-int? write) (assoc :cache-write write))))
+
+(defn- usage-event [protocol {:keys [input cache-read cache-write] :as counts}]
+  ;; Only Messages reports uncached input. Never feed this derived total back
+  ;; into the raw snapshots: later deltas may repeat or omit any counter.
+  (cond-> (assoc counts :type :usage)
+    (and (= protocol :anthropic-messages) input)
+    (assoc :input (+' input (or cache-read 0) (or cache-write 0)))))
+
+(defn- early-title
+  "Returns the title at the start of unfinished tool arguments, or nil. Finished
+  arguments have none, because the cell itself is next."
+  [arguments]
+  (when-let [[_ literal] (re-find #"^\s*\{\s*\"title\"\s*:\s*(\"(?:[^\"\\\p{Cntrl}]|\\[\"\\/bfnrt]|\\u[0-9a-fA-F]{4}){1,120}\")"
+                                  arguments)]
+    (when-not (try (json/read-str arguments) (catch Exception _ nil))
+      (let [title (json/read-str literal)]
+        (when-not (re-find #"\p{Cntrl}|^\s*$" title) title)))))
+
+(defn- call-reporter
+  "Returns a function of each event that observes the start of the first tool
+  call and then, once, its title. Nothing else in the arguments is public."
+  [call-parts observe]
+  (let [status {:type :status :text "Preparing cell"}
+        started? (volatile! false)
+        untitled (volatile! nil)] ; the first call, while its title can still arrive
+    (fn [event]
+      (when (or (not @started?) @untitled)
+        (let [parts (call-parts event)]
+          (when-let [{:keys [index name]} (when-not @started? (first (filter :name parts)))]
+            (vreset! started? true)
+            (observe status)
+            (when (= name "repl") (vreset! untitled {:index index})))
+          (when-let [{:keys [index arguments]} @untitled]
+            (let [arguments (transduce (comp (filter #(= index (:index %))) (map :arguments))
+                                       str (str arguments) parts)
+                  title (early-title arguments)]
+              (vreset! untitled (when (and (not title) (< (count arguments) 1000))
+                                  {:index index :arguments arguments}))
+              (when title (observe (assoc status :title title))))))))))
+
+(defn- measured-events [protocol input observe]
+  (let [report-call (call-reporter (:call-parts (adapters protocol)) observe)
+        snapshot (volatile! {})]
+    (map (fn [{:keys [usage message response] :as event}]
+           (when-let [report (or usage (:usage message) (:usage response))]
+             (let [counts (merge @snapshot (counters protocol report))]
+               (when (not= counts @snapshot)
+                 (vreset! snapshot counts)
+                 (observe (usage-event protocol counts)))))
+           (report-call event)
+           event)
+         input)))
+
+(defn complete
+  "Streams one model turn: calls :emit with each piece of text, and returns the
+  assistant message. :observe receives changed :usage snapshots per request,
+  not increments. Replace prior counts; :input includes reported cache use.
+  Missing counters are unknown, not zero. It also receives a :status when the
+  first tool call starts, and one more with its :title if that arrives while the
+  model still writes the call.
+
+  The message's metadata holds the turn as the endpoint sent it, with reasoning
+  that a tool loop must send back. Only the same protocol, endpoint, and model
+  receive it. That reasoning is valid only after the messages that produced it,
+  so a caller that changes or removes earlier messages must remove the metadata
+  from the assistant messages that follow.
+
+  An image of a message has its :media-type and Base64 :data here."
+  [{:keys [connection model effort emit observe tool]} messages]
+  (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
+        source [(:protocol connection) (:base-url connection) model]
+        wire (mapcat (fn [message]
+                       (let [native (::native (meta message))]
+                         (if (= source (:source native)) (:wire native) (encode message))))
+                     messages)
+        turn (with-open [stream (open connection path (body {:model model :effort effort :tool tool} wire))]
+               (let [input (events connection stream)]
+                 (decode (if observe (measured-events (:protocol connection) input observe) input)
+                         #(when (seq %) (emit %)))))]
+    (with-meta (assistant-message stops turn)
+      {::native {:source source :wire (:wire turn)}})))
+
+(defn completer
+  "The :complete function of an agent loop, for one connection and model."
+  [{:keys [meter] :as request}]
+  (fn [tool messages]
+    (activity/during meter :provider #(complete (assoc request :tool tool) messages))))

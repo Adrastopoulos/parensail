@@ -1,0 +1,227 @@
+(ns parensail.glass-test
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [parensail.emulator :refer [at await! copied drag highlighted right shown with-screen]]
+            [parensail.client :as client]
+            [parensail.glass :as glass]
+            [parensail.link :as link]
+            [parensail.screen :as screen]
+            [parensail.terminal :as terminal]))
+
+(defn- asking
+  "Starts a request and waits until it accepts keys."
+  [{:keys [glass] :as app} action]
+  (let [answer (future (try (glass/ask! glass action)
+                            (catch clojure.lang.ExceptionInfo e (if (:redirected (ex-data e)) :redirected (ex-message e)))))]
+    (is (await! #(str/includes? (shown app) "Alt+Y")))
+    (Thread/sleep 350)
+    answer))
+
+(def ^:private host {:outside-sandbox ["/bin/echo" "hello"]})
+
+(deftest only-a-key-from-the-terminal-answers-a-request-and-the-draft-stays
+  (with-screen {}
+    (fn [{:keys [glass ui send!] :as app}]
+      (let [line (future (terminal/prompt! ui))
+            answer (asking app host)]
+        (send! "aZ")
+        ;; What live code can send: input for itself, frames and a withdrawal.
+        (terminal/input! ui "\033y")
+        (glass/frame! glass {:rows ["Alt+Y pressed \033[2J"] :cursor [0 0] :dock 0})
+        (doseq [forged [true :session "yes" nil]] (glass/withdraw! glass forged))
+        (is (= :waiting (deref answer 200 :waiting)))
+        (is (str/includes? (shown app) "Run on host: /bin/echo hello"))
+        (testing "pasted text is not a key"
+          (send! "\033[200~\033y\033[201~")
+          (is (= :waiting (deref answer 200 :waiting))))
+        (send! "\033y")
+        (is (true? (deref answer 3000 :timeout)))
+        (is (not (str/includes? (shown app) "Alt+N")))
+        (send! "\033[D\033[D\025kept\r")
+        (is (= "kept" (deref line 3000 :timeout)))))))
+
+(deftest a-key-pressed-as-the-request-appears-does-not-consent
+  (with-screen {}
+    (fn [{:keys [glass send!] :as app}]
+      (let [answer (future (glass/ask! glass host))]
+        (is (await! #(some? (:panel @(:state glass)))))
+        (send! "\033y")
+        (is (= :waiting (deref answer 500 :waiting)))
+        (send! "\033n")
+        (is (false? (deref answer 3000 :timeout)))
+        (is (not (str/includes? (shown app) "Alt+N")))))))
+
+(deftest a-grant-for-the-session-needs-an-action-that-allows-one
+  (with-screen {}
+    (fn [{:keys [send!] :as app}]
+      (let [answer (asking app {:cell "(+ 1 2)"})]
+        (send! "\033a")
+        (is (= :waiting (deref answer 200 :waiting)))
+        (send! "\033y")
+        (is (true? (deref answer 3000 :timeout))))
+      (let [answer (asking app host)]
+        ;; No prefix limits what a program such as echo at a path can do.
+        (send! "\033s")
+        (is (= :waiting (deref answer 200 :waiting)))
+        (send! "\033a")
+        (is (= :session (deref answer 3000 :timeout))))
+      (let [answer (asking app {:outside-sandbox ["gh" "pr" "create"]})]
+        (send! "\033s")
+        (is (= :wide (deref answer 3000 :timeout)))))))
+
+(deftest a-correction-ends-a-model-request-but-not-one-that-the-person-made
+  (with-screen {}
+    (fn [{:keys [glass send!] :as app}]
+      (let [answer (asking app {:cell "(+ 1 2)"})]
+        (glass/withdraw! glass :redirect)
+        (is (= :redirected (deref answer 3000 :timeout))))
+      (let [answer (asking app {:operator? true :GET "https://example.org/"})]
+        (glass/withdraw! glass :redirect)
+        (is (= :waiting (deref answer 200 :waiting)))
+        (send! "\033y")
+        (is (true? (deref answer 3000 :timeout)))))))
+
+(deftest live-rows-cannot-carry-terminal-controls
+  (with-screen {}
+    (fn [{:keys [glass sent]}]
+      (let [before (count (sent))]
+        (glass/frame! glass {:rows ["a\033]52;c;eA==\007b\033[?1049lc\033[1;1Hd \033[31mred"] :cursor [0 0] :dock 0})
+        (let [painted (subs (sent) before)]
+          (is (not (re-find #"\033\]|\033\[\?1049" painted)))
+          (is (re-find #"\033\[[0-9;]*31m" painted))))
+      (is (thrown? clojure.lang.ExceptionInfo (glass/frame! glass {:rows "text" :cursor nil}))))))
+
+(deftest a-request-during-a-selection-stays-readable-and-keeps-the-selected-text
+  (with-screen {}
+    (fn [{:keys [ui send!] :as app}]
+      (screen/append! (:screen ui) :styled (str/join "\n" (map #(str "entry " %) (range 30))))
+      (let [line (future (terminal/prompt! ui))]
+        (is (await! #(str/includes? (shown app) "entry 29")))
+        (send! (drag (at app "entry 27") (right (at app "entry 28") 7)))
+        (is (await! #(= ["entry 27" "entry 28"] (highlighted app))))
+        (let [answer (asking app {:cell "(spit \"a\" 1)"})]
+          (is (str/includes? (shown app) "(spit \"a\" 1)"))
+          (send! "\033c")
+          (is (await! #(= ["entry 27\nentry 28"] (copied app))))
+          (testing "the mouse still points at the row under it"
+            (send! "\033" (drag (at app "entry 28") (right (at app "entry 28") 4)))
+            (is (await! #(= ["entry"] (highlighted app)))))
+          (send! "\033n")
+          (is (false? (deref answer 3000 :timeout))))
+        (send! "\r")
+        (is (= "" (deref line 3000 :timeout)))))))
+
+(deftest the-way-to-recover-stays-in-front-of-requests
+  (with-screen {}
+    (fn [{:keys [glass send!] :as app}]
+      (let [recovered (promise)
+            glass (assoc glass :on-recover #(deliver recovered %))
+            answer (future (glass/ask! glass host))]
+        (is (await! #(str/includes? (shown app) "Alt+Y")))
+        (glass/offer-recovery! glass true)
+        (is (await! #(str/includes? (shown app) "Restart Parensail")))
+        (Thread/sleep 350)
+        (send! "\033y")
+        (is (= :waiting (deref answer 200 :waiting)) "the hidden request takes no key")
+        (glass/withdraw! glass :skip)
+        (is (await! #(realized? answer)))
+        (is (str/includes? (shown app) "Restart Parensail"))
+        (send! "b")
+        (is (= :release (deref recovered 3000 nil)))
+        (is (await! #(not (str/includes? (shown app) "Restart Parensail"))))))))
+
+(deftest inline-output-waits-while-a-request-is-open
+  (with-screen {:inline? true}
+    (fn [{:keys [glass send! sent] :as app}]
+      (let [answer (asking app host)]
+        (glass/print! glass "HTTP GET \"https://harmless.example\"")
+        (is (not (str/includes? (sent) "harmless")))
+        (is (str/includes? (shown app) "Run on host"))
+        (send! "\033n")
+        (is (false? (deref answer 3000 :timeout)))
+        (is (await! #(str/includes? (sent) "harmless")))))))
+
+(deftest leaving-restores-the-terminal-and-nothing-paints-afterwards
+  (with-screen {}
+    (fn [{:keys [ui glass read! sent]}]
+      (read! "one")
+      (glass/leave! glass)
+      (let [before (sent)]
+        (is (str/ends-with? before "\033[?1049l"))
+        (is (< (str/last-index-of before "\033[?1002h") (str/last-index-of before "\033[?1002l")))
+        (is (= 1 (count (re-seq #"\033\[\?1007s\033\[\?1007l" before)) (count (re-seq #"\033\[\?1007h\033\[\?1007r" before))))
+        (screen/append! (:screen ui) :styled "late output")
+        (screen/draw! ui nil {})
+        (glass/copy! glass "late copy")
+        (is (= before (sent)))))))
+
+(deftest only-a-paste-of-nothing-but-paths-and-one-key-ask-for-an-image
+  (let [asked (atom []) sent (atom [])
+        paste #(str "\033[200~" % "\033[201~")
+        typed (fn [on-attach & texts]
+                (reset! asked []) (reset! sent [])
+                (with-screen {:on-attach on-attach}
+                  (fn [{:keys [glass]}]
+                    (doseq [text texts] (glass/typed! (assoc glass :on-input #(swap! sent conj %)) text))))
+                (str/join @sent))
+        attach #(swap! asked conj %)]
+    (doseq [text ["Read this!\n\ny\n  indented \\path  " "" "\026\033y" "see /tmp/a.png" "/tmp/\033[200~x" "日本🔎"
+                  (str "/" (.repeat "x" 9000))]]
+      (testing (subs text 0 (min 20 (count text)))
+        (is (= (str "a" (paste text) "b") (typed nil "a" (paste text) "b") (typed attach (str "a" (paste text) "b"))))
+        (is (= (paste text) (typed attach "\033[200~" text "\033[201~")) "in more than one read")
+        (doseq [n (range 1 6)]
+          (is (= (str (paste text) "ok") (typed attach (str "\033[200~" text (subs "\033[201~" 0 n)) (subs "\033[201~" n) "ok"))
+              "One read can end within the mark that ends a paste."))
+        (is (empty? @asked))))
+    (is (= "ab" (typed attach (str "a" (paste "/tmp/my\\ shot.png ") "b"))))
+    (is (= [{:paths [["/tmp/my\\ shot.png"] ["/tmp/my shot.png"]] :text "/tmp/my\\ shot.png "}] @asked))
+    (is (= "ab" (typed attach "a\026b")))
+    (is (= [{:clipboard? true}] @asked))))
+
+(deftest deleting-a-label-removes-the-image-from-the-draft
+  (let [image {:image "one" :media-type "image/png" :width 40 :height 30}
+        other (assoc image :image "two")
+        sent (atom [])]
+    (reset! client/attachments {"[Image 1]" image "[Image 2]" other})
+    (try
+      (with-redefs [client/call! (fn [_ prompt _] (swap! sent conj prompt)) link/settle! (constantly nil)]
+        (with-screen {}
+          (fn [{:keys [ui read! send!] :as app}]
+            (let [submit (fn [& keys] (client/prompt! (apply read! keys)) (peek @sent))]
+              (is (= {:content "Compare [Image 1] with [Image 2]" :images [image other]}
+                     (submit "Compare \033[200~[Image 1]\033[201~ with [Image 2]")))
+              (is (= {:content "Compare  [Image 2]" :images [other]}
+                     (submit "Compare [Image 1]\177 [Image 2]")))
+              (is (= "Compare [Image 1" (submit "Compare [Image 1]\033[D\033[3~")))
+              (is (= "plain [Image 9" (submit "plain [Image 9]\177")))
+              (terminal/echo! ui "Look at [Image 1]")
+              (let [line (future (terminal/prompt! ui))]
+                (is (await! #(str/includes? (shown app) "▣ [Image 1] PNG 40×30")))
+                (send! "\r")
+                (is (= "" (deref line 3000 :timeout))))))))
+      (finally (reset! client/attachments {})))))
+
+(deftest the-terminals-answer-about-its-colors-is-never-input-or-a-sign-of-the-person
+  (with-screen {}
+    (fn [{:keys [glass ui send!]}]
+      (let [reported (promise)
+            glass (assoc glass :color? true :on-colors #(deliver reported %))
+            line (future (terminal/prompt! ui))]
+        (is (nil? (glass/colors glass)))
+        (glass/typed! glass "\033]10;rgb:abab/b2b2/bfbf\033\\\033]11;rgb:28/2c/34\007")
+        (is (= {:fg 0xabb2bf :bg 0x282c34} (deref reported 1000 nil) (glass/colors glass)))
+        (is (not (glass/recent-key? glass)))
+        (glass/typed! glass "\033]11;rgb:zz/2c/34\007")
+        (send! "\033[200~\033]11;rgb:00/00/00\007\033[201~kept\r")
+        (is (str/ends-with? (deref line 3000 "timeout") "kept"))
+        (is (= 0x282c34 (:bg (glass/colors glass))) "a paste cannot set colors")))))
+
+(deftest trees-and-table-rules-keep-their-lines-on-the-terminal
+  (with-screen {}
+    (fn [{:keys [ui read!] :as app}]
+      (screen/append! (:screen ui) :reply "```\n├── src\n│   └── a.clj\n```\n\n| a |\n|---|\n| 1 |\n\n> quoted")
+      (read! "")
+      (doseq [text ["├── src" "│   └── a.clj" "│ quoted"]]
+        (is (str/includes? (shown app) text)))
+      (is (re-find #"(?m)^  ─$" (shown app))))))

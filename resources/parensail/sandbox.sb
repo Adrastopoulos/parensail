@@ -1,0 +1,22 @@
+(version 1)
+(deny default)
+(allow process-exec process-fork sysctl-read)
+; A file that cannot be read must look missing. Otherwise the Clojure CLI trusts a
+; classpath that the host cached, although the sandbox cannot open its libraries.
+(allow file-read-metadata (require-not (vnode-type REGULAR-FILE)))
+; dyld opens the root directory while locating its shared cache.
+(allow file-read-data (literal "/"))
+(allow signal (target self))
+(allow mach-lookup (global-name "com.apple.system.logger")
+                   (global-name "com.apple.system.notification_center"))
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin")
+       (subpath "/sbin") (subpath "/private/var/db/timezone")
+       ; Installed programs, without Homebrew's configuration and service data.
+       (subpath "/opt/homebrew/bin") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/opt")
+       (subpath "/opt/homebrew/lib") (subpath "/opt/homebrew/share") (subpath "/opt/homebrew/Frameworks")
+       (literal "/private/etc/localtime") (literal "/dev/random")
+       (literal "/dev/urandom") (subpath (param "JDK")))
+(allow file-read* file-write* (literal "/dev/null"))
+(allow file-read* (subpath (param "WORKSPACE")))
+(if (string=? (param "ACCESS") "write")
+    (allow file-write* (subpath (param "WORKSPACE"))))

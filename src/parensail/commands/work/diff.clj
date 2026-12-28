@@ -1,0 +1,13 @@
+(ns parensail.commands.work.diff
+  (:require [clojure.string :as str]
+            [parensail.client :as client]
+            [parensail.terminal :as term]))
+
+(def command
+  {:args "[\"path\"]" :help "Show tracked edits and new files, or inspect one file"
+   :run (fn [_ & [path]] (client/diff path))
+   :show (fn [{:keys [ui]} {:keys [patch untracked]}]
+           (when (and (str/blank? patch) (empty? untracked)) (term/note! ui "No changes."))
+           (when (seq patch) (term/diff! ui patch))
+           (doseq [file (take 30 untracked)] (term/trace! ui "  new  " file :good))
+           (when (> (count untracked) 30) (term/note! ui (str "… " (- (count untracked) 30) " more"))))})

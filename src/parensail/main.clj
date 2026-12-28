@@ -1,0 +1,311 @@
+(ns parensail.main
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [parensail.commands :as commands]
+            [parensail.config :as config]
+            [parensail.duration :as duration]
+            [parensail.history :as history]
+            [parensail.image :as image]
+            [parensail.media :as media]
+            [parensail.provider :as provider]
+            [parensail.sandbox :as sandbox]
+            [parensail.server :as server]
+            [parensail.session :as session]
+            [parensail.sessions :as sessions]
+            [parensail.terminal :as term]
+            [parensail.workspace :as workspace])
+  (:import [org.jline.terminal TerminalBuilder]))
+
+(def ^:private usage
+  "Usage: parensail [options] [PROMPT]
+       parensail --resume [ID] | --sessions | --repl | --eval FORM | --acp
+
+Interactive work runs in the workspace sandbox. Host operations require consent.
+Piped text is one prompt and cannot answer a permission request.
+In scripts only the final answer goes to stdout. --verbose sends cells and results to stderr.
+For an exact calculation the agent can return a checked string directly. Your
+cell and host permissions apply before it runs, as for any other action.
+
+  -C, --workspace DIR   Work in DIR instead of the launch directory
+  --model ID            Select a model; --models lists available IDs
+  --provider NAME       Select a configured endpoint
+  --effort LEVEL        Set reasoning effort
+  --resume [ID]         Resume any ID here; no ID selects the latest local chat
+  --sessions            List saved chats across directories
+  --no-history          Keep this conversation in memory only
+  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
+  --auto                No prompts. Run workspace cells; block ungranted host actions.
+  --full                Run host commands and tools with your account. Personal policy
+                        still applies; sign-ins and sensitive pushes need confirmation.
+                        Keep it on with :full true in the settings file.
+  --read PATH           Also mount a file or directory read-only (repeatable)
+  --tool FILE           Add a trusted executable to the workspace PATH (repeatable)
+  --read-only           Block writes and disable host operations
+  --ask                 Confirm every model-generated cell
+  --yes                 Run sandboxed cells in scripts without prompting
+  --allow-command EDN   Preapprove one exact host/run argument vector (repeatable)
+  --allow-search        Allow web searches for this invocation, not URL reads or other tools
+  --clean               Ignore saved live changes and run the release as installed
+  --inline              Keep interactive output in normal terminal scrollback
+  --mouse               Capture wheel and drag in fullscreen instead of native selection
+  --trace MODE          Interactive cell detail: quiet, compact (default), full
+  --image FILE          Attach a PNG, JPEG, GIF or WebP image to PROMPT (repeatable)
+  --verbose             Full cells and results; scripts send them to stderr
+  --repl                Open a sandboxed Clojure REPL without a model
+  --eval FORM           Evaluate one cell and exit
+  --acp                 Serve an Agent Client Protocol client over stdio
+  --config FILE         Read trusted EDN settings (default ~/.config/parensail/config.edn)
+
+Starting in your home directory or above opens a private scratch folder instead.
+Files there persist. (cd \"dir\") keeps the conversation and resets the worker and grants.
+Explicit --resume ID and (resume \"id\") keep the current directory; use -C to choose it.
+In a prompt, @src/file or @\"a file.txt\" attaches up to four exact workspace
+files, each up to 4 KiB and 100 lines. Plain names do not attach. Snapshots stay
+with saved chats. Hidden paths, links, likely credential files, binary data, --ask,
+piped input and modified live code do not get automatic previews.
+A line that starts with ( runs as Clojure in the REPL that the agent uses. The functions
+that control Parensail are there too, and (help) lists them. Your definitions stay in this REPL.
+Use (new-chat) for an empty conversation. (history \"id\") reads a saved chat without switching.
+Ask Parensail to change itself: its agent loop, commands and terminal are live code.
+(live) shows the changes. (live :save) keeps them for later sessions, (live :undo) removes
+the last one and (live :reset) returns to the release. (self/source name) shows any code.
+
+Set PARENSAIL_BASE_URL (including API version path), PARENSAIL_MODEL and, if needed,
+PARENSAIL_API_KEY and PARENSAIL_PROTOCOL (openai-chat, openai-responses or anthropic-messages).
+
+Example config.edn:
+{:provider :local :model \"model-id\"
+ :providers {:local {:protocol :openai-chat :base-url \"http://localhost:8000/v1\"}}
+ :web true :commands true :agents true}
+
+A profile can set :api-key-env to the name of a credential variable.
+Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
+catalog omits the window. The terminal shows reported input, not an estimate.
+:web true enables direct reads by approval and Exa search over MCP (keyless quota).
+Use (open \"url\") to read a page without searching. To use your own Exa quota, set
+:web {:api-key-env \"EXA_API_KEY\"}. Only the approved search provider receives that key.
+Use :web {:search false} for reads only, or :web {:search {:server :name :tool \"search\"}}
+for an existing MCP tool accepting {:query text}. (web/search \"words\") sends your query;
+(web :on) allows agent searches until reset. Never include confidential terms in queries.
+Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
+:mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
+(login) lists sign-ins. (login \"name\") opens the browser and (logout \"name\") forgets
+one. Sign-ins stay in private files, or in memory with --no-history. Servers without
+automatic registration take :oauth {:client-id \"…\" :client-secret-env \"NAME\"
+:scope \"a b\" :port 3000}, and :redirect-uri if fixed. :headers maps each HTTP
+header to a trusted shell command that prints its value. :enabled false skips a server.
+:mcp-file names a trusted JSON file with mcpServers (absolute or ~/ path). It runs
+stdio servers and !command headers on the host. Entries in :mcp take precedence.
+(mcp/tools server) and (mcp/tools server name) share the catalog until reset,
+reconnection or a server change. (mcp/tools server {:refresh true}) reloads it.
+Alt+A on a discovery request allows listing that server, not calling its tools.
+Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
+An approval can also cover a tool, a server or a command such as gh pr create.
+(permissions) lists them, and (permissions :keep) saves them for this project.
+Commits, branches and pushes of new commits to a task branch need no approval.
+:home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
+hooks in the sandbox may read. They find them at the same place in their own home.
+Memory keeps facts about each project on this computer: (memory) shows them, and
+:memory false turns it off. To share memory with other tools, name an MCP server:
+:memory {:shared {:type :hindsight :server :name}}
+It then receives your prompts and the answers, but no tool results.
+:agents {:limit 8} sets how many agents can run at a time.
+(file/view) shows the workspace with bounded previews of small files, samples
+of large files and up to four immediate subfolders. (file/view \"a\" \"b\") shows
+only the named files or folders. (file/lines path start end) reads a range.
+These reads happen only on request, inside the workspace sandbox.
+(sh! command & args) returns stdout and stops the cell on failure. The worker
+loads clojure.data.json as json. Use (json/read-str text) for JSON strings.
+(file/edit {\"a\" [[\"old\" \"new\"]] \"b\" [[\"was\" \"now\"]]}) checks all matches before
+writing. Files are replaced individually. A concurrent edit can stop a later write.
+In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
+unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
+The agent resumes on completion. (jobs) lists jobs, (jobs \"id\") shows output and
+(stop-job \"id\") stops one. (stop), changing workspace and leaving the chat stop jobs.
+:init-file names a sandboxed prelude next to config.edn. The first model request,
+(tools) or evaluation loads it. Opening or resuming a session does not run it.
+:executables lists additional absolute or ~/ tool paths. Only the named files are
+readable, not siblings or private libraries. System commands take precedence.
+Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
+Parensail configuration directory). By default ~/.agents/skills is also searched;
+setting :guidance-dir explicitly replaces both user locations. Workspace guidance
+lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
+skill bodies load on demand. Only descriptions enter the initial skill catalog.
+Rules live in rules/NAME.md alongside skills. (rules) lists them. YAML front matter:
+alwaysApply: true adds instructions, description lists a rule for (rule/load name),
+and condition (a regular expression or list, personal files only) holds a matching
+cell once, so the model reads the rule before acting.
+:policy-file names trusted Clojure beside config.edn. Its last form returns a
+function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
+Return a reason to refuse an action, or nil. This checks command helpers and
+workspace grants, not arbitrary code. Full access is not a sandbox.
+:tool-history-chars overrides the tool history limit. Default: one character per
+known context token, up to 131072 characters, or 65536 when the window is unknown.
+This limits retained text, not tokens. An image counts as 6400 characters. The latest exchange always stays intact.
+:answer-history-chars (16384) limits earlier answers, in addition to the latest.
+Use (context) to see omissions and (recall \"text\") to search the full conversation.
+Code navigation uses installed language servers. Use (code/references path line \"name\"),
+code/definition or code/implementations with 1-based lines. Add 2 for the second
+occurrence. (code/symbols \"Order\" [path]), (code/outline path) and (code/problems path)
+search declarations and diagnostics. A :note flags incomplete results. Page with {:from n}.
+TypeScript, Python, Go and Clojure run offline. Kotlin and Rust ask to run on the host
+because their builds need your account. Override commands or add a server with
+:language-servers {:clojure {:command [\"/path/clojure-lsp\"] :extensions [\"clj\"]}}.
+:command-timeout-seconds optionally bounds project/run and host/run commands.
+Saved sessions include prompts and tool results in local plaintext. Use --no-history
+for sensitive work. Resuming restores the conversation, not live variables or grants.")
+
+(defn- parse [args]
+  (loop [[arg value & more :as args] args, opts {}]
+    (case arg
+      nil opts
+      ("--help" "-h") {:action :help}
+      ("--models" "--repl" "--sessions" "--acp")
+      (do (when (:action opts) (throw (ex-info "Select one mode." {})))
+          (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
+      "--read-only" (recur (next args) (assoc opts :read-only? true))
+      ("--yes" "--ask" "--auto" "--full" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
+      (recur (next args) (assoc opts (keyword (subs arg 2)) true))
+      "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
+                   (recur (next args) (assoc opts :resume :latest))
+                   (recur more (assoc opts :resume value)))
+      ("-C" "--workspace" "--config" "--provider" "--model" "--effort" "--eval" "--persist" "--read" "--tool" "--allow-command" "--trace" "--image")
+      (do (when (or (str/blank? value) (= value "-C") (str/starts-with? value "--"))
+            (throw (ex-info (str "Expected a value after " arg) {})))
+          (recur more (case arg
+                        ("--workspace" "-C") (assoc opts :directory value)
+                        "--persist" (assoc opts :budget (duration/parse value))
+                        "--allow-command" (update opts :allowed-commands (fnil conj []) (edn/read-string value))
+                        "--image" (update opts :image-files (fnil conj []) value)
+                        "--read" (update opts :read-paths (fnil conj []) value)
+                        "--tool" (update opts :executables (fnil conj []) value)
+                        (assoc opts (keyword (subs arg 2)) value))))
+      (if (str/starts-with? arg "-")
+        (throw (ex-info (str "Unknown option: " arg) {}))
+        (assoc opts :prompt (str/join " " args))))))
+
+(defn- approve-once [tty? action]
+  (when tty?
+    (binding [*out* *err*]
+      (println (term/display (pr-str action)))
+      (print "Allow once? [y/N] ") (flush))
+    (= "y" (read-line))))
+
+(defn- script [{:keys [eval prompt budget verbose tty? image-files] :as settings} render!]
+  (let [images (mapv #(media/read-file (workspace/resolve-path (System/getProperty "parensail.workspace" ".") %)) image-files)
+        events (fn [{:keys [type text code title]}]
+                 (when (and render! (not= :delta type)) (render! nil))
+                 (case type
+                   ;; The same response can contain a progress sentence and a
+                   ;; tool call. Stream on a terminal; scripts get the final message below.
+                   :delta (when render! (render! text))
+                   :notice (term/message! nil text)
+                   :cell (cond verbose (term/message! nil code)
+                               (and render! title (not= "quiet" (:trace settings)))
+                               (term/message! nil (str "  " title)))
+                   :result (when verbose (term/message! nil text))
+                   nil))
+        live (when (:connection settings) (image/open settings))
+        session (session/open-session
+                 (assoc settings :image live :event! events :interactive? tty?
+                        :approve (partial approve-once (and tty? (not budget)))
+                        :yes (or (:yes settings) (and budget (not (:ask settings))))))]
+    (try
+      (cond
+        eval (println (term/display (session/evaluate! session eval true)))
+        prompt (do (session/prompt! session
+                                    (if (seq images)
+                                      {:content prompt :images (mapv #(media/add! (:own (:images session)) %) images)}
+                                      prompt)
+                                    budget)
+                   (when-not render!
+                     (let [text (term/display (:content (peek (:messages @(:state session)))))]
+                       (print text)
+                       (when-not (str/ends-with? text "\n") (println))
+                       (flush))))
+        :else (doseq [line (take-while #(and % (not= "(exit)" (second (commands/parse %)))) (repeatedly read-line))
+                      :when (not (str/blank? line))]
+                (println (term/display (session/evaluate! session line)))))
+      (finally
+        ((:close! session))
+        (image/close! live)
+        (when render! (render! nil))))))
+
+(defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
+  (when (or (> (count (filter some? [action eval prompt])) 1)
+            (and image-files (or action eval))
+            (and resume (or action eval no-history)) (and ask (or yes auto full budget))
+            (and full (or auto (:read-only? opts)))
+            (and (:allow-search opts) (:read-only? opts))
+            (and (:inline opts) (:mouse opts))
+            (and no-history (= action :sessions)))
+    (throw (ex-info "Incompatible options. See parensail --help." {})))
+  (let [env #(System/getenv %)
+        cwd (System/getProperty "parensail.workspace" ".")
+        location (when-not (#{:help :models :acp} action) (workspace/start cwd (:directory opts)))
+        config (config/settings (config/read-config (:config opts)) opts env)
+        direct? (or eval (= action :repl))
+        tty? (boolean (some-> (System/console) .isTerminal))
+        interactive? (and tty? (not prompt) (not eval))
+        settings (assoc (merge {:memory true} config opts location) :tty? tty? :global-resume? (not= action :acp)
+                        :file-mentions? (and (not action) (boolean (or prompt tty?)))
+                        :save? (and (not direct?) (not no-history) (or resume interactive? budget))
+                        :configured-executables (:executables config)
+                        :executables (into (or (:executables config) []) (:executables opts))
+                        :allowed-commands (:allowed-commands opts))
+        settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
+    (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
+      (throw (ex-info "Enable search with :web true or a named search provider first." {})))
+    (when (and image-files interactive?)
+      (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
+    (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
+      (throw (ex-info "Choose quiet, compact or full for --trace." {})))
+    (if (= action :sessions)
+      (println (term/display (sessions/listing (history/all-recent settings))))
+      (let [connection (when-not direct? (provider/connect (config/connection-options config env)))
+            settings (assoc settings :connection connection)]
+        (cond
+          (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
+          (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
+                           (fn [options]
+                             (let [live (image/open settings)
+                                   options (merge settings {:interactive? true :save? (not no-history) :image live} options)
+                                   session (try (session/open-session options)
+                                                (catch Throwable e (image/close! live) (throw e)))]
+                               (assoc session
+                                      :prompt! (fn [& args]
+                                                 (image/person-present! live)
+                                                 (apply (:prompt! session) args))
+                                      :close! #(try ((:close! session)) (finally (image/close! live))))))
+                           :no-history no-history :fork? true
+                           :list-sessions (fn [dir]
+                                            (let [folder (if dir (sandbox/workspace dir)
+                                                             (:workspace (workspace/start cwd (:directory opts))))]
+                                              (map #(assoc % :cwd folder)
+                                                   (history/recent (assoc settings :workspace folder))))))
+          interactive? (let [outcome (server/run settings)]
+                         (if (= :reload outcome) outcome (when outcome (println outcome))))
+          (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
+                              (script settings (term/stdout-stream tty)))
+          (or prompt direct?) (script settings nil)
+          :else (let [text (slurp *in*)]
+                  (when-not (str/blank? text) (script (assoc settings :prompt text) nil))))))))
+
+(defn -main [& args]
+  (try
+    (let [opts (parse args)
+          restart (System/getProperty "parensail.resume")]
+      (cond
+        (= :help (:action opts)) (println usage)
+        (= :reload (run (if (seq restart)
+                          (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
+                          opts)))
+        (System/exit 75)))
+    (catch InterruptedException _
+      (binding [*out* *err*] (println "Stopped."))
+      (System/exit 130))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "parensail:" (term/display (or (ex-message e) (.getSimpleName (class e))))))
+      (System/exit 1))
+    (finally (shutdown-agents))))
