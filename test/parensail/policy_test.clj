@@ -36,7 +36,7 @@
         (try
           (doseq [mode [:workspace :full :auto :ask]]
             (permissions/change! (:policy s) mode)
-            (doseq [code ["(sh \"touch forbidden\")" "(sh/sh \"touch\" (str \"for\" \"bidden\"))"
+            (doseq [code ["(sh \"touch forbidden\")" "(sh! \"touch forbidden\")" "(sh/sh \"touch\" (str \"for\" \"bidden\"))"
                           "(project/run \"touch\" \"forbidden\")" "(host/run \"touch\" \"forbidden\")"
                           "(host/run \"printf 1 > forbidden\")" "(job/start \"touch forbidden\")"
                           "(job/start \"touch forbidden\" {:host true})"]]

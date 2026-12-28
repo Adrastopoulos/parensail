@@ -1,5 +1,6 @@
 (ns parensail.repl.worker
-  (:require [clojure.main :as main]
+  (:require [clojure.data.json]
+            [clojure.main :as main]
             [clojure.string :as str]
             [clojure.walk :as walk]
             [parensail.repl.files :as files]
@@ -28,8 +29,9 @@
          (when (< -1 remaining length) (.append buffer "\n[output truncated]")))))))
 
 (def ^:private local-names
-  (into {shell/sh "sh"} (for [[n v] (ns-publics 'parensail.repl.files) :when (fn? @v)]
-                          [@v (str "file/" n)])))
+  (into {shell/sh "sh" shell/sh! "sh!"}
+        (for [[n v] (ns-publics 'parensail.repl.files) :when (fn? @v)]
+          [@v (str "file/" n)])))
 
 (defn- argument
   "What an argument is called on the host. JSON encodes a symbol by its name
@@ -109,7 +111,8 @@
       (alias 'str 'clojure.string)
       (alias 'io 'clojure.java.io)
       (alias 'sh 'parensail.repl.shell)
-      (refer 'parensail.repl.shell :only '[sh])
+      (alias 'json 'clojure.data.json)
+      (refer 'parensail.repl.shell :only '[sh sh!])
       (install! in out operations)
       (main/repl :prompt (constantly nil)
                  :read (fn [_ exit] (try (wire/receive! in) (catch EOFException _ exit)))

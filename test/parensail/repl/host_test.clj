@@ -35,6 +35,13 @@
       (finally
         (doseq [f (reverse (file-seq root))] (io/delete-file f))))))
 
+(deftest a-failed-command-cannot-publish-its-partial-output-as-the-answer
+  (with-open [worker (repl/start "." {:read-only? true})]
+    (let [cell #(repl/evaluate worker %)]
+      (is (= "9" (cell "(apply + (json/read-str (sh! \"printf\" \"[2,3,4]\")))")))
+      (is (str/includes? (cell "(sh! \"printf 42; echo incomplete >&2; exit 4\") (def published 42)") "exited 4: incomplete"))
+      (is (= "nil" (cell "(resolve 'published)"))))))
+
 (deftest offered-operations-are-discoverable-under-the-names-that-call-them
   (let [calls (atom [])
         operation (fn [usage f] {:usage usage :invoke (fn [& args] (swap! calls conj (vec args)) (apply f args))})

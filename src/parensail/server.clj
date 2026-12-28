@@ -184,6 +184,7 @@
                 (let [budget (when seconds (Duration/ofSeconds seconds))]
                   (if budget (session/prompt! (session) text budget) ((:prompt! (session)) text))
                   nil))
+      :attach-files (fn [prompt] (session/attach-files (session) prompt))
       :evaluate (fn [code]
                   (when (= :ask (:mode @(:policy (session)))) (confirm! server (str "Evaluate in workspace:\n" code)))
                   (session/evaluate! (session) code))
@@ -338,7 +339,7 @@
               :finished finished :notes notes :started (atom false)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
         live (image/open settings
-                         {:calls (into {} (for [op [:prompt :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
+                         {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
                                                     :add-read :open-page :search :switch :move :chats :find-chat :read-chat :diff :find
                                                     :memories :forget-memory :logins :login :logout
                                                     :candidates :git-status :directories :catalog :runtime :reloadable :cancel-work

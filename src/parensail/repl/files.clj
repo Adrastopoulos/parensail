@@ -2,6 +2,7 @@
   "Text changes inside the worker. Only bounded previews cross the process boundary."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.mention :as mention]
             [parensail.repl.changes :as review])
   (:import [java.nio.file Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]))
@@ -192,9 +193,8 @@
                 (Files/isRegularFile child no-links)
                 (let [size (Files/size child)]
                   (println name (str size "B"))
-                  (when (and inspect? (<= size 4096)
-                             (not (re-find #"(?i)(?:^id_|secret|credential|password|token|^auth\.|\.(pem|key|p12|pfx|jks)$|\.env\b)" name)))
-                    (excerpt! child 50)))
+                  (when (and inspect? (<= size 4096) (not (mention/private-name? name)))
+                    (excerpt! child 100)))
                 :else (println name "[skipped]"))))
       (when (> (count children) 64) (println "[more entries]")))))
 
@@ -270,16 +270,30 @@
                      0 edits)]
     (str (.append out text (int tail) (.length text)))))
 
+(defn- prepare-edit [path pairs]
+  (when-not (and (sequential? pairs) (seq pairs))
+    (throw (ex-info "Supply one or more [old replacement] pairs." {})))
+  (let [file (target path)
+        text (Files/readString file)
+        edits (sort-by first (map #(locate path text %) pairs))]
+    [file text (replace-all text edits) edits]))
+
+(defn- apply-edit! [[file original updated replacements]]
+  (commit! file original updated replacements))
+
 (defn edit
-  "Replace unique non-overlapping literals against one original workspace file."
+  "Replace unique, non-overlapping literals. A map of paths to pairs checks
+  every file against its original before any write. Each file is then committed
+  separately, with a fresh check for intervening changes."
+  ([by-file]
+   (when-not (and (map? by-file) (seq by-file))
+     (throw (ex-info "Supply a map of paths to [old replacement] pairs." {})))
+   (let [plans (mapv (fn [[path pairs]] (prepare-edit path pairs)) by-file)]
+     (when-not (apply distinct? (map first plans))
+       (throw (ex-info "Group replacements for the same file under one path." {})))
+     (mapv apply-edit! plans)))
   ([path old replacement] (edit path [[old replacement]]))
-  ([path pairs]
-   (when-not (and (sequential? pairs) (seq pairs))
-     (throw (ex-info "Supply one or more [old replacement] pairs." {})))
-   (let [file (target path)
-         text (Files/readString file)
-         edits (sort-by first (map #(locate path text %) pairs))]
-     (commit! file text (replace-all text edits) edits))))
+  ([path pairs] (apply-edit! (prepare-edit path pairs))))
 
 (defn write
   "Replace or create a workspace text file."

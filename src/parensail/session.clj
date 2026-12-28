@@ -22,6 +22,7 @@
             [parensail.mcp :as mcp]
             [parensail.media :as media]
             [parensail.memory :as memory]
+            [parensail.mention :as mention]
             [parensail.permissions :as permissions]
             [parensail.policy :as policy]
             [parensail.project :as project]
@@ -202,6 +203,17 @@
       (image/run-turn! live params messages prompt)
       (agent/run params messages prompt))))
 
+(defn attach-files
+  "Resolve only a new terminal draft or explicit CLI argument. Never parse
+  history, tool results or an editor's embedded resources as file requests."
+  [{:keys [settings policy event!]} prompt]
+  (let [text (if (string? prompt) prompt (:content prompt))]
+    (if-let [previews (when (and (:file-mentions? settings) (not= :ask (:mode @policy))
+                                 (not (some-> (:image settings) image/modified?)))
+                        (mention/previews (:workspace settings) text event!))]
+      (assoc (attachment/content prompt) :file-preview previews)
+      prompt)))
+
 (defn- turn! [{:keys [event! state settings operations paths cancel-work! images] :as session} prompt]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
@@ -241,7 +253,7 @@
     (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true :running-effort (or effort "default")})
     (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
           context (recalled! session found)
-          prompt (if context (assoc sent :context context) prompt)
+          prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
           completed (try (run-turn! session params messages prompt)
@@ -256,6 +268,10 @@
       (try (checkpoint! session {:messages (subvec completed 1) :interrupted? false :pending nil :pending-images nil
                                  :restarted? false})
            (catch Exception e (give-again!) (throw e)))
+      ;; Computed answers have no provider stream. Deliver once, after the
+      ;; same checkpoint as an ordinary final answer.
+      (when (::agent/computed (peek completed))
+        (event! {:type :delta :text (:content (peek completed))}))
       (delegate/tidy! (:workspace settings) (:jobs session))
       (when-let [memory (:memory session)]
         (memory/completed! memory (subvec completed (min (count completed) (inc (count messages)))))))))
@@ -301,18 +317,19 @@
 (def ^:private worker-functions
   "Functions that a worker defines itself, without a request to the host."
   {"file/changes" {:usage "(file/changes) or (file/changes path) review this REPL’s helper writes"}
-   "file/edit" {:usage "(file/edit path old new) or (file/edit path [[old new] ...])"}
+   "file/edit" {:usage "(file/edit path old new), (file/edit path [[old new] ...]) or (file/edit {path [[old new] ...] ...}) checks all matches before writing"}
    "file/image" {:usage "(file/image path) attaches a PNG, JPEG, GIF or WebP file to this result, so that you can see it"}
    "file/lines" {:usage "(file/lines path first last) numbered lines, up to 100"}
    "file/view" {:usage "(file/view path ...) print numbered file previews. A folder shows its visible entries with previews for small text files. Use file/lines for more."}
    "file/write" {:usage "(file/write path text) replace or create a file"}
-   "sh" {:usage "(sh \"git status | head\") runs a shell line, (sh \"git\" \"log\" \"-3\" :dir \"x\") exact arguments. Returns :exit, :out, :err."}})
+   "sh" {:usage "(sh \"git status | head\") runs a shell line, (sh \"git\" \"log\" \"-3\" :dir \"x\") exact arguments. Returns :exit, :out, :err."}
+   "sh!" {:usage "(sh! command & args) like sh but returns stdout and throws on nonzero exit."}})
 
 (defn functions
   "The built-in REPL functions of this session by name, each with its :usage."
   [{:keys [operations settings]}]
   (-> (sorted-map)
-      (into (if (:read-only? settings) (select-keys worker-functions ["file/image" "file/lines" "file/view" "sh"]) worker-functions))
+      (into (if (:read-only? settings) (select-keys worker-functions ["file/image" "file/lines" "file/view" "sh" "sh!"]) worker-functions))
       (into operations)))
 
 (defn capabilities

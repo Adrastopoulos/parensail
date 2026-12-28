@@ -98,6 +98,15 @@
 
 (defn- answer [text] {:role "assistant" :content text})
 
+(deftest preview-eviction-keeps-the-persons-original-words-and-the-current-file
+  (let [history [{:role "user" :content "first @input" :file-preview "old snapshot"}
+                 (answer "Done")
+                 {:role "user" :content "now @input" :file-preview "new snapshot"}]
+        sent (:messages (context/project history 13))]
+    (is (= ["first @input" "now @input"] (mapv :content (filter #(= "user" (:role %)) sent))))
+    (is (= ["new snapshot"] (vec (keep :file-preview sent))))
+    (is (= ["old snapshot" "new snapshot"] (vec (keep :file-preview history))))))
+
 (deftest whole-answers-use-utf16-and-prefer-recent-evidence
   (let [goal {:role "user" :content "Find the failure."}
         correction {:role "user" :content "Actually, only inspect."}

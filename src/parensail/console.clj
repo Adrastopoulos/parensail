@@ -209,7 +209,11 @@
 (defn size! [{:keys [cols rows]}] (when-let [{:keys [ui]} @app] (term/resize! ui cols rows)))
 (defn paused! [on?] (when-let [app @app] (interaction/pause! app on?)))
 (defn changed! [] (when-let [{:keys [ui]} @app] (term/refresh! ui)))
-(defn steer! [] (when-let [app @app] (interaction/steer! app)))
+(defn steer! []
+  (when-let [prompt (some-> @app interaction/steer!)]
+    (if (str/includes? (if (string? prompt) prompt (:content prompt)) "@")
+      (client/call! :attach-files prompt)
+      prompt)))
 
 (defn redefined!
   "Applies a new definition to what already runs: the keys and the screen."

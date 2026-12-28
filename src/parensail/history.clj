@@ -268,7 +268,7 @@
     (not-empty (cond-> short (not= short text) (str "…")))))
 
 (defn- message [{:keys [tool_calls] :as message}]
-  (cond-> (select-keys message [:role :content :images :context :tool_call_id :skipped?])
+  (cond-> (select-keys message [:role :content :images :context :file-preview :tool_call_id :skipped?])
     (seq tool_calls)
     (assoc :tool_calls (mapv #(update (select-keys % [:id :type :function])
                                       :function select-keys [:name :arguments])

@@ -23,6 +23,8 @@
 Interactive work runs in the workspace sandbox. Host operations require consent.
 Piped text is one prompt and cannot answer a permission request.
 In scripts only the final answer goes to stdout. --verbose sends cells and results to stderr.
+For an exact calculation the agent can return a checked string directly. Your
+cell and host permissions apply before it runs, as for any other action.
 
   -C, --workspace DIR   Work in DIR instead of the launch directory
   --model ID            Select a model; --models lists available IDs
@@ -57,6 +59,10 @@ In scripts only the final answer goes to stdout. --verbose sends cells and resul
 Starting in your home directory or above opens a private scratch folder instead.
 Files there persist. /cd DIR keeps the conversation and resets the worker and grants.
 Explicit --resume ID and /resume ID keep the current directory; use -C to choose it.
+In a prompt, @src/file or @\"a file.txt\" attaches up to four exact workspace
+files, each up to 4 KiB and 100 lines. Plain names do not attach. Snapshots stay
+with saved chats. Hidden paths, links, likely credential files, binary data, --ask,
+piped input and modified live code do not get automatic previews.
 Use /new for an empty conversation. /history ID reads a saved chat without switching.
 Ask Parensail to change itself: its agent loop, commands and terminal are live code.
 /live shows the changes. /live save keeps them for later sessions, /live undo removes
@@ -105,6 +111,10 @@ It then receives your prompts and the answers, but no tool results.
 (file/view \"a\" \"b\") prints numbered file previews. Give a directory for its
 visible entries and previews of small text files. (file/lines path start end)
 reads a range. File and directory reads happen inside the workspace sandbox.
+(sh! command & args) returns stdout and stops the cell on failure. The worker
+loads clojure.data.json as json. Use (json/read-str text) for JSON strings.
+(file/edit {\"a\" [[\"old\" \"new\"]] \"b\" [[\"was\" \"now\"]]}) checks all matches before
+writing. Files are replaced individually. A concurrent edit can stop a later write.
 In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
 unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
 The agent resumes on completion. /jobs lists jobs, /jobs ID shows output and
@@ -235,6 +245,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         tty? (boolean (some-> (System/console) .isTerminal))
         interactive? (and tty? (not prompt) (not eval))
         settings (assoc (merge {:memory true} config opts location) :tty? tty? :global-resume? (not= action :acp)
+                        :file-mentions? (and (not action) (boolean (or prompt tty?)))
                         :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
                         :executables (into (or (:executables config) []) (:executables opts))

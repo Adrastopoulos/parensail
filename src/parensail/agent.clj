@@ -61,25 +61,41 @@
   {:name "repl"
    :description (str "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
                      (when (contains? functions "file/view")
-                       "\n(file/view \"a\" \"b\") prints numbered files. (file/view \".\") previews a small folder in one call. (sh \"shell line\") returns :exit :out :err.")
+                       "\n(file/view \"a\" \"b\") prints numbered files. (file/view \".\" \"src\") previews small folders in one call, including file sizes.")
+                     (when (contains? functions "sh!")
+                       (str "\n(sh! \"shell line\") returns stdout, throws on nonzero exit. sh returns :exit :out :err. Use json/read-str for JSON."
+                            " For CSV and other formats use (sh! \"python3\" \"-c\" script) with the standard library."))
                      (when (contains? functions "file/edit")
-                       "\n(file/edit path old new) replaces one exact match, (file/write path text) writes a file. Both show the user a diff.")
+                       "\nUse (file/edit path old new) for one exact replacement or (file/edit {path [[old new] ...] ...}) for related edits. Previews are automatic. Only use file/write for a file you intend to create or fully replace.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
                      (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
-   :parameters {:type "object" :required ["title" "code"] :additionalProperties false
+   :parameters {:type "object" :required ["title" "code" "final"] :additionalProperties false
                 :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
+                             :final {:type "boolean" :description (str "True for an exact, checked result. Return the answer string, print nothing, throw on failure. "
+                                                                       "False to inspect the result before answering.")}
                              :code {:type "string"}}}})
+
+(defn- computed-answer [{:keys [content images context]}]
+  ;; A string value is printed with quotes. Require exactly that one value:
+  ;; diagnostic output, truncation, held cells and exceptions need another look.
+  ;; Do not use the Clojure reader on untrusted worker text.
+  (when (and (not images) (not context) (str/starts-with? content "\""))
+    (let [value (try (json/read-str content :extra-data-fn json/on-extra-throw) (catch Exception _ nil))]
+      (when (and (string? value) (not (str/blank? value))) value))))
 
 (defn tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
-        {:strs [code title]} (when (= name "repl")
-                               (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
-                                    (catch Exception _ nil)))
+        {:strs [code title final]} (when (= name "repl")
+                                     (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
+                                          (catch Exception _ nil)))
         result {:role "tool" :tool_call_id id}]
     (if (or (not (string? code)) (str/blank? code))
       (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
       (try
-        (merge result (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))
+        (let [message (merge result (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))]
+          (if-let [answer (when (true? final) (computed-answer message))]
+            (with-meta message {::answer answer})
+            message))
         (catch clojure.lang.ExceptionInfo e
           (if (:redirected (ex-data e))
             (assoc result :skipped? true :content (ex-message e))
@@ -128,8 +144,12 @@
       (assoc state :messages answered :done? true)
       (let [round (tools session answered tool_calls)]
         (when checkpoint! (checkpoint! round))
-        (assoc state :messages round :requests (inc requests)
-               :projection (context/advance projection messages round tools-budget answers-budget))))))
+        ;; `tools` appends a user correction instead of leaving the last tool
+        ;; at the tail when steering won. Never finish over that correction.
+        (if-let [answer (and (not (next tool_calls)) (str/blank? (:content reply)) (::answer (meta (peek round))))]
+          (assoc state :messages (conj round {:role "assistant" :content answer ::computed true}) :done? true)
+          (assoc state :messages round :requests (inc requests)
+                 :projection (context/advance projection messages round tools-budget answers-budget)))))))
 
 (defn turn [session history prompt]
   (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)

@@ -23,9 +23,11 @@
 
 (defn valid?
   "Whether a message can have these images and this context. Most messages have none."
-  [{:keys [role images context] :as message}]
+  [{:keys [role images context file-preview] :as message}]
   (and (or (not (contains? message :images))
            (and (#{"user" "tool"} role) (vector? images) (seq images) (every? reference? images)))
+       (or (not (contains? message :file-preview))
+           (and (= "user" role) (string? file-preview)))
        (or (not (contains? message :context))
            (and (#{"user" "tool"} role) (string? context)))))
 
@@ -36,16 +38,18 @@
   (if (string? value)
     {:content value}
     (let [{:keys [images context]} value]
-      (cond-> (select-keys value [:content])
+      (cond-> (select-keys value [:content :file-preview])
         (seq images) (assoc :images images)
         context (assoc :context context)))))
 
 (defn expand
   "A message for the model, with its context as text."
-  [{:keys [context] :as message}]
-  (if context
-    (-> (dissoc message :context) (update :content str "\n\n<memory>\n" context "\n</memory>"))
-    message))
+  [{:keys [context file-preview] :as message}]
+  (cond-> message
+    file-preview (dissoc :file-preview)
+    file-preview (update :content str "\n\n" file-preview)
+    context (dissoc :context)
+    context (update :content str "\n\n<memory>\n" context "\n</memory>")))
 
 (defn describe [{:keys [media-type width height]}]
   (str (formats media-type) " " width "×" height))
