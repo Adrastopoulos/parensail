@@ -38,11 +38,6 @@
 (defn percent [n limit]
   (when (and n limit) (quot (*' 100 n) limit)))
 
-(defn- model-name [id]
-  (if-let [[_ family major minor] (re-matches #"claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?" id)]
-    (str (str/capitalize family) " " major (when minor (str "." minor)))
-    id))
-
 (defn- context-label [{:keys [input window]}]
   (let [pct (percent input window)]
     [(when input (str (tokens input) (when pct (str " · " pct "%"))))
@@ -63,7 +58,7 @@
              [(case mode :read-only "read-only" :full "full access" :auto "auto" :ask "ask" nil)
               (if (#{:read-only :full} mode) :warn :muted) 9]
              (if direct? ["Clojure REPL" :muted 5]
-                 [(str (theme/clip (model-name (safe model)) 40) (when level (str " " level))) :muted 5])
+                 [(str (theme/clip (safe model) 40) (when level (str " " level))) :muted 5])
              (when-not direct? [(when (pos? (or omitted 0)) (str omitted " omitted")) :muted 1])
              (when-not direct? [context tone 4])])))
 

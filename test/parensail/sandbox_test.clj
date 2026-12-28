@@ -35,7 +35,7 @@
   (git! dir "commit" "-q" "-m" "First change")
   dir)
 
-(defn- denied? [result] (str/starts-with? result "Error:"))
+(defn- denied? [result] (some? (:failed result)))
 
 (deftest chosen-external-paths-are-readable-but-not-writable-or-a-way-to-other-files
   (with-directory

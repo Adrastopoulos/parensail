@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
             [parensail.permissions :as permissions]
+            [parensail.repl.host :as repl]
             [parensail.session :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -156,7 +157,7 @@
         (is (= expected (set (filter #(re-find #"^web/" %) (keys (:operations s))))))
         (is (= (contains? expected "web/search") (:search? s)))
         (when (:search? s)
-          (is (re-find #"unattended" (session/evaluate! s "(web/search \"stay local\")"))))
+          (is (re-find #"unattended" (repl/text (session/evaluate! s "(web/search \"stay local\")")))))
         (finally ((:close! s)))))))
 
 (deftest an-unattended-allowance-is-an-argument-vector-not-a-shell-prefix

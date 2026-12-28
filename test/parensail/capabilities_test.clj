@@ -10,7 +10,7 @@
              {:workspace "." :commands true
               :approve #(= ["/usr/bin/printf" "ok"] (:outside-sandbox %))})]
     (with-open [worker (repl/start "." {:operations ops})]
-      (let [cell #(repl/evaluate worker %)]
+      (let [cell #(repl/text (repl/evaluate worker %))]
         (is (str/includes?
              (cell "(def first-result (:out (host/run \"/usr/bin/printf\" \"ok\"))) (host/run \"/bin/pwd\")")
              "declined"))
@@ -22,8 +22,8 @@
                                       :approve (constantly false)})]
     (with-open [worker (repl/start "." {:operations ops})]
       (is (= "[\"local\"]" (repl/evaluate worker "(mcp/servers)")))
-      (is (str/includes? (repl/evaluate worker "(mcp/tools :local)") "declined"))
-      (is (str/includes? (repl/evaluate worker "(mcp/call :local \"write\" {})") "declined")))))
+      (is (str/includes? (repl/text (repl/evaluate worker "(mcp/tools :local)")) "declined"))
+      (is (str/includes? (repl/text (repl/evaluate worker "(mcp/call :local \"write\" {})")) "declined")))))
 
 (deftest an-mcp-server-cannot-echo-its-configured-credential-into-the-worker
   (let [servers {:local {:command (str (System/getProperty "java.home") "/bin/java")

@@ -18,18 +18,18 @@
       (.mkdirs git)
       (spit outside "off limits")
       (with-open [worker (repl/start workspace {})]
-        (let [cell #(repl/evaluate worker %)]
+        (let [cell #(repl/text (repl/evaluate worker %))]
           (cell "(def x 40)\n(spit \"answer\" (str (+ x 2)))")
           (is (= "42" (slurp (io/file workspace "answer"))))
-          (is (str/starts-with? (cell "(+ x") "Error:"))
+          (is (str/starts-with? (cell "(+ x") "Syntax error reading source"))
           (is (= "42" (cell "(+ x 2)")))
           (is (= "\"42\"" (cell "(:out (sh \"cat\" \"answer\"))")))
           (is (= "nil" (cell "(System/getenv \"PARENSAIL_API_KEY\")")))
           (is (= "0" (cell "(:exit (sh \"git\" \"--version\"))")))
           (is (= "\"42 42\"" (cell "(:out (sh/sh \"printf '%s ' $(cat answer); cat answer\"))")))
           (is (= "\"$(cat answer)\"" (cell "(:out (sh \"printf\" \"%s\" \"$(cat answer)\"))")))
-          (is (str/starts-with? (cell "(slurp \"../private\")") "Error:"))
-          (is (str/starts-with? (cell "(spit \".git/config\" \"no\")") "Error:"))
+          (is (:failed (repl/evaluate worker "(slurp \"../private\")")))
+          (is (:failed (repl/evaluate worker "(spit \".git/config\" \"no\")")))
           (is (not (.exists (io/file git "config"))))
           (is (str/ends-with? (cell "(apply str (repeat 20000 \\x))") "[output truncated]"))))
       (finally
@@ -37,7 +37,7 @@
 
 (deftest a-failed-command-cannot-publish-its-partial-output-as-the-answer
   (with-open [worker (repl/start "." {:read-only? true})]
-    (let [cell #(repl/evaluate worker %)]
+    (let [cell #(repl/text (repl/evaluate worker %))]
       (is (= "9" (cell "(apply + (json/read-str (sh! \"printf\" \"[2,3,4]\")))")))
       (is (str/includes? (cell "(sh! \"printf 42; echo incomplete >&2; exit 4\") (def published 42)") "exited 4: incomplete"))
       (is (= "nil" (cell "(resolve 'published)"))))))
@@ -51,7 +51,7 @@
                     "project/run" (operation "(project/run command & args)"
                                              (fn [& _] (throw (ex-info "Declined." {}))))}]
     (with-open [worker (repl/start "." {:operations operations})]
-      (let [cell #(repl/evaluate worker %)]
+      (let [cell #(repl/text (repl/evaluate worker %))]
         (is (= "([project (run)] [runtime (info)] [session (info recall)])"
                (cell "(for [n '[project runtime session]] [(ns-name (find-ns n)) (sort (keys (ns-publics n)))])")))
         (is (= "#'session/info" (cell "(resolve 'session/info)")))
@@ -84,7 +84,7 @@
         (is (= "person\n\"done\"" (repl/evaluate worker "person" "(println \"person\") (gate/open)")))
         (is (= "agent\n[\"opened\" 1692]" (deref cell 10000 :late))))
       (is (= "Error: Call host functions on the REPL thread."
-             (repl/evaluate worker "person" "(try @(future (gate/open)) (catch Exception e (throw (ex-cause e))))"))))))
+             (:problem (repl/evaluate worker "person" "(try @(future (gate/open)) (catch Exception e (throw (ex-cause e))))")))))))
 
 (deftest the-end-of-the-process-ends-both-evaluations
   (with-open [worker (repl/start "." {})]
@@ -110,6 +110,6 @@
     (try
       (spit file "original")
       (with-open [worker (repl/start root {:read-only? true})]
-        (is (str/starts-with? (repl/evaluate worker "(spit \"input\" \"changed\")") "Error:"))
+        (is (:failed (repl/evaluate worker "(spit \"input\" \"changed\")")))
         (is (= "\"original\"" (repl/evaluate worker "(slurp \"input\")"))))
       (finally (io/delete-file file) (io/delete-file root)))))

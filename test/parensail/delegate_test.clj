@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.delegate :as delegate]
             [parensail.provider.http :as http]
+            [parensail.repl.host :as repl]
             [parensail.session :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -95,8 +96,8 @@
                 (is (str/includes? result "Added second. rest is open."))
                 (is (re-find #":commits \[\"[0-9a-f]+ Second\" \"[0-9a-f]+ Save unfinished work of an agent\"\]" result))
                 (testing "the writer reaches neither its parent directory nor the host"
-                  (is (str/includes? (:content (peek (:messages (nth sent 2)))) "Error"))
-                  (is (str/includes? (:content (peek (:messages (nth sent 3)))) "Error"))))
+                  (is (str/includes? (:content (peek (:messages (nth sent 2)))) "Operation not permitted"))
+                  (is (str/includes? (:content (peek (:messages (nth sent 3)))) "No such namespace: host"))))
               (is (= ["two\n" "left\n"] (map #(slurp (io/file repo %)) ["second" "rest"])))
               (is (= 1 (count (str/split-lines (git! repo "worktree" "list")))))
               (is (= "* main" (git! repo "branch")))
@@ -216,11 +217,11 @@
             other (doto (io/file root "other") .mkdir)
             asked (atom [])
             s (open repo nil {:connection nil :agents false :approve (fn [action] (swap! asked conj action) (if (:same-project? action) :wide false))})
-            cell #(try (session/evaluate! s %) (catch Exception e (ex-message e)))
+            cell #(try (repl/text (session/evaluate! s %)) (catch Exception e (ex-message e)))
             path (pr-str (str linked))]
         (try
           (git! repo "worktree" "add" "-q" "-b" "topic" (str linked))
-          (is (str/starts-with? (cell (format "(spit (str %s \"/new\") \"x\")" path)) "Error"))
+          (is (str/includes? (cell (format "(spit (str %s \"/new\") \"x\")" path)) "Operation not permitted"))
           (is (str/includes? (cell (format "(project/add-dir %s)" path)) ":added true"))
           (cell (format "(file/write (str %s \"/new\") \"x\\n\")" path))
           (cell (format "(file/edit (str %s \"/new\") \"x\" \"y\")" path))

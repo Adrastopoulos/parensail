@@ -138,7 +138,7 @@
   (append! ui :note (display (str text))))
 
 (defn error! [ui text]
-  (print! ui (str "  " (style ui :bad "✗ ") (display (str text)))))
+  (print! ui (str "  " (style ui :bad "✗ ") (str/replace (display (str text)) "\n" "\n    "))))
 
 (defn trace!
   ([ui label text] (trace! ui label text :muted))

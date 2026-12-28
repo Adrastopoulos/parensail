@@ -13,6 +13,7 @@
             [parensail.mcp :as mcp]
             [parensail.oauth.discovery :as discovery]
             [parensail.oauth.server :as server]
+            [parensail.repl.host :as repl]
             [parensail.server :as core]
             [parensail.session :as session])
   (:import [java.nio.file Files LinkOption]
@@ -295,7 +296,7 @@
       (let [run (fn [options approve]
                   (let [session (session/open-session (merge settings {:mcp {:fake {:url url :trust true} :off {:url url :enabled false}}
                                                                        :event! identity :approve approve} options))]
-                    (try (error-message #(throw (ex-info (session/evaluate! session "[(mcp/servers) (mcp/call \"fake\" \"echo\" {:n 1})]") {})))
+                    (try (error-message #(throw (ex-info (repl/text (session/evaluate! session "[(mcp/servers) (mcp/call \"fake\" \"echo\" {:n 1})]")) {})))
                          (finally ((:close! session))))))]
         (is (str/includes? (run {:auto true} (constantly true)) "Sign in with (login \"fake\")"))
         (is (str/includes? (run {:interactive? true} (constantly false)) "(login \"fake\")"))

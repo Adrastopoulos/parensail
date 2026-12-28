@@ -57,8 +57,8 @@
             :let [{:keys [role tool_calls skipped?] :as message} (nth messages i)]]
       (when (spoken? message) (restore-message! ui (inc i) message))
       (when (and (= "assistant" role) (not skipped?))
-        (doseq [{:keys [result] :as cell} (history/round-cells tool_calls (take-while #(= "tool" (:role %)) (subvec messages (inc i))))]
-          (term/work! ui :step (views/step (assoc (update cell :title #(or % "REPL")) :stopped? (boolean (re-find #"\A(?:Interrupted|Not run)\." result))))))))))
+        (doseq [cell (history/round-cells tool_calls (take-while #(= "tool" (:role %)) (subvec messages (inc i))))]
+          (term/work! ui :step (views/step (update cell :title #(or % "REPL")))))))))
 
 (defn- resume-info [ui {:keys [id state]}]
   (let [{:keys [messages pending interrupted?]} @state
@@ -165,11 +165,11 @@
       (call! context name args))))
 
 (defn- evaluate! [{:keys [ui] :as app} code]
-  (let [{:keys [view value printed] :as result} (client/evaluate! code)]
-    (if view
-      (do (when-not (str/blank? printed) (term/message! ui (str/trim-newline printed)))
-          (show! (context app) (subs view (count "app/")) (controls/plain value)))
-      (term/message! ui (str "→  " result)))))
+  (let [{:keys [view value printed problem] :as result} (client/evaluate! code)]
+    (when-not (str/blank? printed) (term/message! ui (str/trim-newline printed)))
+    (cond view (show! (context app) (subs view (count "app/")) (controls/plain value))
+          problem (term/error! ui problem)
+          :else (term/message! ui (str "→  " result)))))
 
 (defn shortcut!
   "Handles one named key action. Returns true, or text for an empty draft."

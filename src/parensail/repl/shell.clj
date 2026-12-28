@@ -18,5 +18,6 @@
   [& args]
   (let [{:keys [exit out err]} (apply sh args)]
     (when-not (zero? exit)
-      (throw (ex-info (str "Command exited " exit ": " (or (not-empty err) out)) {:exit exit})))
+      (let [output (or (not-empty err) out)]
+        (throw (ex-info (str "Command exited " exit ": " output) {:exit exit :output output}))))
     out))
