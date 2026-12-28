@@ -27,7 +27,7 @@
               (require '[clojure.string :as str]))
             created))
         (throw (ex-info (str id " is not part of the live image. It runs in the core, which a session cannot change."
-                             " Edit the source and use /reload.") {})))))
+                             " Edit the source and use (reload).") {})))))
 
 (defn define!
   "Loads the forms of source in the namespace of name, which they must define."
@@ -137,6 +137,8 @@
                                  :input (fn [text] (.put keys text))}
                          :calls {:boot boot
                                  :start (fn [options] (console/start! options))
+                                 :controls (fn [] (console/usages))
+                                 :control (fn [name args] (console/control! name args))
                                  :define (fn [name source]
                                            (try (define! name source)
                                                 (console/redefined!)

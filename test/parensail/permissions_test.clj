@@ -154,8 +154,8 @@
     (let [s (session/open-session (assoc options :workspace "." :event! identity :auto true))]
       (try
         (is (= expected (set (filter #(re-find #"^web/" %) (keys (:operations s))))))
-        (is (= (contains? expected "web/search") (boolean (:search! s))))
-        (when (:search! s)
+        (is (= (contains? expected "web/search") (:search? s)))
+        (when (:search? s)
           (is (re-find #"unattended" (session/evaluate! s "(web/search \"stay local\")"))))
         (finally ((:close! s)))))))
 

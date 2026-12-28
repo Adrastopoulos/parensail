@@ -228,8 +228,8 @@
             shown (atom "")]
         (try
           (with-redefs [term/prose! (fn [_ text] (swap! shown str text "\n"))]
-            ((:run status/command) {:session s :settings settings :trace (atom :compact)
-                                    :bench {:workspace! (constantly nil)}} nil))
+            ((:show status/command) {} ((:run status/command) {:session s :trace (atom "compact")
+                                                               :bench {:workspace! (constantly nil)}})))
           (is (str/includes? @shown (:id s)))
           (finally ((:close! s))))))))
 

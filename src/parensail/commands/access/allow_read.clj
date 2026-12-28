@@ -1,0 +1,8 @@
+(ns parensail.commands.access.allow-read
+  (:require [parensail.client :as client]
+            [parensail.terminal :as term]))
+
+(def command
+  {:repl? true :args "path" :required? true :lane :idle :help "Grant read access and restart the REPL"
+   :run (fn [_ path] (client/add-read! path))
+   :show (fn [{:keys [ui]} path] (term/note! ui (str "Read-only: " path " · fresh REPL")))})

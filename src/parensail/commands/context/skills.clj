@@ -4,11 +4,13 @@
             [parensail.terminal :as term]))
 
 (def command
-  {:args "[NAME]" :help "List available skills or inspect one locally"
-   :suggest (fn [{:keys [skills]} arg] (commands/matching arg (keys skills)))
-   :run (fn [{{:keys [skills operations]} :session :keys [ui say]} arg]
-          (cond
-            (empty? skills) (say "No skills discovered.")
-            arg (term/answer! ui (str/replace-first ((get-in operations ["skill/load" :invoke]) arg)
-                                                    #"(?s)\A---\r?\n.*?\r?\n---(?:\r?\n|$)" ""))
-            :else (say (str/join "\n" (map (fn [[id desc]] (str id "  " desc)) skills)))))})
+  {:args "[name]" :help "List the skills in this workspace or read one"
+   :suggest (fn [{:keys [skills]} part] (commands/matching part (keys skills)))
+   :run (fn ([{:keys [session]}] (mapv (fn [[id text]] {:name id :description text}) (:skills session)))
+          ([{:keys [session]} id]
+           (str/replace-first ((get-in session [:operations "skill/load" :invoke]) id) #"(?s)\A---\r?\n.*?\r?\n---(?:\r?\n|$)" "")))
+   :show (fn [{:keys [ui]} found]
+           (cond
+             (string? found) (term/answer! ui found)
+             (empty? found) (term/note! ui "No skills discovered.")
+             :else (term/message! ui (str/join "\n" (map (fn [{:keys [name description]}] (str name "  " description)) found)))))})

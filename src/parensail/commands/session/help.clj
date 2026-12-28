@@ -1,9 +1,9 @@
 (ns parensail.commands.session.help
-  (:require [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+  (:require [parensail.commands :as commands]))
 
 (defn- shortcuts [direct? {:keys [mouse? inline?]}]
-  (str "Tab             Complete selection\n"
+  (str "(               Clojure: your functions, the agent's and Parensail's own\n"
+       "Tab             Complete selection\n"
        "Alt+Enter       New line\n"
        "Ctrl+R          Search history\n"
        "Ctrl+C          Interrupt\n"
@@ -28,8 +28,8 @@
               "Ctrl+Q          Queue a separate turn · Alt+Up takes it back"))))
 
 (def command
-  {:repl? true :args "[NAME]" :help "List commands or explain one command · /help keys"
-   :suggest (fn [{:keys [registry]} part]
-              (commands/matching part (cons "keys" (map #(subs % 1) (keys registry)))))
-   :run (fn [{:keys [ui registry direct?]} topic]
-          (term/prose! ui (if (= "keys" topic) (shortcuts direct? (:screen ui)) (commands/help registry topic))))})
+  {:repl? true :args "[\"name\"|:keys]" :help "List the functions that control Parensail, explain one, or list the keys"
+   :suggest (fn [{:keys [registry]} part] (commands/matching part (cons :keys (keys registry))))
+   :run (fn ([{:keys [registry]}] (commands/help registry))
+          ([{:keys [ui registry direct?]} topic]
+           (if (= "keys" topic) (shortcuts direct? (:screen ui)) (commands/help registry topic))))})

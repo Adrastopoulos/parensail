@@ -6,27 +6,26 @@
             [parensail.terminal :as term]
             [parensail.transcript :as transcript]))
 
-(defn- select-messages [messages query]
-  (if-let [[_ n] (and query (re-matches #"#([0-9]+)" query))]
-    [(recall/read-message messages (parse-long n))]
-    (if query (recall/search messages query) (transcript/latest messages 20))))
+(defn- select-messages [messages what]
+  (cond (nil? what) (transcript/latest messages 20)
+        (integer? what) [(recall/read-message messages what)]
+        :else (recall/search messages what)))
 
 (def command
-  {:args "ID [#N or TEXT]" :required? true :lane :inspect
-   :help "View another chat locally without switching or sending it to the model"
-   :suggest (fn [{:keys [recent]} arg]
-              (when (and recent (not (str/includes? arg " ")))
-                (let [items (sessions/matching (recent) arg)]
+  {:args "id [n|\"text\"]" :required? true
+   :help "View another chat without switching to it"
+   :suggest (fn [{:keys [recent]} part]
+              (when recent
+                (let [items (sessions/matching (recent) part)]
                   (map (fn [item label] [(:id item) (sessions/describe item) {:label label}])
                        items (sessions/labels items)))))
-   :run (fn [{:keys [ui settings say]} arg]
-          (if-not (:save? settings)
-            (say "Session history is disabled.")
-            (let [[selector query] (str/split arg #"\s+" 2)
-                  {:keys [id messages]} (client/read-chat selector)
-                  items (select-messages messages query)]
-              (if (seq items)
-                (term/browse! ui (str "Chat " (subs id 0 8) " · local only")
-                              (str/join "\n\n" (for [{:keys [index role content excerpt]} items]
-                                                 (str "#" index "  " role "\n" (or content excerpt)))))
-                (term/note! ui "No matching messages.")))))})
+   :run (fn [{:keys [settings]} selector & [what]]
+          (when-not (:save? settings) (throw (ex-info "Session history is disabled." {})))
+          (let [{:keys [id messages]} (client/read-chat selector)]
+            {:id id :messages (vec (select-messages messages what))}))
+   :show (fn [{:keys [ui]} {:keys [id messages]}]
+           (if (seq messages)
+             (term/browse! ui (str "Chat " (subs id 0 8) " · local only")
+                           (str/join "\n\n" (for [{:keys [index role content excerpt]} messages]
+                                              (str "#" index "  " role "\n" (or content excerpt)))))
+             (term/note! ui "No matching messages.")))})

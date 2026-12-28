@@ -130,7 +130,7 @@ Parensail configuration directory). By default ~/.agents/skills is also searched
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance
 lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
-Rules live in rules/NAME.md alongside skills. /rules lists them. YAML front matter:
+Rules live in rules/NAME.md alongside skills. (rules) lists them. YAML front matter:
 alwaysApply: true adds instructions, description lists a rule for (rule/load name),
 and condition (a regular expression or list, personal files only) holds a matching
 cell once, so the model reads the rule before acting.
@@ -222,7 +222,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                        (print text)
                        (when-not (str/ends-with? text "\n") (println))
                        (flush))))
-        :else (doseq [line (take-while #(and % (not= "/exit" (first (commands/parse %)))) (repeatedly read-line))
+        :else (doseq [line (take-while #(and % (not= "(exit)" (second (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (session/evaluate! session line)))))
       (finally

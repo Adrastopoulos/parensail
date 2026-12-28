@@ -72,6 +72,26 @@
         (is (= [[] [3] [] ["session/info"] ["session/info"] ["a.b/c"] ["sh"] ["file/edit"] [] [] ["true"]]
                @calls))))))
 
+(deftest the-person-shares-definitions-with-the-agent-and-does-not-wait-for-its-cell
+  (let [started (promise)
+        go (promise)
+        operations {"gate/wait" {:usage "(gate/wait)" :invoke (fn [] (deliver started true) (deref go 10000 "late"))}
+                    "gate/open" {:usage "(gate/open)" :invoke (fn [] (deliver go "opened") "done")}}]
+    (with-open [worker (repl/start "." {:operations operations})]
+      (is (= "#'user/price" (repl/evaluate worker "person" "(defn price [c p] (quot (+ (* c (- 100 p)) 50) 100))")))
+      (let [cell (future (repl/evaluate worker "(println \"agent\") [(gate/wait) (price 1990 15)]"))]
+        (is (true? (deref started 10000 false)))
+        (is (= "person\n\"done\"" (repl/evaluate worker "person" "(println \"person\") (gate/open)")))
+        (is (= "agent\n[\"opened\" 1692]" (deref cell 10000 :late))))
+      (is (= "Error: Call host functions on the REPL thread."
+             (repl/evaluate worker "person" "(try @(future (gate/open)) (catch Exception e (throw (ex-cause e))))"))))))
+
+(deftest the-end-of-the-process-ends-both-evaluations
+  (with-open [worker (repl/start "." {})]
+    (let [cell (future (try (repl/evaluate worker "(Thread/sleep 60000)") (catch Exception e (ex-message e))))]
+      (is (thrown-with-msg? Exception #"exited" (repl/evaluate worker "person" "(System/exit 0)")))
+      (is (re-find #"exited" (str (deref cell 10000 :late)))))))
+
 (deftest closing-a-worker-cleans-private-scratch-even-after-the-worktree-disappears
   (let [dir (.toFile (Files/createTempDirectory "detached" (make-array FileAttribute 0)))
         worker (repl/start dir {})

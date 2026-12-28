@@ -13,7 +13,7 @@
 (def instructions (slurp (io/resource "parensail/system.md")))
 
 (defn initial-history [{:keys [workspace model git? operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin]}]
+                               guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin shared?]}]
   [{:role "system"
     ;; Directory and session ID change on every launch. Keep them after stable
     ;; instructions, so providers can reuse the common prefix across sessions.
@@ -42,6 +42,9 @@
                          ". Do other work, then end the turn. Completion wakes you. Do not poll."))
                   (when (contains? operations "policy/check")
                     "\nPersonal command policy applies even in full access. Respect refusals.")
+                  (when shared?
+                    (str "\nThe user types Clojure in this same REPL, so definitions are shared both ways. Namespace app has the functions that control"
+                         " Parensail, such as (app/models) and (app/status), also under their bare names. Use them only when the user asks."))
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
                   (when-let [rules (get-in operations ["rule/load" :usage])] (str "\n" rules))

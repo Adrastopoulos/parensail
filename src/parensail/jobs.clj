@@ -60,7 +60,7 @@
                            final))))]
     (event! {:type :job-ready :id id :wake? wake?
              :text (str "Job " id " · " (name (or (:outcome entry) (:state entry)))
-                        (when-let [exit (:exit entry)] (str " · exit " exit)) " · /jobs " id)})))
+                        (when-let [exit (:exit entry)] (str " · exit " exit)) " · (jobs \"" id "\")")})))
 
 (defn- run-job [run progress]
   (try
@@ -98,7 +98,7 @@
             (when (or (not= generation (:generation @background)) (:closed? @background) (Thread/interrupted))
               (throw (InterruptedException.)))
             (swap! background update :entries #(assoc (room %) id entry))
-            (event! {:type :notice :text (str "Job " id " started · /jobs " id)})
+            (event! {:type :notice :text (str "Job " id " started · (jobs \"" id "\")")})
             (.start thread))
           (summary entry)))))
 

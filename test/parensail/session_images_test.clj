@@ -316,5 +316,5 @@
                   (send! (str "Only text\033[200~" root "/red.png\033[201~\177\177\r"))
                   (is (await! (shown? "Second answer.")))
                   (is (= "Only text" (:content (last (get-in (second (prompts @all-requests)) [:body :messages])))))
-                  (send! "/exit\r")
+                  (send! "(exit)\r")
                   (is (str/includes? (str (deref running 10000 nil)) "--resume")))))))))))

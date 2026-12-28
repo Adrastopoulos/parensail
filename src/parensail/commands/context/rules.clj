@@ -4,10 +4,13 @@
             [parensail.terminal :as term]))
 
 (def command
-  {:args "[NAME]" :help "List the rules in this workspace or read one"
-   :suggest (fn [{:keys [rules]} arg] (commands/matching arg (keys rules)))
-   :run (fn [{{:keys [rules operations]} :session :keys [ui say]} arg]
-          (cond
-            (empty? rules) (say "No rules discovered.")
-            arg (term/answer! ui ((get-in operations ["rule/load" :invoke]) arg))
-            :else (say (str/join "\n" (for [[id desc] rules] (str id "  " desc))))))})
+  {:args "[name]" :help "List the rules in this workspace or read one"
+   :suggest (fn [{:keys [rules]} part] (commands/matching part (keys rules)))
+   :run (fn ([{:keys [session]}] (mapv (fn [[id text]] {:name id :description text}) (:rules session)))
+          ([{:keys [session]} id]
+           ((get-in session [:operations "rule/load" :invoke]) id)))
+   :show (fn [{:keys [ui]} found]
+           (cond
+             (string? found) (term/answer! ui found)
+             (empty? found) (term/note! ui "No rules discovered.")
+             :else (term/message! ui (str/join "\n" (map (fn [{:keys [name description]}] (str name "  " description)) found)))))})

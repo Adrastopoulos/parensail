@@ -143,8 +143,8 @@
     (link/tell! peer :input "\r")
     (await! #(= [draft] (:prompts @script)) "The changed terminal does not submit typed text with Enter.")
     (await! (shows? trial-answer) "The changed terminal does not show the answer.")
-    (link/tell! peer :input "/exit\r")
-    (await! #(= :exit (:finished @script)) "The changed terminal cannot run /exit.")))
+    (link/tell! peer :input "(exit)\r")
+    (await! #(= :exit (:finished @script)) "The changed terminal cannot run (exit).")))
 
 (defn- interface-options [script peer]
   {:calls {:prompt (fn [text _]
@@ -315,7 +315,7 @@
              (swap! state #(-> % (assoc :entries [] :proven []) (update :versions conj entries)))
              (when on-note
                (on-note (str "Running the release, because the live changes did not start: " (ex-message e)
-                             "\n/live undo brings them back.")))
+                             "\n(live :undo) brings them back.")))
              (changed! image)
              (running! image))))))
 
@@ -350,7 +350,7 @@
         (swap! state assoc :falls falls)
         (let [note (or (drop-unproven! image reason)
                        (str "Parensail's live code restarted: " reason))
-              note (cond-> note @active (str "\nUse /continue to resume the task."))]
+              note (cond-> note @active (str "\nUse (continue) to resume the task."))]
           (swap! state assoc :note note)
           (when on-note (on-note note))
           (cond
@@ -406,7 +406,7 @@
    #(locking state
       (let [{:keys [entries]} @state]
         (when-let [note (drop-unproven! image reason)]
-          (let [note (cond-> note @active (str "\nUse /continue to resume the task."))]
+          (let [note (cond-> note @active (str "\nUse (continue) to resume the task."))]
             (when on-note (on-note note))
             (switch-to! image entries (:entries @state) true)
             note))))))
@@ -420,8 +420,8 @@
     (let [{:keys [entries proven]} @state
           target (if (= choice :release) [] proven)
           note (if (= entries target) "Restarted Parensail's live code."
-                   (if (= choice :release) "Running the release without live changes. /live undo brings them back."
-                       "Returned to the last version that completed a turn. /live undo brings the change back."))]
+                   (if (= choice :release) "Running the release without live changes. (live :undo) brings them back."
+                       "Returned to the last version that completed a turn. (live :undo) brings the change back."))]
       (stop-image! image)
       (swap! state #(cond-> (assoc % :entries target :proven target :falls [])
                       (not= entries target) (update :versions conj entries)))
@@ -490,7 +490,7 @@
       (let [{:keys [versions evaluated? entries]} @state]
         (cond
           (seq versions) (replace-all! image (peek versions) (pop versions))
-          (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run /live reset after this turn.")
+          (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run (live :reset) after this turn.")
           ;; A definition that failed to load also leaves code behind.
           evaluated? (replace-all! image entries versions)
           :else (fail "No live change to undo."))))))
@@ -520,7 +520,7 @@
 
 (defn- plain-params [params]
   (-> params
-      (select-keys [:workspace :model :git? :read-only? :helpers :read-paths :restarted? :guidance :unattended? :interrupted?
+      (select-keys [:workspace :model :git? :read-only? :helpers :read-paths :restarted? :guidance :unattended? :interrupted? :shared?
                     :executables :session-id :history? :tool-history-chars :answer-history-chars :turn-limit :mode :scratch-origin])
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))

@@ -5,6 +5,7 @@
   (:require [clojure.string :as str]
             [parensail.attachment :as attachment]
             [parensail.client :as client]
+            [parensail.commands :as commands]
             [parensail.terminal :as term]
             [parensail.views :as views])
   (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
@@ -144,8 +145,11 @@
           (recur (conj parts (:label item)))
           (when (seq parts) (attachment/prompt (str/join "\n\n" parts) @client/attachments)))))))
 
+(defn- one-at-a-time ^ThreadPoolExecutor []
+  (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS (LinkedBlockingQueue.) (.factory (Thread/ofVirtual))))
+
 (defn begin [ui {:keys [verbose trace]}]
-  (let [executor (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS (LinkedBlockingQueue.) (.factory (Thread/ofVirtual)))
+  (let [executor (one-at-a-time)
         ticker (Thread/startVirtualThread
                 (fn []
                   (try (while (not (.isShutdown executor))
@@ -154,7 +158,7 @@
                        (catch InterruptedException _))))
         client (events ui verbose)]
     (when trace (reset! (:trace client) trace))
-    (assoc client :runner executor :ticker ticker :active (atom {:generation 0}) :inspection (atom nil))))
+    (assoc client :runner executor :forms (one-at-a-time) :form (atom nil) :ticker ticker :active (atom {:generation 0}))))
 
 (defn- withdraw-for-correction!
   "A correction never authorizes a request. It ends one that is still open."
@@ -172,20 +176,41 @@
   (let [items (queue app)
         item (last (filter #(#{:steer :follow-up} (:kind %)) items))]
     (when (and item (.remove ^LinkedBlockingQueue items item))
-      (str (when (= :follow-up (:kind item)) "/queue ") (:label item)))))
+      (if (= :follow-up (:kind item)) (str "(queue " (commands/quoted (:label item)) ")") (:label item)))))
 
 (defn busy? [{:keys [^ThreadPoolExecutor runner]}]
   (or (pos? (.getActiveCount runner)) (not (.isEmpty (.getQueue runner)))))
 
-(defn inspect! [{:keys [ui inspection]} f]
-  ;; Read-only views never queue behind a long model turn or consume its replies.
-  (when-let [pending @inspection] (future-cancel pending))
-  (reset! inspection (future (try (f)
-                                  (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))))
-  nil)
+(defn form!
+  "Runs what the person typed, beside the agent and never behind its turn.
+  Returns a promise that is delivered at the end."
+  [{:keys [ui ^ThreadPoolExecutor forms form]} f]
+  (let [done (promise)]
+    (.execute forms
+              (bound-fn []
+                ;; A turn that runs or starts meanwhile has the activity line.
+                (compare-and-set! (:activity ui) nil {:started (System/nanoTime) :phase "Evaluating" :cells 0 :form done})
+                (reset! form (Thread/currentThread))
+                (try (f)
+                     (catch InterruptedException _ (term/note! ui "Stopped."))
+                     (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e)))
+                     (finally
+                       (reset! form nil)
+                       (Thread/interrupted)
+                       (swap! (:activity ui) #(when-not (= done (:form %)) %))
+                       (deliver done true)
+                       (term/refresh! ui)))))
+    done))
 
-(defn stop! [{:keys [^ThreadPoolExecutor runner active inspection]}]
-  (when-let [pending @inspection] (future-cancel pending))
+(defn settle-forms!
+  "Waits for the forms that the person has typed so far."
+  [{:keys [^ThreadPoolExecutor forms]}]
+  (.get (.submit forms ^Runnable (fn []))))
+
+(defn stop! [{:keys [^ThreadPoolExecutor runner active form]}]
+  ;; (stop) is a form too, and must not interrupt itself.
+  (when-let [^Thread thread @form]
+    (when-not (identical? thread (Thread/currentThread)) (.interrupt thread)))
   (locking active
     ;; The executor may already have taken a task which hasn't yet registered
     ;; its thread. Invalidate those tasks as well as clearing the pending queue.
@@ -196,9 +221,10 @@
     (client/call! :cancel-work))
   nil)
 
-(defn close! [{:keys [^ThreadPoolExecutor runner ^Thread ticker] :as app}]
+(defn close! [{:keys [^ThreadPoolExecutor runner ^ThreadPoolExecutor forms ^Thread ticker] :as app}]
   (.interrupt ticker)
   (stop! app)
+  (.shutdown forms)
   (.shutdown runner)
   (.awaitTermination runner 5 TimeUnit/SECONDS))
 

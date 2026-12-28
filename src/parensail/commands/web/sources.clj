@@ -3,4 +3,5 @@
 
 (def command
   {:help "Show the latest search results with URLs and excerpts"
-   :run (fn [{:keys [ui session]} _] (term/sources! ui @(:web-results session) true))})
+   :run (fn [{:keys [session]}] (vec @(:web-results session)))
+   :show (fn [{:keys [ui]} sources] (term/sources! ui sources true))})

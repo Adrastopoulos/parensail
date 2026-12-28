@@ -1,13 +1,13 @@
 (ns parensail.commands.work.persist
   (:require [clojure.string :as str]
-            [parensail.duration :as duration]
-            [parensail.client :as client]))
+            [parensail.client :as client]
+            [parensail.duration :as duration]))
 
 (def command
-  {:args "TIME GOAL" :required? true :help "Work unattended until finished or the time limit (e.g. 2h)" :lane :idle
-   :run (fn [{:keys [session say start!]} arg]
-          (let [[limit goal] (when arg (str/split arg #"\s+" 2))]
-            (cond
-              (= :ask (:mode @(:policy session))) (say "Unattended work requires workspace or auto mode.")
-              (str/blank? goal) (say "Usage: /persist 2h GOAL")
-              :else (let [budget (duration/parse limit)] (start! #(client/prompt! goal budget))))))})
+  {:args "\"2h\" \"goal\"" :required? true :help "Work unattended until finished or the time limit" :lane :idle
+   :run (fn [{:keys [session start!]} limit goal]
+          (when (= :ask (:mode @(:policy session))) (throw (ex-info "Unattended work requires workspace or auto mode." {})))
+          (when (str/blank? goal) (throw (ex-info "Usage: (persist \"2h\" \"goal\")" {})))
+          (let [budget (duration/parse limit)]
+            (start! goal #(client/prompt! goal budget))
+            nil))})

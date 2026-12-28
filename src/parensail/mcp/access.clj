@@ -65,7 +65,7 @@
       token (assoc "Authorization" (str "Bearer " token)))))
 
 (defn- sign-in-needed [server]
-  (ex-info (str "Sign in with /login " (name server) ".") {:sign-in true}))
+  (ex-info (str "Sign in with (login \"" (name server) "\").") {:sign-in true}))
 
 (defn- ask! [{:keys [approve]} server {:keys [url]}]
   (when-not (and approve
