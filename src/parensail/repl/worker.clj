@@ -145,6 +145,16 @@
                        :when arglists]
                    (str n " " (pr-str arglists) (when doc (str " " doc))))))
 
+(defn- problem
+  "The cause of e in words. The JVM explains a failed cast with its modules and
+  class loaders, which hides the usual mistake: a value in the function's place."
+  [e]
+  (let [text (or (:cause (Throwable->map e)) (str e))
+        [cast given wanted] (re-find #"^class (\S+) cannot be cast to class (\S+)" text)]
+    (cond (= "clojure.lang.IFn" wanted) (str given " is not a function. A form calls its first item, as in (+ 1 1).")
+          cast cast
+          :else text)))
+
 (defn- serve!
   "Evaluates the messages of one lane on this thread, until the process ends."
   [out operations lane]
@@ -177,7 +187,7 @@
                               (and view (= "person" (:id lane))) (finish! "view" [view value (str buffer)])
                               :else (do (pr value) (finish! "result" (str buffer))))))
                  :caught (fn [e]
-                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (or (:cause (Throwable->map e)) (str e)))))))))
+                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (problem e))))))))
 
 (defn -main [& _]
   (let [in (DataInputStream. System/in)
