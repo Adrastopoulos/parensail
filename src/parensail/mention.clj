@@ -7,7 +7,7 @@
   "Active trailing file reference, with the UTF-16 offset of @. Quote paths
   containing spaces; a closing quote or unquoted whitespace ends completion."
   [line]
-  (when (and (str/includes? line "@") (not (str/starts-with? (str/triml line) "/")))
+  (when (and (str/includes? line "@") (not (str/starts-with? (str/triml line) "(")))
     (let [m (re-matcher #"(?:^|\s)(@)(?:\"((?:[^\"\\\r\n]|\\[\"\\])*+)|([^\s@\"\\]*))\z" line)]
       (when (.find m)
         {:start (.start m 1)

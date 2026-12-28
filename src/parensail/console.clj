@@ -6,6 +6,7 @@
             [parensail.builtins :as builtins]
             [parensail.client :as client]
             [parensail.commands :as commands]
+            [parensail.controls :as controls]
             [parensail.editor :as editor]
             [parensail.history :as history]
             [parensail.interaction :as interaction]
@@ -21,14 +22,14 @@
 
 (defn registry
   "Every command of the running image by name, with commands that were added live.
-  A namespace parensail.commands.SECTION.NAME that defines command adds /NAME."
+  A namespace parensail.commands.SECTION.NAME that defines command adds (NAME)."
   [direct?]
   (commands/registry
    (for [ns (all-ns)
          :let [[_ section id] (re-matches #"parensail\.commands\.([a-z]+)\.([a-z][a-z0-9-]*)" (str (ns-name ns)))
                command (when id (some-> (ns-resolve ns 'command) deref))]
          :when (map? command)]
-     (assoc command :name (str "/" id) :section (str/capitalize section)))
+     (assoc command :name id :section (str/capitalize section)))
    direct?))
 
 (def ^:private restored-messages 16)
@@ -40,14 +41,14 @@
       ;; what it asks for or proposes comes last.
       (let [{:keys [source truncated?]} (markdown/preview content)]
         (when (seq source) (screen/append! screen :user source))
-        (when truncated? (term/note! ui (str "… /recall #" index))))
+        (when truncated? (term/note! ui (str "… (recall " index ")"))))
       (do (screen/append! screen :reply content)
           (reset! (:reply screen) content))))
   (term/images! ui message))
 
 (defn- restore-screen! [ui messages]
   ;; Never play back effects, system instructions, tool arguments or hidden
-  ;; reasoning. The rest of the journal stays available via /recall.
+  ;; reasoning. The rest of the journal stays available via (recall n).
   (let [messages (vec messages)
         spoken? (fn [{:keys [role content images skipped?]}]
                   (and (not skipped?) (#{"user" "assistant"} role) (or (seq images) (not (str/blank? content)))))
@@ -109,17 +110,66 @@
             target (resume-info ui session)
             :else (term/message! ui "New session.")))))))
 
-(defn- dispatch! [{:keys [ui direct?] :as app} cmd arg]
-  (let [session @client/current
-        inspecting @(:inspection app)]
-    (commands/dispatch!
-     (assoc app :session session :settings (:settings session) :registry (registry direct?)
-            :busy? (or (interaction/busy? app) (and inspecting (not (future-done? inspecting))))
-            :say #(term/message! ui %) :switch! #(resume! app %)
-            :change-directory! #(change-directory! app %)
-            :inspect! #(interaction/inspect! app %)
-            :start! #(interaction/enqueue! app cmd :command %))
-     cmd arg)))
+(defn- context [{:keys [direct?] :as app}]
+  (let [session @client/current]
+    (assoc app :session session :settings (:settings session) :registry (registry direct?)
+           :busy? (interaction/busy? app)
+           :switch! #(resume! app %)
+           :change-directory! #(change-directory! app %)
+           :start! (fn [label f] (interaction/enqueue! app label :command f)))))
+
+(defn- call! [{:keys [registry busy?] :as context} name args]
+  (let [{:keys [lane]} (registry name)]
+    (when (and busy? (or (= lane :idle) (and (seq args) (= lane :setting-idle))))
+      (throw (ex-info "Session busy." {})))
+    (controls/plain (commands/run! context name args))))
+
+(defn- show! [{:keys [ui registry] :as context} name value]
+  (if-let [show (:show (registry name))]
+    (show context value)
+    (when (some? value) (term/prose! ui (if (string? value) value (pr-str value))))))
+
+(defn- later!
+  "Calls a function when neither the agent nor the person evaluates anything."
+  [app name args]
+  (interaction/enqueue! app (str "(" name ")") :command
+                        (fn []
+                          (interaction/settle-forms! app)
+                          (let [context (assoc (context app) :busy? false)]
+                            (show! context name (call! context name args))))))
+
+(defn- waits? [{:keys [registry busy?]} name args]
+  (and busy? (seq args) (= :setting (:lane (registry name)))))
+
+(defn- typed! [{:keys [ui] :as app} name args]
+  (let [context (context app)]
+    (if (waits? context name args)
+      (do (later! app name args) (term/note! ui "Applies after this turn."))
+      (show! context name (call! context name args)))))
+
+(defn usages
+  "The help of each function that controls the application, by name."
+  []
+  (into {} (map (fn [{:keys [name help] :as command}] [name (str (commands/usage command) " " help)]))
+        (vals (registry (:direct? @app)))))
+
+(defn control!
+  "A call from code in the REPL. Returns data. One that replaces the REPL waits
+  until the evaluation that asks for it has ended."
+  [name args]
+  (let [app (or @app (throw (ex-info "The interface is not open." {})))
+        {:keys [registry] :as context} (context app)
+        {:keys [lane]} (registry name)]
+    (if (or (= :idle lane) (and (= :setting-idle lane) (seq args)) (waits? context name args))
+      (do (later! app name args) "This runs when the current evaluation has ended.")
+      (call! context name args))))
+
+(defn- evaluate! [{:keys [ui] :as app} code]
+  (let [{:keys [view value printed] :as result} (client/evaluate! code)]
+    (if view
+      (do (when-not (str/blank? printed) (term/message! ui (str/trim-newline printed)))
+          (show! (context app) (subs view (count "app/")) (controls/plain value)))
+      (term/message! ui (str "→  " result)))))
 
 (defn shortcut!
   "Handles one named key action. Returns true, or text for an empty draft."
@@ -137,25 +187,35 @@
         (not direct?)
         (case action
           :chat? true
-          :trace (dispatch! app "/trace" :cycle)
+          :trace (typed! app "trace" ["cycle"])
           :dequeue (when-let [label (interaction/dequeue! app)] (term/refresh! ui) label)
-          :effort (dispatch! app "/effort" :cycle)
+          :effort (do (call! (context app) "effort" ["cycle"]) (term/refresh! ui))
           nil)))))
 
-(defn submit!
-  "Runs one submitted line. Returns :exit or :reload to leave."
-  [{:keys [ui direct?] :as app} input]
-  (let [[cmd arg] (when (and (string? input) (not (and direct? (commands/form? input)))) (commands/parse input))]
-    (when (and (string? input) (not (str/blank? input))
-               (not (and cmd arg (:echo-on-run? ((registry direct?) cmd)))))
-      (term/echo! ui input))
+(defn- submit-line! [{:keys [ui direct?] :as app} input]
+  (let [[kind line] (commands/parse input)
+        form? (or direct? (= :form kind))
+        [name args] (when form? (controls/call line))
+        command (when name ((registry direct?) name))]
+    (when-not (and (seq args) (:echo-on-run? command)) (term/echo! ui input))
     (cond
-      (nil? input) :exit
-      (= input ::term/interrupt) (interaction/stop! app)
-      (str/blank? input) nil
-      cmd (dispatch! app cmd arg)
-      direct? (interaction/enqueue! app "REPL" :command #(term/message! ui (client/evaluate! input)))
-      :else (interaction/enqueue! app input :steer #(client/prompt! input)))))
+      ;; A whole call is the person's own request, so it needs neither the REPL,
+      ;; which can be busy or still starting, nor another key.
+      command (let [done (interaction/form! app #(typed! app name args))]
+                ;; The next line belongs to the session that this one opens.
+                (when (#{:idle :setting-idle} (:lane command)) @done))
+      form? (interaction/form! app #(evaluate! app line))
+      :else (interaction/enqueue! app input :steer #(client/prompt! input)))
+    nil))
+
+(defn submit!
+  "Runs one submitted line. Returns :exit at the end of input."
+  [app input]
+  (cond
+    (nil? input) :exit
+    (= input ::term/interrupt) (interaction/stop! app)
+    (str/blank? input) nil
+    :else (submit-line! app input)))
 
 (defn- lazy-options [load!]
   (let [options (delay
@@ -246,12 +306,8 @@
     (refresh-options! app)
     (let [outcome (try (submit! app (term/prompt! ui))
                        (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))]
-      (if (#{:exit :reload} outcome)
-        ;; The core can refuse, for example a reload without a saved chat.
-        (when-let [problem (try (client/call! :finish outcome) nil
-                                (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-          (term/error! ui problem)
-          (recur))
+      (if (= :exit outcome)
+        (client/call! :finish :exit)
         (recur)))))
 
 (defn start!

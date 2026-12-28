@@ -11,10 +11,11 @@
   (contains? (permissions/scopes action) answer))
 
 (defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments agent write? add-dir same-project? model
-                         read-session save-definitions login widen continue push remote url rewrite? changes hook] :as action}]
+                         read-session save-definitions login widen control continue push remote url rewrite? changes hook] :as action}]
   (cond
     cell (str "Evaluate in workspace:\n" cell)
     widen (str widen "\nParensail's live code was changed in this session, so confirm that you asked for this.")
+    control (str "Run " control "?\nCode in the REPL calls this. A call that you type as a line of its own runs without this question.")
     continue (str "Changed live code has sent " continue " model requests since your last key. Continue?")
     login (str "Sign in to " login " in your browser?\nThe agent can then use its tools with your account, within your other permissions.\n" url)
     push (str (if rewrite? "Rewrite" "Push to") " branch " (pr-str push) " on " remote " (" url ")"

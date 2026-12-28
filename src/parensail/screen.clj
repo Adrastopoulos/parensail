@@ -142,7 +142,7 @@
 (defn- opening
   "The hint in an empty draft before the first message."
   [theme width]
-  (theme/line theme [(theme/clip "Ask anything · / commands · ( Clojure · @ files" width) :dim]))
+  (theme/line theme [(theme/clip "Ask anything · ( Clojure and controls · @ files" width) :dim]))
 
 (defn draw! [{:keys [screen ^Terminal terminal ^LineReaderImpl input]} menu
              {:keys [info preview overlay queue]}]

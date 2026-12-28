@@ -31,13 +31,14 @@
         settings {:workspace (.getCanonicalPath a) :scratch-origin (str root) :resume "prior"
                   :allow-search true :read-paths ["secret"] :allowed-commands [["make"]]
                   :configured-executables ["/trusted"] :executables ["/trusted" "/other"]}
-        app {:registry registry :say identity :settings settings :change-directory! #(reset! moved %)}]
+        call! @(requiring-resolve 'parensail.console/call!)
+        app {:registry registry :settings settings :change-directory! #(reset! moved %)}]
     (try
-      (let [[dir] (commands/completions registry "/cd two" {:directories #(workspace/directories root %)})]
-        (is (= "two words/" (first dir)))
-        (commands/dispatch! (assoc app :busy? true) "/cd" (first dir))
+      (let [[[dir _ row]] (commands/completions registry "(cd two" {:directories #(workspace/directories root %)})]
+        (is (= ["two words/" "(cd \"two words/\")" "(cd \"two words/"] [dir (:closed row) (:open row)]))
+        (is (thrown? clojure.lang.ExceptionInfo (call! (assoc app :busy? true) "cd" [dir])))
         (is (nil? @moved))
-        (commands/dispatch! app "/cd" (first dir)))
+        (call! app "cd" [dir]))
       (let [changed (workspace/change settings @moved) policy @(permissions/policy changed)]
         (is (= (.getCanonicalPath b) (:workspace changed)))
         (is (= ["/trusted"] (:executables changed)))

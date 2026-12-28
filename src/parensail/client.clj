@@ -1,7 +1,6 @@
 (ns parensail.client
   "The live interface's view of the core. `current` holds the session as data.
   Every function here asks the core, which decides."
-  (:refer-clojure :exclude [find])
   (:require [parensail.attachment :as attachment]
             [parensail.link :as link]
             [parensail.transfer :as transfer])
@@ -20,8 +19,8 @@
 
 (defn- session [{:keys [view messages]}]
   (when view
-    (let [{:keys [state functions search? open-page?]} view]
-      (-> (dissoc view :functions :search? :open-page?)
+    (let [{:keys [state functions open-page?]} view]
+      (-> (dissoc view :functions :open-page?)
           (assoc :state (atom (assoc state :messages messages))
                  :policy (atom (:policy view)) :paths (atom (:paths view)) :jobs (atom (:jobs view))
                  :meter (atom (:meter view)) :web-results (atom (:web-results view))
@@ -29,7 +28,6 @@
                  :operations (into (sorted-map)
                                    (map (fn [[name usage]] [name {:usage usage :invoke (partial call! :invoke name)}]))
                                    functions)
-                 :search! (when search? (fn [query] (call! :search query)))
                  :open-page! (when open-page? (partial call! :open-page)))))))
 
 (defn- mirror! [f]
@@ -70,11 +68,9 @@
 (defn find-chat [selector] (call! :find-chat selector))
 (defn read-chat [selector] (call! :read-chat selector))
 (defn diff [path] (call! :diff path))
-(defn find [text] (call! :find text))
 (defn candidates [] (call! :candidates))
 (defn git-status [dir] (call! :git-status dir))
 (defn directories [prefix] (call! :directories prefix))
 (defn catalog [] (call! :catalog))
-(defn runtime-info [] (call! :runtime))
 (defn live! [action] (call! :live action))
 (defn copy! [text] (call! :copy text))

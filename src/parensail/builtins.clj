@@ -16,7 +16,7 @@
                     :when id
                     :let [id (str/replace id "_" "-")
                           lib (symbol (str "parensail.commands." section "." id))]]
-                {:lib lib :name (str "/" id) :section (str/capitalize section)})]
+                {:lib lib :name id :section (str/capitalize section)})]
     (when (empty? specs) (throw (ex-info "No bundled commands found." {})))
     ;; The expansion is just ordinary requires and var references. This also
     ;; tells the Clojure compiler which namespaces to include in the installed jar.

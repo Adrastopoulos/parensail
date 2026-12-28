@@ -17,7 +17,7 @@
         (term/begin! ui nil)
         (reset! trace "quiet")
         (run! event! events)
-        ((:run changes/command) {:ui ui :receipt receipt} nil)
+        ((:show changes/command) {:ui ui} ((:run changes/command) {:receipt receipt}))
         (pager/visible @(:inspector ui))))))
 
 (defn- edit [path]

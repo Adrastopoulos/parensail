@@ -3,7 +3,6 @@
             [parensail.activity :as activity]
             [parensail.context :as context]
             [parensail.ribbon :as ribbon]
-            [parensail.terminal :as term]
             [parensail.views :as views]))
 
 (defn- details [{:keys [sources skills settings state meter]} window]
@@ -28,5 +27,5 @@
          "\nSkills: " (if (seq skills) (str/join ", " (keys skills)) "none"))))
 
 (def command
-  {:help "Show loaded instructions, message counts and context limits" :lane :inspect
-   :run (fn [{:keys [ui session bench]} _] (term/prose! ui (details session (:window bench))))})
+  {:help "Show loaded instructions, message counts and context limits"
+   :run (fn [{:keys [session bench]}] (details session (:window bench)))})

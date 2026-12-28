@@ -8,6 +8,7 @@
             [parensail.attachment :as attachment]
             [parensail.code :as code]
             [parensail.config :as config]
+            [parensail.controls :as controls]
             [parensail.glass :as glass]
             [parensail.history :as history]
             [parensail.image :as image]
@@ -30,7 +31,7 @@
 
 (def ^:private operator-operations
   "REPL functions that a command may call for the person. All of them only read."
-  #{"self/source" "self/doc" "self/references" "skill/load" "rule/load"})
+  #{"skill/load" "rule/load"})
 
 ;; State that the interface mirrors
 
@@ -47,7 +48,7 @@
    :jobs (into {} (for [[id {:keys [job] :as entry}] @(:jobs session)]
                     [id (assoc (select-keys entry [:model :task :write? :requests :doing]) :done? (realized? job))]))
    :worker? (some? @(:worker session))
-   :search? (some? (:search! session)) :open-page? (some? (:open-page! session))
+   :search? (:search? session) :open-page? (some? (:open-page! session))
    :windows @windows :build (runtime/info) :live (image/status image)})
 
 (defn- push!
@@ -87,6 +88,23 @@
      (when-not (true? (glass/ask! glass {:widen text}))
        (throw (ex-info "Declined." {})))
      (when once (swap! confirmed conj once)))))
+
+(defn- controls
+  "The functions that the interface offers to the REPL. A new image, or a change to
+  the running one, can have others."
+  [{:keys [peer glass current offered]}]
+  (or @offered
+      (when-let [{:keys [link]} @peer]
+        (reset! offered
+                (controls/functions
+                 (link/call! link :controls)
+                 {:run! (fn [name args]
+                          (link/call! (or (:link @peer) (throw (ex-info "The interface is restarting. Try again." {})))
+                                      :control name args))
+                  :ask! (fn [request]
+                          (when (and (= "agent" session/*lane*) (permissions/unattended? (:policy @current)))
+                            (throw (ex-info "Not run: this needs the user, who is away. Continue other work and report it." {})))
+                          (glass/ask! glass request))})))))
 
 (defn- open! [{:keys [settings] :as server} options]
   (let [opened (session/open-session (merge settings options))]
@@ -187,7 +205,7 @@
       :attach-files (fn [prompt] (session/attach-files (session) prompt))
       :evaluate (fn [code]
                   (when (= :ask (:mode @(:policy (session)))) (confirm! server (str "Evaluate in workspace:\n" code)))
-                  (session/evaluate! (session) code))
+                  (binding [session/*lane* "person"] (session/evaluate! (session) code)))
       :helpers (fn [] (session/helpers! (session)))
       :invoke (fn [name & args]
                 (when-not (operator-operations name) (throw (ex-info "Unavailable operation." {})))
@@ -217,10 +235,6 @@
                     (confirm! server (str "Let the agent read " (pr-str path) "?"))
                     (session/add-read! (session) path path)))
       :open-page (fn [& args] (apply (:open-page! (session)) args))
-      :search (fn [query]
-                (confirm! server (str "Send this web search?\n" query))
-                ((:search! (session)) query)
-                nil)
       :switch (fn [selector] (switch! server selector))
       :move (fn [path] (move! server path))
       :chats (fn []
@@ -251,7 +265,6 @@
                 (mcp/sign-out! (:clients (session)) (keyword name)))
       :forget-memory (fn [id] (memory/forget! (:memory (session)) id))
       :diff (fn [path] (project/diff (workspace) path))
-      :find (fn [text] (project/search (workspace) text))
       :candidates (fn [] (project/candidates (workspace)))
       :git-status (fn [dir] (when (= dir (workspace)) (project/status dir)))
       :directories (fn [prefix]
@@ -261,7 +274,6 @@
                  (let [models (provider/catalog (:connection settings))]
                    (reset! windows (into {} (keep (fn [{:keys [id context-window]}] (when context-window [id context-window]))) models))
                    models))
-      :runtime (fn [] (session/runtime-info (session)))
       :reloadable (fn [] (session/reloadable? (session)))
       :cancel-work (fn [] ((:cancel-work! (session))) nil)
       :jobs (fn [] (when-let [pool (:background (session))] (jobs/listing pool)))
@@ -292,12 +304,13 @@
 
 (defn- show-status! [glass {:keys [definitions saved? evaluated?]}]
   (glass/banner! glass (when (or evaluated? (and (seq definitions) (not saved?)))
-                         "Live code changed · /live · Ctrl+\\ to restore")))
+                         "Live code changed · (live) · Ctrl+\\ to restore")))
 
 (defn- start-interface!
   "Runs for each new image, before anything else uses it."
-  [{:keys [peer glass draft labels interface image notes started]} server link]
+  [{:keys [peer glass draft labels interface image notes started offered]} server link]
   (locking peer (reset! peer {:link link}))
+  (reset! offered nil)
   (push! server)
   (let [[note] (reset-vals! notes nil)
         [again?] (reset-vals! started true)]
@@ -337,13 +350,13 @@
         notes (atom nil)
         base {:peer peer :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
               :staged (atom {}) :labels (atom {})
-              :finished finished :notes notes :started (atom false)
+              :finished finished :notes notes :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
         live (image/open settings
                          {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
-                                                    :add-read :open-page :search :switch :move :chats :find-chat :read-chat :diff :find
+                                                    :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                                                     :memories :forget-memory :logins :login :logout
-                                                    :candidates :git-status :directories :catalog :runtime :reloadable :cancel-work
+                                                    :candidates :git-status :directories :catalog :reloadable :cancel-work
                                                     :jobs :job-result :stop-job :wake :live :copy :finish]]
                                             [op (fn [& args] (apply (get (:operations @server) op) args))]))
                           :tells (tells base)
@@ -354,6 +367,7 @@
                                           (event! base {:type :notice :text note})))
                           :on-change (fn [status]
                                        (reset! (:confirmed base) #{})
+                                       (reset! (:offered base) nil)
                                        (show-status! glass status))
                           :on-fatal (fn [message] (deliver finished {:fatal message}))
                           :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
@@ -361,6 +375,7 @@
         settings (assoc settings :image live :interactive? true :background? (not (:budget settings))
                         :model-window #(or (config/context-window settings %) (get @(:windows base) %))
                         :staged (:staged base)
+                        :controls #(controls @server)
                         :approve #(glass/ask! glass %)
                         :event! #(event! base %))
         app (assoc app :settings settings)

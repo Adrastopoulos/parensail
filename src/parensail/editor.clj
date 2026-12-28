@@ -15,7 +15,7 @@
            [org.jline.utils AttributedString]))
 
 (defn- choices [suggest line]
-  (when (or (str/starts-with? line "/") (str/includes? line "@"))
+  (when (or (commands/form? line) (str/includes? line "@"))
     (->> (suggest line)
          (filter (fn [[value]] (and (string? value) (not (re-find #"[\p{C}]" value)))))
          vec)))
@@ -82,14 +82,15 @@
                    (if (= line (:line @selected))
                      (when-let [i (selection selected line items)] (nth items i))
                      (first items))))
-        insert! (fn [line [value _ opts]]
-                  (let [span (mention/active line)
-                        prefix (cond
-                                 (:replace-argument? opts) (str (first (commands/parse line)) " ")
-                                 span (subs line 0 (:start span))
-                                 :else (subs line 0 (inc (max (.lastIndexOf line " ") (.lastIndexOf line "\n")))))]
+        ;; A row of a function replaces the whole line, either to go on typing its
+        ;; arguments or as a complete call. A file replaces only its mention.
+        insert! (fn [line [value _ {:keys [open closed]}] call?]
+                  (let [^String text (cond
+                                       (and closed (or call? (not open))) closed
+                                       open open
+                                       :else (str (subs line 0 (:start (mention/active line))) value " "))]
                     (.clear buf)
-                    (.write buf (str prefix value (when-not (:directory? opts) " ")))))]
+                    (.write buf text)))]
     (doseq [[key step action default] [["A" -1 :older LineReader/UP_LINE_OR_HISTORY]
                                        ["B" 1 :newer LineReader/DOWN_LINE_OR_HISTORY]]]
       (bind! keys [(str "\033[" key) (str "\033O" key)]
@@ -103,7 +104,7 @@
     (bind! keys ["\033[5~"] #(shortcut! :back))
     (bind! keys ["\033[6~"] #(shortcut! :forward))
     (bind! keys ["\t"] #(let [line (str buf)]
-                          (when-let [item (choice line)] (insert! line item))
+                          (when-let [item (choice line)] (insert! line item false))
                           (vreset! selected nil)))
     (escape! reader keys #(if (seq (options))
                             (vreset! selected {:dismissed (str buf)})
@@ -118,41 +119,42 @@
                 (when (string? message) (.write buf ^String message)))))
     (bind! keys ["\021" "\033[13;5u" "\033[27;5;13~"]
            #(let [line (str buf)]
-              (when (and (not (str/blank? line)) (nil? (first (commands/parse line)))
+              (when (and (not (str/blank? line)) (= :message (first (commands/parse line)))
                          (true? (shortcut! :chat?)))
                 (.clear buf)
-                (.write buf (str "/queue " line))
+                (.write buf (str "(queue " (commands/quoted line) ")"))
                 (.callWidget reader LineReader/ACCEPT_LINE))))
     (bind! keys ["\r"]
-           #(let [line (str buf)]
+           #(let [line (str buf)
+                  form? (commands/form? line)
+                  arrow? (= line (:line @selected))
+                  [_ _ {:keys [closed needs? exact? pick?]} :as item] (when (or form? arrow?) (choice line))]
               (cond
                 (true? (shortcut! :accept)) nil
-                (and (commands/form? line) (commands/unfinished? line)) (.write buf "\n")
-                :else
-                (let [command? (re-matches #"/\S*" line)
-                      marked (when (str/starts-with? line "/") (choice line))
-                      ;; In a list to pick from, the marked row needs no arrow key first.
-                      chosen? (or (= line (:line @selected)) (:pick? (peek marked)))
-                      [value _ opts :as item] (when (or chosen? command?) (or marked (choice line)))
-                      ;; An implicit match completes the name, never runs a
-                      ;; partial /exit, /stop or approval. Leave space for
-                      ;; required arguments even on an explicit selection.
-                      fill? (and command? item (or (:required? opts) (and (not chosen?) (not= line value))))]
-                  (when (and item (or chosen? fill?)) (insert! line item))
+
+                item
+                ;; An implicit match completes the name, never runs a partial
+                ;; (exit), (stop) or approval. A list to pick from needs no arrow
+                ;; key first. A required argument is still to be typed.
+                (let [call? (boolean (and closed (not needs?)))]
+                  (insert! line item call?)
                   (vreset! selected nil)
-                  ;; A refreshed-away selection must not submit the draft.
-                  (when-not (or fill? (and chosen? (or (not item) (mention/active line))))
-                    (.callWidget reader LineReader/ACCEPT_LINE))))))
+                  (when (and call? (or arrow? exact? pick?)) (.callWidget reader LineReader/ACCEPT_LINE)))
+
+                ;; A refreshed-away selection must not submit the draft.
+                arrow? (vreset! selected nil)
+                (and form? (commands/unfinished? line)) (.write buf "\n")
+                :else (.callWidget reader LineReader/ACCEPT_LINE))))
     (.put (.getWidgets reader) LineReader/CALLBACK_INIT
           (reify Widget (apply [_] (vreset! selected nil) true)))))
 
 (defn restore-prompts! [^LineReaderImpl reader messages pending]
   ;; Keep JLine history in memory and scoped to the selected session. Never
-  ;; turn tool output or a prompt from another client into a slash command.
+  ;; turn tool output or a prompt from another client into code to run.
   (let [history (DefaultHistory. reader)
         prompts (keep #(when (= "user" (:role %)) (:content %)) (rseq messages))]
     (doseq [line (reverse (take 500 (cond->> prompts pending (cons pending))))
-            :when (and (not (str/blank? line)) (nil? (first (commands/parse line)))
+            :when (and (not (str/blank? line)) (= :message (first (commands/parse line)))
                        (not (re-find #"[\p{Cc}&&[^\n\t]]|[\u202a-\u202e\u2066-\u2069]" line)))]
       (.add history ^String line))
     (.setHistory reader history)))

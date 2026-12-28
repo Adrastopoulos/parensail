@@ -1,13 +1,12 @@
 (ns parensail.commands.access.tools
   (:require [clojure.string :as str]
-            [parensail.client :as client]))
+            [parensail.client :as client]
+            [parensail.terminal :as term]))
 
 (def command
-  {:repl? true :help "List available REPL functions"
-   :run (fn [{:keys [session say start! busy?]} _]
+  {:repl? true :help "List the functions that the agent can use in the REPL"
+   :run (fn [{:keys [session busy?]}]
           (let [{:keys [settings state worker?]} session
-                names (mapv :usage (vals (client/functions session)))
-                show! (fn [helpers] (say (str/join "\n" (cond-> names helpers (conj helpers)))))]
-            (if (and (not busy?) (:init? settings) (not worker?))
-              (start! #(show! (client/helpers!)))
-              (show! (:helpers @state)))))})
+                helpers (if (and (not busy?) (:init? settings) (not worker?)) (client/helpers!) (:helpers @state))]
+            (cond-> (mapv :usage (vals (client/functions session))) helpers (conj helpers))))
+   :show (fn [{:keys [ui]} usages] (term/message! ui (str/join "\n" usages)))})

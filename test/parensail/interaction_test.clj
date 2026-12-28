@@ -63,12 +63,30 @@
         (is (true? (deref ready 4000 false)))
         (interaction/enqueue! app "later" :follow-up #(swap! ran conj :message))
         (interaction/enqueue! app "model" :command #(swap! ran conj :command))
-        (is (= "/queue later" (interaction/dequeue! app)))
+        (is (= "(queue \"later\")" (interaction/dequeue! app)))
         (is (nil? (interaction/dequeue! app)))
         (deliver go true)
         (.shutdown runner)
         (is (.awaitTermination runner 5 TimeUnit/SECONDS))
         (is (= [:command] @ran))
+        (finally (deliver go true) (interaction/close! app))))))
+
+(deftest a-typed-form-runs-beside-a-turn-and-can-stop-it-without-stopping-itself
+  (with-open [ui (interface)]
+    (let [app (interaction/begin ui {})
+          started (promise) stopped (promise) go (promise) after (promise)]
+      (try
+        (interaction/enqueue! app "long turn" :steer
+                              #(try (deliver started true) @go (catch InterruptedException e (deliver stopped true) (throw e))))
+        (is (true? (deref started 5000 :timeout)))
+        (is (true? (deref (interaction/form! app (fn [] (interaction/stop! app) (Thread/sleep 1) (deliver after :finished))) 5000 :timeout)))
+        (is (true? (deref stopped 5000 :timeout)))
+        (is (= :finished (deref after 0 :interrupted)))
+        (let [form (promise) ended (interaction/form! app #(do (deliver form true) (Thread/sleep 60000)))]
+          (is (true? (deref form 5000 :timeout)))
+          (interaction/stop! app)
+          (is (true? (deref ended 5000 :timeout)) "Esc also ends a form")
+          (is (nil? @(:activity ui))))
         (finally (deliver go true) (interaction/close! app))))))
 
 (deftest a-command-stopped-before-the-worker-starts-cannot-change-the-saved-session

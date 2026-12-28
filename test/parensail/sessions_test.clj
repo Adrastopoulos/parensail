@@ -5,7 +5,8 @@
             [parensail.commands.chat.resume :as resume]
             [parensail.core :refer [with-core]]
             [parensail.history :as history]
-            [parensail.sessions :as sessions])
+            [parensail.sessions :as sessions]
+            [parensail.terminal :as term])
   (:import [java.io Closeable File]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -38,8 +39,9 @@
                   (history/save! session {:model "offline" :messages [] :pending title})
                   (.setLastModified ^File (:path session) time)))
         said (fn [settings] (let [out (atom nil)]
-                              (with-core settings
-                                #((:run resume/command) {:settings settings :say (fn [text] (reset! out text))} nil))
+                              (with-redefs [term/message! (fn [_ text] (reset! out text))]
+                                (with-core settings
+                                  #((:show resume/command) {} ((:run resume/command) {:settings settings}))))
                               @out))]
     (try
       (is (= "No saved sessions." (said (settings "here"))))
@@ -49,5 +51,5 @@
       (is (= [[(str root "/here") "Third"] [(str root "/there") "Second"] [(str root "/here") "First"]]
              (map #(take-last 2 (str/split % #"  ")) (str/split-lines (said (settings "here"))))))
       (is (= ["Third" "First"] (map :title (history/recent (settings "here")))))
-      (is (re-find #"disabled" (said (assoc (settings "here") :save? false))))
+      (is (thrown-with-msg? Exception #"disabled" (said (assoc (settings "here") :save? false))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))

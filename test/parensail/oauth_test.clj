@@ -131,14 +131,14 @@
             (is (= stored (slurp (sign-in-file settings)))))
           (swap! state #(merge (dissoc % :token-answer) refused))
           (with-open [unattended (open :approve (fn [_] (throw (ex-info "Not run: no grant." {}))))]
-            (is (= "MCP server :fake: Sign in with /login fake." (error-message #(echo unattended)))))
+            (is (= "MCP server :fake: Sign in with (login \"fake\")." (error-message #(echo unattended)))))
           (is (not (re-find #"-token-1" (slurp (sign-in-file settings)))))
           (is (= 1 (echo session)))
           (is (= 2 (:pages @state)))
           (testing "Slack reports a refusal with status 200"
             (swap! state assoc :access #{} :token-answer [200 {} "{\"ok\":false,\"error\":\"invalid_refresh_token\"}"])
             (with-open [unattended (open :approve (constantly false))]
-              (is (str/includes? (error-message #(echo unattended)) "/login fake")))))))))
+              (is (str/includes? (error-message #(echo unattended)) "(login \"fake\")")))))))))
 
 (deftest an-answer-with-a-wrong-state-or-issuer-gives-no-token
   (doseq [[answer message] [[{:state "forged"} "wrong state"]
@@ -170,7 +170,7 @@
       (let [other (server/start! {})]
         (try
           (with-open [session (mcp/open-session {:fake {:url (:url other)}} {:settings settings})]
-            (is (str/includes? (error-message #(echo session)) "/login fake")))
+            (is (str/includes? (error-message #(echo session)) "(login \"fake\")")))
           (is (every? nil? (map :authorization @(:requests other))))
           (testing "also when the file names another address"
             (let [file (sign-in-file settings)]
@@ -260,22 +260,20 @@
       (with-open [session (open :approve nil)]
         (let [operations (#'core/operations {:current (atom {:clients session}) :settings {} :peer (atom nil)
                                              :image nil :glass nil :confirmed (atom #{}) :windows (atom {})})
-              said (atom nil)
               registry (commands/registry builtins/all false)
-              run (fn [arg] ((:run (registry "/login")) {:say #(reset! said %) :registry registry} arg) @said)]
+              run (fn [name & args] (commands/run! {:registry registry} name args))]
           (with-redefs [client/call! (fn [op & args] (apply (operations op) args))
                         image/modified? (constantly false)]
-            (is (= "fake  needs a sign-in" (run nil)))
-            (is (= "Signed in to fake." (run "fake")))
-            (is (= "fake  signed in" (run nil)))
-            (is (str/includes? (run "fake of") "[NAME [off]]"))
-            (is (str/includes? (error-message #(run "other")) "Unknown MCP server"))
+            (is (= [{:server "fake" :state :needed}] (run "login")))
+            (is (= [{:server "fake" :state :signed-in}] (run "login" "fake") (run "login")))
+            (is (str/includes? (error-message #(run "login" "fake" "off")) "(login [server])"))
+            (is (str/includes? (error-message #(run "login" "other")) "Unknown MCP server"))
             (with-redefs [image/modified? (constantly true), glass/ask! (constantly false)]
-              (doseq [arg [nil "fake" "fake off"]]
-                (is (= "Declined." (error-message #(run arg))))))
+              (doseq [call [["login"] ["login" "fake"] ["logout" "fake"]]]
+                (is (= "Declined." (error-message #(apply run call))))))
             (is (= 1 (:pages @state)))
-            (run "fake off")
-            (is (= "fake  needs a sign-in" (run nil)))))))))
+            (run "logout" "fake")
+            (is (= [{:server "fake" :state :needed}] (run "login")))))))))
 
 (deftest a-sign-in-can-be-interrupted
   (with-server {}
@@ -299,10 +297,10 @@
                                                                        :event! identity :approve approve} options))]
                     (try (error-message #(throw (ex-info (session/evaluate! session "[(mcp/servers) (mcp/call \"fake\" \"echo\" {:n 1})]") {})))
                          (finally ((:close! session))))))]
-        (is (str/includes? (run {:auto true} (constantly true)) "Sign in with /login fake"))
-        (is (str/includes? (run {:interactive? true} (constantly false)) "/login fake"))
+        (is (str/includes? (run {:auto true} (constantly true)) "Sign in with (login \"fake\")"))
+        (is (str/includes? (run {:interactive? true} (constantly false)) "(login \"fake\")"))
         (testing "full access still asks for a sign-in"
-          (is (str/includes? (run {:full true} (constantly false)) "/login fake")))
+          (is (str/includes? (run {:full true} (constantly false)) "(login \"fake\")")))
         (is (nil? (:pages @state)))))))
 
 (deftest tool-lists-are-short-and-one-tool-is-complete

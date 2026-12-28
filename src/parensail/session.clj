@@ -38,6 +38,10 @@
   (:import [java.io Closeable]
            [java.time Duration]))
 
+(def ^:dynamic *lane*
+  "Whose evaluation this thread serves: the \"agent\", or the \"person\" at the prompt."
+  "agent")
+
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
 
@@ -67,15 +71,18 @@
 
 (defn- worker! [{:keys [settings worker operations state paths dirs attach!]}]
   (or @worker
-      (let [{:keys [workspace read-only? init executables git home]} settings
-            process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
-                                           :read-only? read-only? :executables executables :git git :home home :dirs @dirs
-                                           :image! #(attach! (media/prepare %))})]
-        (try
-          (when (and (not read-only?) init)
-            (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
-          (reset! worker process)
-          (catch Exception e (.close ^Closeable process) (throw e))))))
+      ;; The agent and the person can both be the first to need it.
+      (locking worker
+        (or @worker
+            (let [{:keys [workspace read-only? init executables git home]} settings
+                  process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
+                                                 :read-only? read-only? :executables executables :git git :home home :dirs @dirs
+                                                 :image! #(attach! (media/prepare %))})]
+              (try
+                (when (and (not read-only?) init)
+                  (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
+                (reset! worker process)
+                (catch Exception e (.close ^Closeable process) (throw e))))))))
 
 (defn helpers!
   "Initialize the current worker on its serial lane. Looking at a session or
@@ -128,38 +135,67 @@
     (grants/save! settings @project grants)
     (count grants)))
 
-(defn- stopped! [{:keys [state worker event! cancel-work!]}]
-  (cancel-work!)
-  (swap! state assoc :restarted? true)
-  (stop-worker! worker)
-  (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."}))
+(defn- stopped!
+  "Ends the worker that an evaluation used. The end of one worker reaches both
+  lanes, so only the first may act: the other could stop its replacement."
+  [{:keys [state worker event! cancel-work!]} process]
+  (when (or (nil? process) (compare-and-set! worker process nil))
+    (cancel-work!)
+    (swap! state assoc :restarted? true)
+    (when process (.close ^Closeable process))
+    (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."})))
+
+(defn- clipped [text]
+  (if (> (count text) 600) (str (subs text 0 600) "…") text))
+
+(defn- remember-typed! [{:keys [typed]} code value]
+  (swap! typed (fn [runs]
+                 (vec (take-last 20 (conj runs (str (clipped code) "\n=> "
+                                                    (if (string? value) (clipped value) "shown to the user"))))))))
+
+(defn- typed!
+  "What the person ran in the shared REPL since the agent last heard of it."
+  [{:keys [typed]}]
+  (when-let [runs (seq (first (reset-vals! typed [])))]
+    (str "The user ran this in the REPL that you share. For information, not a request:\n" (str/join "\n" runs))))
 
 (defn evaluate!
   ([session code] (evaluate! session code false))
-  ([{:keys [denied? event! attached] :as session} code strict?]
-   (vreset! denied? false)
-   (reset! attached [])
-   (event! {:type :status :text "Evaluating"})
-   (try
-     (let [open @(:dirs session)
-           process (worker! session)
-           value (if strict? (repl/run! process "eval" code) (repl/evaluate process code))]
-       (when-not (= open @(:dirs session))
-         (stop-worker! (:worker session))
-         (swap! (:state session) assoc :restarted? true))
-       (when @denied? (throw (ex-info @denied? {:declined true})))
-       value)
-     (catch InterruptedException e (stopped! session) (throw e))
-     (catch clojure.lang.ExceptionInfo e
-       (when (:reset-worker (ex-data e)) (stopped! session))
-       (throw e)))))
+  ([{:keys [event!] :as session} code strict?]
+   (let [denied? (get-in session [:denied? *lane*])
+         running (volatile! nil)]
+     (vreset! denied? false)
+     (reset! (get-in session [:attached *lane*]) [])
+     ;; This status belongs to the cell of the agent that is on screen.
+     (when (= "agent" *lane*) (event! {:type :status :text "Evaluating"}))
+     (try
+       (let [open @(:dirs session)
+             process (vreset! running (worker! session))
+             controls (:controls (:settings session))
+             _ (when controls (some->> (controls) (repl/offer! process *lane*)))
+             value (if strict? (repl/run! process "eval" code) (repl/evaluate process *lane* code))]
+         (when-not (= open @(:dirs session))
+           (stop-worker! (:worker session))
+           (swap! (:state session) assoc :restarted? true))
+         (when @denied? (throw (ex-info @denied? {:declined true})))
+         (when (= "person" *lane*) (remember-typed! session code value))
+         value)
+       (catch InterruptedException e (stopped! session @running) (throw e))
+       (catch clojure.lang.ExceptionInfo e
+         (when (:reset-worker (ex-data e)) (stopped! session @running))
+         (throw e))))))
 
 (defn- recalled!
   "Text from memory for the model. The person sees how much there is."
   [{:keys [event!]} {:keys [text] n :count}]
   (when text
-    (event! {:type :notice :text (str "Memory · " n (if (= 1 n) " fact" " facts") " · /memory")})
+    (event! {:type :notice :text (str "Memory · " n (if (= 1 n) " fact" " facts") " · (memory)")})
     text))
+
+(defn- background
+  "What the model gets beside a prompt or a result: facts, and what the person ran."
+  [session found]
+  (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session))]))))
 
 (defn- evaluate-cell
   "Returns the text of a result, or a map with what the model gets besides."
@@ -176,9 +212,9 @@
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
           (let [result (activity/during (:meter session) :tool #(evaluate! session code))
-                images (first (reset-vals! attached []))]
+                images (first (reset-vals! (attached *lane*) []))]
             (event! (cond-> {:type :result :id id :text result} (seq images) (assoc :images images)))
-            (let [context (some->> (:memory session) memory/late! (recalled! session))]
+            (let [context (background session (some-> (:memory session) memory/late!))]
               (if (or context (seq images))
                 (cond-> {:content result} (seq images) (assoc :images images) context (assoc :context context))
                 result)))))
@@ -236,7 +272,7 @@
                       :git? (:git? @(:location session))
                       :model model :effort effort :operations operations :tool-history-chars budget
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
-                      :unattended? (permissions/unattended? policy) :mode (:mode @policy)
+                      :unattended? (permissions/unattended? policy) :mode (:mode @policy) :shared? (some? (:controls settings))
                       ;; A live loop calls back on another thread. Keep a timed turn's
                       ;; permission and lifetime restrictions there too.
                       :evaluate (bound-fn [code title] (evaluate-cell session code title))
@@ -253,7 +289,7 @@
     ;; Restoring a session never runs code or submits a prompt automatically.
     (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true :running-effort (or effort "default")})
     (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
-          context (recalled! session found)
+          context (background session found)
           prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
@@ -312,7 +348,7 @@
   [{:keys [background event!] :as session} id]
   (when background
     (when-let [text (jobs/notification! background id)]
-      (event! {:type :notice :text (str "Job " id " finished · /jobs " id)})
+      (event! {:type :notice :text (str "Job " id " finished · (jobs \"" id "\")")})
       (prompt! session text))))
 
 (def ^:private worker-functions
@@ -358,7 +394,7 @@
     {:id id :model model :effort (or effort "default") :mode (:mode @policy) :saved? (boolean store)
      :workspace (:workspace settings)
      :resume (cond (not store) "History disabled"
-                   (:global-resume? settings) "Use /resume ID or --resume ID from any directory. /cd keeps this chat, not bindings or grants."
+                   (:global-resume? settings) "Use (resume \"id\") or --resume ID from any directory. (cd \"dir\") keeps this chat, not bindings or grants."
                    :else "This client loads sessions in their original directory.")}))
 
 (defn reloadable? [{:keys [settings state store]}]
@@ -426,7 +462,7 @@
         project (delay (:project @location))
         policy (permissions/policy (assoc settings :kept-grants
                                           (when (and save? (not read-only?)) (grants/load-for settings @project))))
-        denied? (volatile! false)
+        denied? {"agent" (volatile! false) "person" (volatile! false)}
         clients (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!})
         sources (atom [])
         worker (atom nil)
@@ -450,13 +486,14 @@
                         (throw e))))
         owns-store? (atom (nil? previous))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
-        attached (atom [])
+        attached {"agent" (atom []) "person" (atom [])}
         attach! (fn [image]
-                  (when (>= (count @attached) attachment/request-limit)
-                    (throw (ex-info (str "One result can have up to " attachment/request-limit " images.") {})))
-                  (let [ref (media/add! (:own images) image)]
-                    (swap! attached conj ref)
-                    ref))
+                  (let [attached (attached *lane*)]
+                    (when (>= (count @attached) attachment/request-limit)
+                      (throw (ex-info (str "One result can have up to " attachment/request-limit " images.") {})))
+                    (let [ref (media/add! (:own images) image)]
+                      (swap! attached conj ref)
+                      ref)))
         close! (fn []
                  (each! #(delegate/cancel! jobs)
                         #(when background (jobs/cancel! background true))
@@ -491,7 +528,7 @@
                           :attach-image! #(attach! (media/from-base64 %))
                           :approve (fn [action]
                                      ;; The prelude defines helpers. It has no host authority.
-                                     (when (and @worker (not @denied?))
+                                     (when (and @worker (not @(denied? *lane*)))
                                        (when command-policy
                                          (cond
                                            (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
@@ -502,8 +539,8 @@
                                                                              (:rewrite? action) (conj "--force-with-lease")))))
                                        (if (or (authorize-typed! action) (authorize! action))
                                          (do (event! {:type :host :action action}) true)
-                                         (do (vreset! denied? (if-let [server (:login action)]
-                                                                (str "Sign-in declined. Sign in with /login " server ".")
+                                         (do (vreset! (denied? *lane*) (if-let [server (:login action)]
+                                                                (str "Sign-in declined. Sign in with (login \"" server "\").")
                                                                 "Host request declined."))
                                              false)))))
             inspect-in (fn [workspace]
@@ -550,11 +587,8 @@
                                     (fn [action]
                                       (activity/during meter :approval
                                                        #(true? (approve (assoc action :operator? true)))))))
-                     ;; Only the human's explicit /search command can use this function.
-                     ;; The worker can see only the operation behind the regular broker.
-                     :search! (when (contains? operations "web/search")
-                                (get-in (capabilities/web-operations
-                                         (assoc broker :approve #(boolean (:search %)))) ["web/search" :invoke]))
+                     :search? (contains? operations "web/search")
+                     :typed (atom [])
                      :sources (:sources guidance) :skills (:skills guidance) :due-rules (rules/watcher (:rules guidance))
                      :rules (update-vals (:rules guidance) #(if (:always? %) "Always" (:description %)))
                      :messages (:messages @state) :pending (:pending @state) :pending-images (:pending-images @state) :close! close!}

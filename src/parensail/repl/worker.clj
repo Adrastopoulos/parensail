@@ -8,7 +8,8 @@
             [parensail.repl.wire :as wire])
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]
-           [java.util Base64]))
+           [java.util Base64]
+           [java.util.concurrent LinkedBlockingQueue]))
 
 (def ^:private output-limit 16384)
 
@@ -43,11 +44,55 @@
         (fn? x) (or (::operation (meta x)) (local-names x) x)
         :else x))
 
-(defn- install! [in out operations]
+(def ^:private ^:dynamic *lane*
+  "The evaluation that this thread runs: its :id, the :queue of its messages and
+  its :owner thread. The agent and the person each have one, in one process, so
+  they share every definition and neither waits for the other."
+  nil)
+
+(defn- own-lane [problem]
+  ;; A future inherits the binding, but only the owner can wait for a reply.
+  (let [{:keys [owner] :as lane} *lane*]
+    (when-not (and owner (identical? owner (Thread/currentThread)))
+      (throw (ex-info problem {})))
+    lane))
+
+(defn- send! [out {:keys [id]} tag payload]
+  (locking out (wire/send! out [id tag payload])))
+
+(defn- reply! [{:keys [^LinkedBlockingQueue queue]}]
+  (let [[status value] (.take queue)]
+    (if (= status "ok") value (throw (ex-info value {})))))
+
+(defn- host-function [out op view?]
+  (with-meta
+    (fn [& args]
+      (let [lane (own-lane "Call host functions on the REPL thread.")
+            _ (send! out lane op (mapv argument args))
+            value (walk/keywordize-keys (reply! lane))]
+        (if (and view? (instance? clojure.lang.IObj value))
+          (vary-meta value assoc ::view op)
+          value)))
+    {::operation op}))
+
+(defn- offer!
+  "Adds the functions that control the application. Each is in the namespace app,
+  and under its bare name in user, where a definition of the session wins."
+  [out functions]
+  (let [user (the-ns 'user)]
+    (create-ns 'app)
+    (binding [*ns* user] (alias 'app 'app))
+    (doseq [[op doc] functions]
+      (let [id (with-meta (symbol (name (symbol op))) {:doc doc})
+            f (host-function out op true)
+            shown (ns-resolve user id)]
+        (intern 'app id f)
+        (when (or (nil? shown) (::operation (meta @shown))) (intern user id f))))))
+
+(defn- install! [out operations]
   ;; Only operation names and help cross into the worker, never client objects.
   ;; Each namespace has its offered name, so ns-publics and find-ns can find it.
-  (let [owner (Thread/currentThread)
-        names (into #{} (map (comp symbol namespace symbol key)) operations)]
+  (let [names (into #{} (map (comp symbol namespace symbol key)) operations)]
     (when-let [taken (some find-ns names)]
       (throw (ex-info (str "Host operations cannot extend namespace " (ns-name taken)) {})))
     (doseq [n names]
@@ -56,27 +101,18 @@
     (doseq [[op doc] operations]
       (let [sym (symbol op)]
         (intern (symbol (namespace sym)) (with-meta (symbol (name sym)) {:doc doc})
-                (with-meta
-                  (fn [& args]
-                    (when-not (identical? owner (Thread/currentThread))
-                      (throw (ex-info "Call host functions on the REPL thread." {})))
-                    (wire/send! out [op (mapv argument args)])
-                    (let [[status value] (wire/receive! in)]
-                      (if (= status "ok")
-                        (walk/keywordize-keys value)
-                        (throw (ex-info value {})))))
-                  {::operation op}))))))
+                (host-function out op false))))))
 
 (defn- send-image!
   "Sends a file in parts, because one message has a size limit."
-  [in out ^InputStream file]
-  (loop [part (.readNBytes file 1500000)]
-    (let [more (.readNBytes file 1500000)
-          last? (zero? (alength more))]
-      (wire/send! out ["image" {:data (.encodeToString (Base64/getEncoder) part) :last? last?}])
-      (when-not last? (recur more))))
-  (let [[status value] (wire/receive! in)]
-    (if (= status "ok") value (throw (ex-info value {})))))
+  [out ^InputStream file]
+  (let [lane (own-lane "Call file/image on the REPL thread.")]
+    (loop [part (.readNBytes file 1500000)]
+      (let [more (.readNBytes file 1500000)
+            last? (zero? (alength more))]
+        (send! out lane "image" {:data (.encodeToString (Base64/getEncoder) part) :last? last?})
+        (when-not last? (recur more))))
+    (reply! lane)))
 
 (defn- helpers []
   (str/join "\n" (for [[n v] (sort (ns-publics 'user))
@@ -84,45 +120,65 @@
                        :when arglists]
                    (str n " " (pr-str arglists) (when doc (str " " doc))))))
 
-(defn -main [& _]
-  (let [in (DataInputStream. System/in)
-        out (DataOutputStream. System/out)
-        owner (Thread/currentThread)
-        sink (PrintStream. (OutputStream/nullOutputStream))
+(defn- serve!
+  "Evaluates the messages of one lane on this thread, until the process ends."
+  [out operations {:keys [^LinkedBlockingQueue queue] :as lane}]
+  (let [owner (Thread/currentThread)
+        lane (assoc lane :owner owner)
         initialized (Object.)
-        operations (wire/receive! in)
         buffer (StringBuilder.)
         writer (bounded-writer buffer)
-        finish! (fn [tag text] (wire/send! out [tag text]) (.setLength buffer 0))]
-    (System/setIn (InputStream/nullInputStream))
-    (System/setOut sink)
-    (System/setErr sink)
-    (binding [*ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
+        finish! (fn [tag text] (send! out lane tag text) (.setLength buffer 0))]
+    (binding [*lane* lane
+              *ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
               *print-length* 100 *print-level* 12
               shell/*check!* (when (contains? operations "policy/check")
                                (fn [& args] (apply (find-var 'policy/check) args)))
               files/*changed!* #(when (identical? owner (Thread/currentThread))
-                                  (wire/send! out ["edit" %]))
-              files/*image!* (fn [file]
-                               (when-not (identical? owner (Thread/currentThread))
-                                 (throw (ex-info "Call file/image on the REPL thread." {})))
-                               (send-image! in out file))]
+                                  (send! out lane "edit" %))
+              files/*image!* (fn [file] (send-image! out file))]
+      (main/repl :prompt (constantly nil)
+                 :read (fn [_ _] (.take queue))
+                 :eval (fn [[kind code]]
+                         (if (= kind "install")
+                           (do (offer! out code) initialized)
+                           (let [value (load-string code)]
+                             (if (= kind "init") initialized value))))
+                 :print (fn [value]
+                          (let [view (::view (meta value))]
+                            (cond
+                              (identical? initialized value) (finish! "result" (helpers))
+                              ;; The prompt shows such a value as a list or a table. The agent reads data.
+                              (and view (= "person" (:id lane))) (finish! "view" [view value (str buffer)])
+                              :else (do (pr value) (finish! "result" (str buffer))))))
+                 :caught (fn [e]
+                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (or (:cause (Throwable->map e)) (str e)))))))))
+
+(defn -main [& _]
+  (let [in (DataInputStream. System/in)
+        out (DataOutputStream. System/out)
+        sink (PrintStream. (OutputStream/nullOutputStream))
+        operations (wire/receive! in)
+        queues {"agent" (LinkedBlockingQueue.) "person" (LinkedBlockingQueue.)}]
+    (System/setIn (InputStream/nullInputStream))
+    (System/setOut sink)
+    (System/setErr sink)
+    (binding [*ns* (the-ns 'user)]
       (alias 'file 'parensail.repl.files)
       (alias 'str 'clojure.string)
       (alias 'io 'clojure.java.io)
       (alias 'sh 'parensail.repl.shell)
       (alias 'json 'clojure.data.json)
       (refer 'parensail.repl.shell :only '[sh sh!])
-      (install! in out operations)
-      (main/repl :prompt (constantly nil)
-                 :read (fn [_ exit] (try (wire/receive! in) (catch EOFException _ exit)))
-                 :eval (fn [[kind code]]
-                         (let [value (load-string code)]
-                           (if (= kind "init") initialized value)))
-                 :print (fn [value]
-                          (if (identical? initialized value)
-                            (finish! "result" (helpers))
-                            (do (pr value) (finish! "result" (str buffer)))))
-                 :caught (fn [e]
-                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (or (:cause (Throwable->map e)) (str e)))))))
+      (install! out operations))
+    (doseq [[id queue] queues]
+      (doto (Thread. ^Runnable #(serve! out operations {:id id :queue queue}) (str "repl-" id))
+        (.setDaemon true)
+        .start))
+    (try
+      (loop []
+        (let [[id kind payload] (wire/receive! in)]
+          (.put ^LinkedBlockingQueue (queues id) [kind payload])
+          (recur)))
+      (catch EOFException _))
     (shutdown-agents)))

@@ -3,4 +3,4 @@
 
 (def command
   {:repl? true :help "Cancel current and queued work, keeping this session"
-   :run (fn [app _] (interaction/stop! app))})
+   :run (fn [app] (interaction/stop! app) nil)})

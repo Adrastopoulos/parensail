@@ -1,6 +1,9 @@
 (ns parensail.commands
-  "A command owns its handler, documentation and suggestions. The registry is
-  a value, injected per console, with no global registration or project loading."
+  "The functions that control the application, such as (model \"id\"). Each owns its
+  code, help and suggestions. :run takes the context and plain arguments and
+  returns data, and :show displays that data to the person. The registry is a
+  value, injected per console, with no global registration or project loading."
+  (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
             [parensail.mention :as mention])
   (:import [java.io PushbackReader StringReader]))
@@ -8,10 +11,12 @@
 (defn registry [definitions direct?]
   (reduce
    (fn [items {:keys [name section help run repl?] :as command}]
-     (when-not (and (string? name) (re-matches #"/[a-z][a-z0-9-]*" name)
+     (when-not (and (string? name) (re-matches #"[a-z][a-z0-9-]*" name)
                     (not (str/blank? section)) (not (str/blank? help)) (fn? run))
        (throw (ex-info (str "Invalid command: " name) {})))
-     (when-not (contains? #{nil :idle :setting-idle :serial :inspect :setting} (:lane command))
+     ;; :idle replaces what a turn uses, and :setting-idle does with arguments.
+     ;; :setting with arguments waits for the end of the turn.
+     (when-not (contains? #{nil :idle :setting-idle :setting} (:lane command))
        (throw (ex-info (str "Unknown execution policy for " name) {})))
      (when (contains? items name)
        (throw (ex-info (str "Duplicate command: " name) {})))
@@ -19,7 +24,7 @@
    (sorted-map) definitions))
 
 (defn form?
-  "Whether input is Clojure for the REPL, not a message."
+  "Whether input is Clojure, not a message."
   [input]
   (str/starts-with? (str/triml input) "("))
 
@@ -33,54 +38,64 @@
            (catch RuntimeException e (str/starts-with? (str (ex-message e)) "EOF while reading"))))))
 
 (defn parse
-  "The command of a line and its argument. A slash controls Parensail, an opening
-  parenthesis runs Clojure, and anything else is a message without a command."
+  "What a line is: a :form for an opening parenthesis, and otherwise a :message."
   [input]
   (let [line (str/trim input)]
     (cond
-      (form? line) ["/repl" line]
-      (#{"exit" "quit" "/exit" "/quit"} line) ["/exit"]
-      (str/starts-with? line "/") (str/split line #"\s+" 2)
-      :else [nil input])))
+      (#{"exit" "quit"} line) [:form "(exit)"]
+      (form? line) [:form line]
+      :else [:message input])))
 
-(defn help [registry topic]
-  (if (str/blank? topic)
-    (let [sections (group-by :section (vals registry))]
-      (str/join "\n" (for [[section commands] (sort-by first sections)]
-                       (format "%-9s %s" section (str/join "  " (map :name commands))))))
-    (let [key (str "/" (str/replace-first (str/trim topic) #"^/" ""))]
-      (if-let [{:keys [args help]} (get registry key)]
-        (str key (when args (str " " args)) "  " help)
-        (str "Unknown command: " key)))))
+(defn quoted
+  "Text as a Clojure string that keeps its line breaks readable."
+  [text]
+  (str "\"" (str/escape text {\\ "\\\\" \" "\\\""}) "\""))
+
+(defn usage [{:keys [name args]}]
+  (str "(" name (when args (str " " args)) ")"))
+
+(defn help
+  ([registry]
+   (let [sections (group-by :section (vals registry))]
+     (str/join "\n" (for [[section commands] (sort-by first sections)]
+                      (format "%-9s %s" section (str/join "  " (map :name commands)))))))
+  ([registry topic]
+   (if-let [command (registry topic)]
+     (str (usage command) "  " (:help command))
+     (throw (ex-info (str "No function of the application is named " topic ". (help) lists them.") {})))))
+
+(defn run! [{:keys [registry] :as context} name args]
+  (let [{:keys [run] :as command} (or (registry name) (throw (ex-info (str "Unknown function: " name) {})))]
+    (try (apply run context args)
+         (catch clojure.lang.ArityException _ (throw (ex-info (str "Usage: " (usage command)) {}))))))
 
 (defn matching [prefix values]
-  (for [value values :when (str/starts-with? value prefix)] [value nil]))
+  (for [value values :when (str/starts-with? (name value) prefix)] [value nil]))
 
-(defn completions [registry input {:keys [files] :as options}]
+(defn- names [registry prefix]
+  (for [{:keys [name help args required? pick?] :as command} (vals registry) :when (str/starts-with? name prefix)]
+    [name help (cond-> {:closed (str "(" name ")") :exact? (= name prefix) :needs? (boolean (or required? pick?))}
+                 args (assoc :open (str "(" name " "))
+                 required? (assoc :label (subs (usage command) 1 (dec (count (usage command))))))]))
+
+(defn- arguments [registry options id part]
+  (let [{:keys [suggest pick?]} (registry id)]
+    (when suggest
+      (for [[value help {:keys [label directory?]}] (suggest (assoc options :registry registry) (str/replace part #"\A[\":]" ""))
+            :let [text (if (string? value) (quoted value) (pr-str value))]]
+        [(if (keyword? value) (name value) (str value)) help
+         (cond-> {:closed (str "(" id " " text ")") :pick? pick?}
+           label (assoc :label label)
+           directory? (assoc :open (str "(" id " " (subs text 0 (dec (count text))))))]))))
+
+(defn completions
+  "Rows of a value, a description and options. :closed is the line that a row
+  stands for, and :open the line to continue typing from."
+  [registry input {:keys [files] :as options}]
   (if-let [{:keys [query]} (when files (mention/active input))]
     (mention/options query (files))
-    (when (and (str/starts-with? input "/") (not (str/includes? input "\n")))
-      (let [[command arg] (str/split input #"\s+" 2)]
-        (if (nil? arg)
-          (for [{:keys [name help required? pick? args]} (vals registry) :when (str/starts-with? name command)]
-            (cond-> [name help]
-              required? (conj {:required? true :label (str name " " args)})
-              pick? (conj {:required? true})))
-          (let [{:keys [suggest pick?]} (registry command)]
-            (when suggest
-              (cond->> (suggest (assoc options :registry registry) arg)
-                pick? (map (fn [[value help]] [value help {:pick? true :replace-argument? true}]))))))))))
-
-(defn dispatch!
-  "Handlers run on the editor thread unless a command requests an inspection
-  (cancellable read), serial work or an idle session. Only serial work is queued."
-  [{:keys [registry busy? say inspect! start!] :as context} name arg]
-  (if-let [{:keys [run lane required?]} (registry name)]
-    (let [execute #(run context arg)]
-      (cond
-        (and required? (str/blank? arg)) (say (help registry name))
-        (and busy? (or (= lane :idle) (and arg (= lane :setting-idle)))) (say "Session busy.")
-        (= lane :inspect) (inspect! execute)
-        (or (= lane :serial) (and arg (= lane :setting))) (start! execute)
-        :else (execute)))
-    (say (str "Unknown command: " name))))
+    (when-not (str/includes? input "\n")
+      (if-let [[_ prefix] (re-matches #"\s*\((?:app/)?([a-z][a-z0-9-]*)?" input)]
+        (names registry (or prefix ""))
+        (when-let [[_ id part] (re-matches #"\s*\((?:app/)?([a-z][a-z0-9-]*)\s+(.*)" input)]
+          (when (or (= ":" part) (unfinished? input)) (arguments registry options id part)))))))

@@ -1,0 +1,8 @@
+(ns parensail.commands.context.forget
+  (:require [parensail.client :as client]
+            [parensail.terminal :as term]))
+
+(def command
+  {:args "id" :required? true :help "Remove one fact from memory"
+   :run (fn [_ id] (client/forget-memory! id) id)
+   :show (fn [{:keys [ui]} id] (term/note! ui (str "Removed " id ".")))})

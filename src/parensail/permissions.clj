@@ -33,9 +33,9 @@
 (defn scopes
   "What a person can allow besides this one action: :session, and maybe :wide.
   Each is a :grant and a :label."
-  [{:keys [mcp tool outside-sandbox hook GET search cell operator? save-definitions widen continue push login agent add-dir same-project?] :as action}]
+  [{:keys [mcp tool outside-sandbox hook GET search cell operator? save-definitions widen control continue push login agent add-dir same-project?] :as action}]
   (cond
-    (or cell operator? save-definitions widen continue push login) nil
+    (or cell operator? save-definitions widen control continue push login) nil
     mcp (let [server (name mcp)]
           (cond-> {:wide {:grant {:mcp mcp} :label (str "every tool of " server)}}
             tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})
@@ -102,7 +102,7 @@
 
 (defn change! [policy mode]
   (when-not (#{:ask :workspace :auto :full :reset} mode)
-    (throw (ex-info "Use /permissions workspace, full, auto, ask or reset." {})))
+    (throw (ex-info "Use (permissions :workspace), :full, :auto, :ask or :reset." {})))
   (when (and (= :read-only (:mode @policy)) (not= mode :reset))
     (throw (ex-info "This is a read-only session." {})))
   (swap! policy
@@ -115,7 +115,7 @@
 
 (defn search! [policy scope]
   (when (= :read-only (:mode @policy)) (throw (ex-info "This is a read-only session." {})))
-  (when-not (#{:ask :on :off} scope) (throw (ex-info "Use /web on, ask or off." {})))
+  (when-not (#{:ask :on :off} scope) (throw (ex-info "Use (web :on), (web :ask) or (web :off)." {})))
   (swap! policy #(-> % (assoc :search scope) (update :grants (fn [grants] (into #{} (remove :search) grants))))))
 
 (defn unattended? [policy]

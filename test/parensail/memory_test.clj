@@ -132,7 +132,7 @@
                 (is (str/starts-with? prompt "How do invoices round?\n\n<memory>"))
                 (is (str/includes? prompt "Invoices round half up.")))
               (is (= "How do invoices round?" (:content (first (:messages @(:state s))))))
-              (is (some #(= "Memory · 1 fact · /memory" (:text %)) @events))
+              (is (some #(= "Memory · 1 fact · (memory)" (:text %)) @events))
               ((:close! s))
               (testing "a resumed conversation sends the same bytes again"
                 (let [s (open (:id s))]

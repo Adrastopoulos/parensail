@@ -278,7 +278,7 @@
     {:target target :kind kind :start start}))
 
 (defn- string-uses [form]
-  ;; REPL functions and slash commands are registered and looked up by string.
+  ;; REPL functions are registered and looked up by string.
   (for [{:keys [tag value start]} (tree-seq :children :children form)
         :let [[_ name] (when (= :string tag) (re-matches #"\"(/?[a-z][a-z0-9/!?-]*)\"" value))]
         :when name]

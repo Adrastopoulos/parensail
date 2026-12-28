@@ -57,7 +57,7 @@
   (str "src/" (-> name (str/replace "-" "_") (str/replace "." "/")) ".clj"))
 
 (defn- command-name [name]
-  (when-let [[_ id] (re-matches #"parensail\.commands\.[a-z]+\.([a-z0-9-]+)/command" name)] (str "/" id)))
+  (when-let [[_ id] (re-matches #"parensail\.commands\.[a-z]+\.([a-z0-9-]+)/command" name)] (str "app/" id)))
 
 (defn- describe [path text starts {:keys [name kind start end private? arglists doc entries]}]
   (let [command (command-name name)
@@ -67,7 +67,7 @@
       private? (assoc :private? true)
       (seq arglists) (assoc :arglists (vec arglists))
       doc (assoc :doc doc)
-      command (assoc :command command :usage (str command (when args (str " " args))))
+      command (assoc :command command :usage (str "(" command (when args (str " " args)) ")"))
       (and command help) (assoc :help help))))
 
 (defn- clip [text]
@@ -126,7 +126,7 @@
 (defn source
   "Returns one definition of the running release: its full :name, :path in a checkout,
   :line and exact, complete :source. A namespace name gives its ns form, and
-  \"/command\" gives the definition of that command."
+  \"app/model\" gives the definition behind that function."
   [name]
   (let [name (checked-name name)]
     (or (find-definition name) (throw (unknown name)))))
@@ -202,20 +202,20 @@
   [functions]
   {"self/source"
    {:usage (str "(self/source \"parensail.editor/create\" [offset]) exact :source, :path and :line of a definition, private"
-                " or public, a namespace's ns form or a \"/command\" in the running release, not the workspace."
+                " or public, a namespace's ns form or a function such as \"app/model\" in the running release, not the workspace."
                 " If there is a :next, pass it as offset.")
     :invoke (fn
               ([name] (source-operation functions name 0))
               ([name offset] (source-operation functions name offset)))}
    "self/references"
-   {:usage (str "(self/references name [offset]) uses of a definition, namespace, \"/command\" or REPL function in"
+   {    :usage (str "(self/references name [offset]) uses of a definition, namespace or REPL function in"
                 " Parensail, by :path, :line and enclosing :in. Inferred from text: confirm with LSP before a rename.")
     :invoke (fn
               ([name] (references functions name 0))
               ([name offset] (references functions name offset)))}
    "self/doc"
-   {:usage (str "(self/doc) lists Parensail namespaces. (self/doc name [offset]) documents a definition, \"/command\" or"
-                " REPL function, or lists the definitions of a namespace.")
+   {    :usage (str "(self/doc) lists Parensail namespaces. (self/doc name [offset]) documents a definition or REPL function,"
+                " or lists the definitions of a namespace.")
     :invoke (fn
               ([] (documentation functions "parensail" 0))
               ([name] (documentation functions name 0))
