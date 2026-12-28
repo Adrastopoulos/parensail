@@ -108,9 +108,10 @@ Memory keeps facts about each project on this computer: /memory shows them, and
 :memory {:shared {:type :hindsight :server :name}}
 It then receives your prompts and the answers, but no tool results.
 :agents {:limit 8} sets how many agents can run at a time.
-(file/view \"a\" \"b\") prints numbered file previews. Give a directory for its
-visible entries and previews of small text files. (file/lines path start end)
-reads a range. File and directory reads happen inside the workspace sandbox.
+(file/view) shows the workspace with bounded previews of small files, samples
+of large files and up to four immediate subfolders. (file/view \"a\" \"b\") shows
+only the named files or folders. (file/lines path start end) reads a range.
+These reads happen only on request, inside the workspace sandbox.
 (sh! command & args) returns stdout and stops the cell on failure. The worker
 loads clojure.data.json as json. Use (json/read-str text) for JSON strings.
 (file/edit {\"a\" [[\"old\" \"new\"]] \"b\" [[\"was\" \"now\"]]}) checks all matches before

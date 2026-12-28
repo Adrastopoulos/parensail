@@ -26,6 +26,25 @@
         (is (str/includes? (repl/evaluate worker "(file/view \"..\")") "Error:")))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest an-explicit-overview-shows-related-sources-and-a-bounded-data-sample-without-walking-deeper
+  (let [root (.toFile (Files/createTempDirectory "outline" (make-array FileAttribute 0)))
+        src (doto (io/file root "src") .mkdir)
+        inner (doto (io/file src "nested") .mkdir)
+        output (doto (io/file root "build") .mkdir)]
+    (try
+      (spit (io/file root "items.csv") (str "sku,title\n" (.repeat "a,b\n" 5000) "tail-marker\n"))
+      (spit (io/file src "library.py") "def parse(row):\n    return row[1]\n")
+      (spit (io/file inner "other.txt") "deep-marker")
+      (spit (io/file output "artifact.txt") "build-marker")
+      (spit (io/file root "token.txt") "private-marker")
+      (with-open [worker (repl/start root {:read-only? true})]
+        (let [overview (repl/evaluate worker "(file/view)")]
+          (is (str/includes? overview "1: sku,title"))
+          (is (str/includes? overview "2:     return row[1]"))
+          (is (not (re-find #"tail-marker|private-marker|deep-marker|build-marker" overview)))
+          (is (not (str/includes? (repl/evaluate worker "(file/view \".\")") "return row")))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest a-failed-match-or-invalid-path-leaves-the-whole-batch-untouched
   (let [root (.toFile (Files/createTempDirectory "file-batch" (make-array FileAttribute 0)))
         events (atom [])

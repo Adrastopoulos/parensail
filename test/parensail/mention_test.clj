@@ -42,6 +42,12 @@
                         (str "@" outside) "@\"visible\"and"]]
           (is (nil? (show prompt)) prompt))))))
 
+(deftest numbered-previews-preserve-real-blank-lines-but-not-a-phantom-line-at-eof
+  (with-project
+    (fn [repo _]
+      (spit (io/file repo "sample") "first\r\n\r\nthird\rfourth\n")
+      (is (str/ends-with? (mention/previews repo "@sample" identity) "1: first\n2: \n3: third\n4: fourth")))))
+
 (deftest a-preview-stops-at-whole-characters-and-finite-line-and-file-limits
   (with-project
     (fn [repo _]

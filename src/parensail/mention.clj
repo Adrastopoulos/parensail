@@ -59,11 +59,10 @@
 
 (defn- preview [workspace name]
   (let [parts (str/split name #"/")
-        {:keys [text clipped?]} (files/text-prefix workspace (pop parts) (peek parts) 4096)]
-    (when text
-      (let [lines (take 101 (str/split-lines text))
-            snippet (str/join "\n" (map-indexed (fn [i line] (str (inc i) ": " line)) (take 100 lines)))]
-        (str "File " (pr-str name) (when (or clipped? (> (count lines) 100)) " (preview truncated)") "\n" snippet)))))
+        {:keys [lines clipped?]} (files/text-prefix workspace (pop parts) (peek parts) 4096 100)]
+    (when lines
+      (str "File " (pr-str name) (when clipped? " (preview truncated)") "\n"
+           (str/join "\n" (map-indexed (fn [i line] (str (inc i) ": " line)) lines))))))
 
 (defn previews [workspace text event!]
   (when (and (string? text) (str/includes? text "@"))
