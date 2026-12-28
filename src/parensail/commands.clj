@@ -6,7 +6,7 @@
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
             [parensail.mention :as mention])
-  (:import [java.io PushbackReader StringReader]))
+  (:import [java.io PushbackReader Reader StringReader]))
 
 (defn registry [definitions direct?]
   (reduce
@@ -32,10 +32,17 @@
   "Whether the forms in input still miss a closing delimiter."
   [input]
   (binding [*read-eval* false]
-    (let [in (PushbackReader. (StringReader. input))]
+    (let [end? (volatile! false)
+          ;; The line break ends a last symbol, so only an open form reaches the end.
+          text (StringReader. (str input "\n"))
+          in (PushbackReader. (proxy [Reader] []
+                                (read
+                                  ([] (let [c (.read text)] (when (neg? c) (vreset! end? true)) c))
+                                  ([buffer start length] (.read text buffer start length)))
+                                (close [])))]
       (try (loop [] (if (= ::end (read {:eof ::end :read-cond :allow} in)) false (recur)))
            ;; Text that the reader rejects for another reason gets its error from the REPL.
-           (catch RuntimeException e (str/starts-with? (str (ex-message e)) "EOF while reading"))))))
+           (catch RuntimeException _ @end?)))))
 
 (defn parse
   "What a line is: a :form for an opening parenthesis, and otherwise a :message."

@@ -20,11 +20,12 @@
                {:type "image" :source {:type "base64" :media_type media-type :data data}}))
         images))
 
-(defn- encode [{:keys [role content images tool_calls tool_call_id] :as message}]
+(defn- encode [{:keys [role content images tool_calls tool_call_id failed] :as message}]
   (if (= "tool" role)
     [{:role "user"
-      :content [{:type "tool_result" :tool_use_id (tool-id tool_call_id)
-                 :content (if images (blocks message) content)}]}]
+      :content [(cond-> {:type "tool_result" :tool_use_id (tool-id tool_call_id)
+                         :content (if images (blocks message) content)}
+                  failed (assoc :is_error true))]}]
     [{:role role
       :content (into (blocks message)
                      (map (fn [{:keys [id function]}]

@@ -108,15 +108,14 @@
                 (try (read-json body) (catch ExceptionInfo _ nil))
                 {:status status}))))))
 
-;; An endpoint sends the Codex form only to a client that states a version.
-(def ^:private codex-version "0.180.0")
-
 (defn- codex-entries
   "The Codex form of the model list, which also has the effort levels. It lists
   two that no endpoint accepts: for ultra, Codex sends max and splits the work
   itself, and persistent is a mode of its own."
   [connection]
-  (with-open [body (open connection (str "/models?client_version=" codex-version) nil)]
+  ;; This parameter asks for the Codex form. With a version in it, the endpoint
+  ;; leaves out what that version of Codex does not know.
+  (with-open [body (open connection "/models?client_version=" nil)]
     (let [{:keys [models]} (read-json body)]
       (when-not (sequential? models)
         (throw (ex-info "Provider did not return a Codex model list. Check :codex-url." {})))

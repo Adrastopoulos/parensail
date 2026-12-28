@@ -36,17 +36,21 @@
          (mapv (comp str/trimr str) (block/rows :change (assoc change :line 98) 80 nil)))))
 
 (deftest a-step-names-the-cause-of-a-failure-and-never-marks-one-as-done
-  (doseq [[cell expected] [[{:title "Run" :result "Error: Command exited 1: def discount(x):\n  ...\nAssertionError\n"}
+  (doseq [[cell expected] [[{:title "Run" :result "…" :failed {:cause "def discount(x):\n  ...\nAssertionError\n" :exit 1}}
                             {:mark :bad :title "Run" :detail "AssertionError" :note "exit 1"}]
-                           [{:title "Run" :result "printed\nError: Divide by zero" :note "1.2s"}
+                           [{:title "Run" :result "…" :failed {:cause "Divide by zero"} :note "1.2s"}
                             {:mark :bad :title "Run" :detail "Divide by zero" :note "1.2s"}]
+                           [{:title "Read a log" :result "Error: Command exited 1: an old line\nnil" :failed false :note "1.2s"}
+                            {:mark :good :title "Read a log" :detail "→ Error: Command exited 1: an old line\nnil" :note "1.2s"}]
+                           [{:title "Saved before failures were" :result "Error: it could have failed"}
+                            {:mark :open :title "Saved before failures were" :detail "→ Error: it could have failed" :note ""}]
                            [{:title "Run" :result "Interrupted" :stopped? true}
                             {:mark :stopped :title "Run" :detail "Interrupted" :note ""}]
-                           [{:title "Edit" :result "nil" :change {:path "a.py" :line 2 :added 1 :removed 1}}
+                           [{:title "Edit" :result "nil" :failed false :change {:path "a.py" :line 2 :added 1 :removed 1}}
                             {:mark :good :title "Edit" :detail "a.py:2" :note "+1 −1"}]
-                           [{:title "Count" :result "42"} {:mark :good :title "Count" :detail "→ 42" :note ""}]
-                           [{:title "Read" :result (.repeat "x" 500)} {:mark :good :title "Read" :detail nil :note ""}]
-                           [{:code "(inc 1)" :result "2"} {:mark :good :title "clj (inc 1)" :detail "→ 2" :note ""}]]]
+                           [{:title "Count" :result "42" :failed false} {:mark :good :title "Count" :detail "→ 42" :note ""}]
+                           [{:title "Read" :result (.repeat "x" 500) :failed false} {:mark :good :title "Read" :detail nil :note ""}]
+                           [{:code "(inc 1)" :result "2" :failed false} {:mark :good :title "clj (inc 1)" :detail "→ 2" :note ""}]]]
     (is (= expected (views/step cell)))))
 
 (deftest highlighting-never-changes-the-code

@@ -239,15 +239,17 @@
         (cond-> {:code code} (and (string? title) (not (str/blank? title))) (assoc :title title))))))
 
 (defn round-cells
-  "The REPL cells of one assistant message, in the order of the results after it."
+  "The REPL cells of one assistant message, in the order of the results after it.
+  :failed is false for a cell that ran to its end, and absent in older sessions.
+  :stopped? marks a cell that did not run, or not to its end."
   [calls results]
   (let [by-id (into {} (for [{:keys [id function]} calls :when (and (string? id) (not (str/blank? id)))]
                          [id function]))]
-    (for [{:keys [tool_call_id content skipped?]} results
-          :when (and (string? content) (not skipped?))
+    (for [{:keys [tool_call_id content skipped? failed]} results
+          :when (string? content)
           :let [cell (cell (get by-id tool_call_id))]
           :when cell]
-      (assoc cell :result content))))
+      (cond-> (assoc cell :result content) skipped? (assoc :stopped? true) (some? failed) (assoc :failed failed)))))
 
 (defn recent-cells
   "Returns up to 20 completed REPL cells in tool-result order, oldest first."
@@ -257,7 +259,8 @@
     (let [[results tail] (split-with #(= "tool" (:role %)) remaining)
           {:keys [role tool_calls]} (first tail)
           cells (if (= "assistant" role)
-                  (into cells (comp (take (- 20 (count cells))) (map #(select-keys % [:code :result]))) (round-cells tool_calls results))
+                  (into cells (comp (remove :stopped?) (take (- 20 (count cells))) (map #(select-keys % [:code :result])))
+                        (round-cells tool_calls results))
                   cells)]
       (if (or (= 20 (count cells)) (empty? tail))
         (vec cells)
@@ -272,7 +275,7 @@
     (not-empty (cond-> short (not= short text) (str "…")))))
 
 (defn- message [{:keys [tool_calls] :as message}]
-  (cond-> (select-keys message [:role :content :images :context :file-preview :tool_call_id :skipped?])
+  (cond-> (select-keys message [:role :content :images :context :file-preview :tool_call_id :skipped? :failed])
     (seq tool_calls)
     (assoc :tool_calls (mapv #(update (select-keys % [:id :type :function])
                                       :function select-keys [:name :arguments])

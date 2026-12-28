@@ -176,7 +176,7 @@
         (is (re-find #"✓ Check prices  python3 price.py" (shown)) "the cell itself did not fail")
         (is (re-find #"✗ python3 price.py +exit 1\n.*deep stack\n.*assert price == 179\n.*AssertionError" (shown)))
         (doseq [event [{:type :cell :code "(sh! \"check\")" :title "Check again"} {:type :status :text "Evaluating"}
-                       {:type :result :text (str "printed first\nError: Command exited 2: " traceback)}]]
+                       {:type :result :text "…" :failed {:cause traceback :exit 2}}]]
           (event! event))
         (is (re-find #"✗ Check again  AssertionError +exit 2\n" (shown)))))))
 
@@ -187,6 +187,7 @@
                                ["(str \")\r\")\r" "(str \")\n\")"]
                                ["(inc 1))\r" "(inc 1))"]
                                ["(::missing/key {})\r" "(::missing/key {})"]
+                               ["(inc 1) ::missing/key\r" "(inc 1) ::missing/key"]
                                ["fix (this\r" "fix (this"]]]
         (send! keys)
         (is (= expected (terminal/prompt! ui)))))))

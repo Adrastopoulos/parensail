@@ -158,9 +158,9 @@
   (if (> (count text) 600) (str (subs text 0 600) "…") text))
 
 (defn- remember-typed! [{:keys [typed]} code value]
-  (swap! typed (fn [runs]
-                 (vec (take-last 20 (conj runs (str (clipped code) "\n=> "
-                                                    (if (string? value) (clipped value) "shown to the user"))))))))
+  (let [text (repl/text value)]
+    (swap! typed (fn [runs]
+                   (vec (take-last 20 (conj runs (str (clipped code) "\n=> " (if text (clipped text) "shown to the user")))))))))
 
 (defn- typed!
   "What the person ran in the shared REPL since the agent last heard of it."
@@ -221,12 +221,12 @@
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
           (let [result (activity/during (:meter session) :tool #(evaluate! session code))
-                images (first (reset-vals! (attached *lane*) []))]
-            (event! (cond-> {:type :result :id id :text result} (seq images) (assoc :images images)))
+                {:keys [content failed]} (if (string? result) {:content result} result)
+                images (first (reset-vals! (attached *lane*) []))
+                with-extras #(cond-> % failed (assoc :failed failed) (seq images) (assoc :images images))]
+            (event! (with-extras {:type :result :id id :text content}))
             (let [context (background session (some-> (:memory session) memory/late!))]
-              (if (or context (seq images))
-                (cond-> {:content result} (seq images) (assoc :images images) context (assoc :context context))
-                result)))))
+              (cond-> (with-extras {:content content}) context (assoc :context context))))))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))

@@ -11,9 +11,15 @@
     (is (= "Error: not an exception\nnil"
            (repl/run! worker "eval" "(println \"Error: not an exception\")")))))
 
-(deftest a-value-in-the-place-of-a-function-says-so-without-jvm-internals
+(deftest a-failed-form-is-data-and-explains-where-and-why
   (with-open [worker (repl/start "." {})]
-    (is (thrown-with-msg? Exception #"^Error: java\.lang\.Long is not a function\. A form calls its first item, as in \(\+ 1 1\)\.$"
-                          (repl/run! worker "eval" "(1 + 1)")))
-    (is (thrown-with-msg? Exception #"^Error: class java\.lang\.String cannot be cast to class java\.lang\.Number$"
-                          (repl/run! worker "eval" "(+ \"a\" 1)")))))
+    (let [run #(repl/evaluate worker %)]
+      (is (= "Error: not an exception\nnil" (run "(println \"Error: not an exception\")")) "text alone is no failure")
+      (is (= {:content "seen\nError: Declined." :printed "seen" :problem "Error: Declined." :failed {:cause "Declined."}}
+             (run "(print \"seen\") (throw (ex-info \"Declined.\" {}))")))
+      (is (= {:cause "why\n" :exit 3} (:failed (run "(sh! \"echo why; exit 3\")"))))
+      (is (= {:cause "Own"} (:failed (run "(throw (ex-info \"Own\" {:exit :left :output {}}))"))))
+      (is (= "Divide by zero" (get-in (run "(defn f [x] (/ x 0)) (f 1)") [:failed :cause])))
+      (is (re-find #"\AExecution error \(ArithmeticException\) at user/f .*\nDivide by zero\z" (:content (run "(f 1)"))))
+      (is (re-find #"\ASyntax error macroexpanding clojure.core/let .*\n\[x\] - failed: even-number-of-forms\?" (:content (run "(let [x] x)"))))
+      (is (= "42" (run "(+ 40 2)")) "the REPL goes on"))))

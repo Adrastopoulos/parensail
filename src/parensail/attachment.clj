@@ -33,12 +33,13 @@
 
 (defn content
   "The message fields of a prompt or tool result, which is text or a map of
-  :content with :images, or with :context that only the model sees."
+  :content with :images, with :context that only the model sees, or with :failed
+  for a form that threw."
   [value]
   (if (string? value)
     {:content value}
     (let [{:keys [images context]} value]
-      (cond-> (select-keys value [:content :file-preview])
+      (cond-> (select-keys value [:content :file-preview :failed])
         (seq images) (assoc :images images)
         context (assoc :context context)))))
 

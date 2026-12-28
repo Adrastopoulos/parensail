@@ -95,7 +95,7 @@
         (is (= [{:id "a" :context-window 200000 :efforts []}
                 {:id "b" :context-window 272000 :efforts ["low" "max"] :persistent? true}]
                (provider/catalog connection)))
-        (is (re-matches #"GET /v1/models\?client_version=[\d.]+" (:target (first @requests))))
+        (is (= "GET /v1/models?client_version=" (:target (first @requests))))
         (is (thrown-with-msg? Exception #":codex-url" (provider/catalog connection)))))))
 
 (deftest the-catalog-reports-only-context-windows-that-the-endpoint-states

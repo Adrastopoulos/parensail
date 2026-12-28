@@ -19,10 +19,10 @@
       (#'console/restore-screen! ui [{:role "system" :content "hidden instructions"}
                                      {:role "user" :content "Is this PR relevant?"}
                                      {:role "assistant" :content "" :tool_calls [(call "a" "Read PR") (call "b" "Check state") (call "c" "Never ran") (call "d" nil)]}
-                                     {:role "tool" :tool_call_id "a" :content (.repeat "private output " 10)}
-                                     {:role "tool" :tool_call_id "b" :content "private output\nError: Supply an ID."}
-                                     {:role "tool" :tool_call_id "c" :content "Not run. Previous call interrupted."}
-                                     {:role "tool" :tool_call_id "d" :content "42"}
+                                     {:role "tool" :tool_call_id "a" :content (.repeat "private output " 10) :failed false}
+                                     {:role "tool" :tool_call_id "b" :content "private output\nError: Supply an ID." :failed {:cause "Supply an ID."}}
+                                     {:role "tool" :tool_call_id "c" :content "Not run. Previous call interrupted." :skipped? true}
+                                     {:role "tool" :tool_call_id "d" :content "42" :failed false}
                                      {:role "assistant" :content long-answer}])
       (read! "")
       (let [text (shown app)]
@@ -39,6 +39,7 @@
                               {:inline? true :colors false :paint! (constantly nil) :print! #(.append printed (str % "\n"))})]
         (#'console/restore-screen! ui [{:role "user" :content "Go"}
                                        {:role "assistant" :content "" :tool_calls [(call "a" "One") (call "b" "Two")]}
-                                       {:role "tool" :tool_call_id "a" :content "nil"} {:role "tool" :tool_call_id "b" :content "nil"}
+                                       {:role "tool" :tool_call_id "a" :content "nil" :failed false}
+                                       {:role "tool" :tool_call_id "b" :content "nil" :failed false}
                                        {:role "assistant" :content "Done."}])
         (is (= ["▌ Go" "" "  ✓ One" "  ✓ Two" "" "  Done."] (str/split-lines (str printed))))))))
