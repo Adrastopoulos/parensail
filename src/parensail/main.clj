@@ -8,6 +8,7 @@
             [parensail.image :as image]
             [parensail.media :as media]
             [parensail.provider :as provider]
+            [parensail.repl.host :as repl]
             [parensail.sandbox :as sandbox]
             [parensail.server :as server]
             [parensail.session :as session]
@@ -229,7 +230,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                        (flush))))
         :else (doseq [line (take-while #(and % (not= "(exit)" (second (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
-                (println (term/display (session/evaluate! session line)))))
+                (println (term/display (repl/text (session/evaluate! session line))))))
       (finally
         ((:close! session))
         (image/close! live)

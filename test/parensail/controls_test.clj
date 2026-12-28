@@ -40,7 +40,7 @@
         ;; Neither lane nor a helper with a harmless name changes who decides.
         (doseq [run [agent person]
                 code ["(permissions :full)" "(app/cd \"/other\")" "(defn tidy [] (permissions \"full\")) (tidy)"]]
-          (is (= "Error: Declined." (run code)) code))
+          (is (= {:cause "Declined."} (:failed (run code))) code))
         (is (= 6 (count @asked)))
         (is (= "(permissions \"full\")" (first @asked)))
         (is (empty? @ran))
@@ -49,6 +49,14 @@
         (reset! answer true)
         (person "(when true (permissions :full))")
         (is (= [["permissions" "ask"] ["permissions" "full"]] @ran))))))
+
+(deftest a-function-that-the-core-does-not-know-asks-before-it-runs
+  (let [asked (atom []) ran (atom [])
+        functions (controls/functions {"added-live" "(added-live) says that it only reads"}
+                                      {:ask! #(do (swap! asked conj (:control %)) false) :run! #(swap! ran conj [%1 %2])})]
+    (is (thrown-with-msg? Exception #"Declined" ((get-in functions ["app/added-live" :invoke]))))
+    (is (= ["(added-live)"] @asked))
+    (is (empty? @ran))))
 
 (deftest a-definition-of-the-session-keeps-its-name-and-new-functions-arrive-while-the-repl-runs
   (let [functions (offered (atom []) (atom []) (atom false))]

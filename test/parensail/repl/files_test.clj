@@ -23,7 +23,7 @@
             (is (str/includes? result "2: line two"))
             (is (str/includes? result "1: more"))
             (is (not (re-find #"private|not requested|huge|\.config" result)))))
-        (is (str/includes? (repl/evaluate worker "(file/view \"..\")") "Error:")))
+        (is (str/includes? (repl/text (repl/evaluate worker "(file/view \"..\")")) "Error:")))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest an-explicit-overview-shows-related-sources-and-a-bounded-data-sample-without-walking-deeper
@@ -53,7 +53,7 @@
       (spit a "before")
       (spit b "start end")
       (with-open [worker (repl/start root {:event! #(swap! events conj %)})]
-        (let [cell #(repl/evaluate worker %)]
+        (let [cell #(repl/text (repl/evaluate worker %))]
           (doseq [other ["\"b\" [[\"absent\" \"after\"]]"
                          "\"b\" [[\"start\" \"A\"] [\"art\" \"B\"]]"
                          "\"./a\" [[\"before\" \"other\"]]"
@@ -73,7 +73,7 @@
     (try
       (spit file (str "old head\n" (.repeat "unchanged\n" 50) "old tail\n"))
       (with-open [worker (repl/start root {:event! #(swap! events conj %)})]
-        (let [call #(repl/evaluate worker %)]
+        (let [call #(repl/text (repl/evaluate worker %))]
           (call "(file/edit \"item\" [[\"old head\" \"new head\"] [\"old tail\" \"new tail\"]])")
           (is (= [1 52] (mapv :line (:hunks (first @events)))))
           (is (= [2 2] ((juxt :added :removed) (first @events))))
@@ -95,7 +95,7 @@
       (spit file "#!/bin/sh\n# keep\nexit 1\n# keep\n")
       (.setExecutable file true)
       (with-open [worker (repl/start root {:event! #(swap! events conj %)})]
-        (let [eval! #(repl/evaluate worker %)]
+        (let [eval! #(repl/text (repl/evaluate worker %))]
           (is (str/starts-with? (eval! "(file/edit \"run\" \"keep\" \"wrong\")") "Error:"))
           (is (str/starts-with? (eval! "(file/edit \"run\" \"gone\" \"wrong\")") "Error:"))
           (eval! "(file/edit \"run\" \"exit 1\" \"exit 0\")")

@@ -81,7 +81,7 @@
 (defn- with-captions [text images]
   (str/join "\n" (cons text (attachment/captions {:content text :images images}))))
 
-(defn- event! [connection session {:keys [type id text code action error? images]}]
+(defn- event! [connection session {:keys [type id text code action error? failed images]}]
   (case type
     :user (message-chunk! connection session "user_message_chunk" (with-captions text images))
     :delta (message-chunk! connection session "agent_message_chunk" text)
@@ -98,7 +98,7 @@
     :result (let [cell (get-in @session [:cells id])]
               (swap! session update :cells dissoc id)
               (show-cell! connection session (update cell :content conj (block "Result" "" (with-captions text images)))
-                          (if error? "failed" "completed")))
+                          (if (or error? failed) "failed" "completed")))
     nil))
 
 (defn- approve! [connection session action]
@@ -182,7 +182,7 @@
     (when turn (deref (:done turn) 10000 nil))
     (close!)))
 
-(defn- replay [{:keys [role content images tool_calls tool_call_id skipped?]}]
+(defn- replay [{:keys [role content images tool_calls tool_call_id skipped? failed]}]
   (case role
     "user" [{:type :user :text content :images images}]
     "assistant" (cond->> (for [{:keys [id function]} tool_calls
@@ -192,7 +192,7 @@
                            ;; History keeps a call with invalid arguments as the model wrote it.
                            {:type :cell :id id :code (if (string? code) code arguments)})
                   (seq content) (cons {:type :delta :text content}))
-    "tool" [{:type :result :id tool_call_id :text content :images images :error? skipped?}]))
+    "tool" [{:type :result :id tool_call_id :text content :images images :error? skipped? :failed failed}]))
 
 (defn- open! [{:keys [open-session sessions] :as connection} workspace {:keys [resume fork] :as options} replay?]
   (let [session (atom nil)
@@ -406,7 +406,7 @@
 
   Each :prompt! runs on its own thread, and a cancel interrupts that thread.
   :event! takes {:type :delta :text}, {:type :cell :id :code}, {:type :host
-  :action} for a host action that starts, and {:type :result :id :text :error?}.
+  :action} for a host action that starts, and {:type :result :id :text :error? :failed}.
   It ignores other types. :approve blocks until the client allows or rejects an
   action of the latest cell. It throws InterruptedException after a cancel."
   [open-session & {:keys [list-sessions no-history fork?]}]

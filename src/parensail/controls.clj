@@ -34,12 +34,17 @@
                (every? literal? (rest form)))
       [(name (first form)) (plain (vec (rest form)))])))
 
-(defn- gated? [name [arg]]
+(defn- free?
+  "Whether a call from the REPL needs no key. Any function that this does not name
+  asks. The list is here and not with each function, because the agent can change
+  those while they run, and this namespace is part of the core."
+  [name [arg]]
   (case name
-    "permissions" (not (contains? #{nil "ask" "reset" "forget"} arg))
-    "web" (contains? #{"on" "ask"} arg)
-    ("live" "login" "queue") (some? arg)
-    ("allow-read" "logout" "cd" "new-chat" "fork" "resume" "history" "forget" "reload" "exit" "persist" "continue") true
+    ("cells" "changes" "context" "diff" "effort" "help" "jobs" "memory" "model" "models" "open" "recall" "recent"
+             "rules" "skills" "sources" "status" "stop" "stop-job" "tools" "trace") true
+    ("live" "login" "queue") (nil? arg)
+    "permissions" (contains? #{nil "ask" "reset" "forget"} arg)
+    "web" (contains? #{nil "off"} arg)
     false))
 
 (defn functions
@@ -51,7 +56,7 @@
           [(str "app/" name)
            {:usage usage
             :invoke (fn [& args]
-                      (when (and (gated? name args)
-                                 (not (true? (ask! {:control (str "(" (str/join " " (cons name (map pr-str args))) ")")}))))
+                      (when-not (or (free? name args)
+                                    (true? (ask! {:control (str "(" (str/join " " (cons name (map pr-str args))) ")")})))
                         (throw (ex-info "Declined." {})))
                       (run! name (vec args)))}])))

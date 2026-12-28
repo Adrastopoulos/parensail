@@ -99,7 +99,8 @@
     (if (or (not (string? code)) (str/blank? code))
       (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
       (try
-        (let [message (merge result (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))]
+        (let [message (merge result {:failed false}
+                             (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))]
           (if-let [answer (when (true? final) (computed-answer message))]
             (with-meta message {::answer answer})
             message))

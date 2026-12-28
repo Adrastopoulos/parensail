@@ -108,14 +108,13 @@
                 (try (read-json body) (catch ExceptionInfo _ nil))
                 {:status status}))))))
 
-;; An endpoint sends the extended list only to a client that states a version.
-(def ^:private client-version "0.180.0")
-
 (defn- catalog-entries
   "The extended model catalog, which also has the effort levels. It lists
   two modes rather than effort levels: ultra and persistent."
   [connection]
-  (with-open [body (open connection (str "/models?client_version=" client-version) nil)]
+  ;; This parameter asks for an extended catalog. A client version filters out
+  ;; features that the client does not understand.
+  (with-open [body (open connection "/models?client_version=" nil)]
     (let [{:keys [models]} (read-json body)]
       (when-not (sequential? models)
         (throw (ex-info "Provider did not return an extended model list. Check :responses-url." {})))

@@ -42,13 +42,13 @@
 
 (defn- commit!
   "Moves the cell that ran, with what it did, into the conversation."
-  [{:keys [ui cell]} result stopped?]
+  [{:keys [ui cell]} result failed stopped?]
   (let [{:keys [title code blocks command commands started]} @cell
         changes (filter #(= :change (first %)) blocks)
         ;; One change needs no heading of its own.
-        single (when (and (= 1 (count changes)) (not stopped?) (not (views/failure result))) (second (first changes)))]
+        single (when (and (= 1 (count changes)) (not stopped?) (not failed)) (second (first changes)))]
     (term/preview! ui nil)
-    (term/work! ui :step (views/step {:title title :code code :result result :stopped? stopped? :change single
+    (term/work! ui :step (views/step {:title title :code code :result result :failed (or failed false) :stopped? stopped? :change single
                                       :command (when command
                                                  (str command (when (> commands 1) (str "  +" (dec commands) " more"))))
                                       :note (when started (term/brief (- (term/clock ui) started)))}))
@@ -59,7 +59,7 @@
   "Shows one event of the running job. Called for each event by name, so a new
   definition applies to the next one."
   [{:keys [ui trace partial cells cell receipt command] :as events}
-   {:keys [type code title text error? action args exit out] :as event}]
+   {:keys [type code title text error? failed action args exit out] :as event}]
   (when-not (#{:delta :output :usage} type) (finish! events))
   (let [compact? (= "compact" @trace)
         full? (= "full" @trace)]
@@ -102,7 +102,7 @@
       :result (let [{:keys [code running?]} @cell]
                 (when (and running? (not error?)) (swap! cells remember {:code code :result text}))
                 (cond
-                  (and compact? @cell) (commit! events text (or error? (not running?)))
+                  (and compact? @cell) (commit! events text failed (or error? (not running?)))
                   (and full? (not error?)) (term/message! ui (str "→  " text)))
                 (vreset! cell nil)
                 (when-not error? (term/images! ui {:images (:images event)})))
@@ -251,7 +251,7 @@
           (finish! app)
           ;; An image or a link that stops can lose the result of a cell.
           (when @cell
-            (when (= "compact" @trace) (commit! app "Interrupted" true))
+            (when (= "compact" @trace) (commit! app "Interrupted" nil true))
             (vreset! cell nil))
           (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
           ;; Esc after the work is done only skips the summary.

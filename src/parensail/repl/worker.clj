@@ -145,15 +145,19 @@
                        :when arglists]
                    (str n " " (pr-str arglists) (when doc (str " " doc))))))
 
-(defn- problem
-  "The cause of e in words. The JVM explains a failed cast with its modules and
-  class loaders, which hides the usual mistake: a value in the function's place."
-  [e]
-  (let [text (or (:cause (Throwable->map e)) (str e))
-        [cast given wanted] (re-find #"^class (\S+) cannot be cast to class (\S+)" text)]
-    (cond (= "clojure.lang.IFn" wanted) (str given " is not a function. A form calls its first item, as in (+ 1 1).")
-          cast cast
-          :else text)))
+(defn- failure
+  "What the application gets when a form throws e. The message of an ex-info is
+  for the reader. Clojure explains any other error and tells where it happened."
+  [printed e]
+  (let [{:keys [data] :as thrown} (Throwable->map e)
+        {:clojure.error/keys [phase class cause] :as triage} (main/ex-triage thrown)
+        explained (str/trimr (main/ex-str triage))
+        ;; Of a command that ended the form. Other code can use these keys as well.
+        {:keys [exit output]} (when (and (int? (:exit data)) (string? (:output data))) data)]
+    {:printed printed
+     :problem (if (and cause (= :execution phase) (= `clojure.lang.ExceptionInfo class)) (str "Error: " cause) explained)
+     :cause (or output cause explained)
+     :exit exit}))
 
 (defn- serve!
   "Evaluates the messages of one lane on this thread, until the process ends."
@@ -187,7 +191,7 @@
                               (and view (= "person" (:id lane))) (finish! "view" [view value (str buffer)])
                               :else (do (pr value) (finish! "result" (str buffer))))))
                  :caught (fn [e]
-                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (problem e))))))))
+                           (finish! "error" (failure (str buffer) e)))))))
 
 (defn -main [& _]
   (let [in (DataInputStream. System/in)

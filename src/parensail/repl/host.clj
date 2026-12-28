@@ -1,6 +1,7 @@
 (ns parensail.repl.host
   (:refer-clojure :exclude [run!])
-  (:require [parensail.attachment :as attachment]
+  (:require [clojure.string :as str]
+            [parensail.attachment :as attachment]
             [parensail.home :as home]
             [parensail.process :as process]
             [parensail.repl.wire :as wire]
@@ -122,6 +123,19 @@
   (when (and event! (map? payload))
     (when-let [edit (edit-event payload)] (event! edit))))
 
+(defn- failure
+  "A form that threw: :content is what the model reads. :failed has the :cause, and
+  the :exit of a command that ended the form, whose output is then the cause."
+  [{:strs [printed problem cause exit]}]
+  (when-not (and (every? string? [printed problem cause]) (or (nil? exit) (int? exit)))
+    (throw (ex-info "Malformed REPL result." {})))
+  {:content (str printed (when-not (or (= "" printed) (str/ends-with? printed "\n")) "\n") problem)
+   :printed printed :problem problem
+   :failed (cond-> {:cause cause} exit (assoc :exit exit))})
+
+(defn- raise [{:keys [content]}]
+  (throw (ex-info content {})))
+
 (defn- exchange [worker lane kind code on-error]
   (send! worker lane kind code)
   (loop [parts (ByteArrayOutputStream.)]
@@ -132,7 +146,7 @@
                  (when-not (and (= 3 (count parts)) (contains? @(:offered worker) view) (string? printed))
                    (throw (ex-info "Malformed REPL result." {})))
                  {:view view :value value :printed printed})
-        "error" (on-error payload)
+        "error" (on-error (failure (when (map? payload) payload)))
         "edit" (do (show-edit! worker payload) (recur parts))
         "image" (do (receive-image! worker lane parts payload) (recur parts))
         (do (respond worker lane op payload) (recur parts))))))
@@ -170,15 +184,21 @@
   (when-not (identical? functions @offered)
     (let [known (update-vals @offered :usage)
           added (into {} (remove (fn [[op usage]] (= usage (known op)))) (update-vals functions :usage))]
-      (when (seq added) (exchange worker lane "install" added #(throw (ex-info % {}))))
+      (when (seq added) (exchange worker lane "install" added raise))
       (reset! offered functions))))
 
 (defn evaluate
   "Runs code for the \"agent\" or the \"person\". Each can run one form at a time,
   beside the other. Returns the printed text. If the person's form ends with the
-  data of an offered function, returns that as :view, :value and :printed."
+  data of an offered function, returns that as :view, :value and :printed. If the
+  form throws, returns :content, :printed, :problem and :failed."
   ([worker code] (evaluate worker "agent" code))
   ([worker lane code] (exchange worker lane "eval" code identity)))
 
+(defn text
+  "A result of evaluate as text, or nil for the data of an offered function."
+  [result]
+  (if (string? result) result (:content result)))
+
 (defn run! [worker kind code]
-  (exchange worker "agent" kind code #(throw (ex-info % {}))))
+  (exchange worker "agent" kind code raise))
