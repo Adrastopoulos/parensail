@@ -62,14 +62,17 @@
                   (or (get-in config [:providers (keyword provider)])
                       (throw (ex-info (str "Unknown provider: " provider) {})))
                   {:protocol (keyword (or (env "PARENSAIL_PROTOCOL") "openai-chat"))
-                   :base-url (env "PARENSAIL_BASE_URL")})]
+                   :base-url (env "PARENSAIL_BASE_URL")})
+        effort (or (:effort opts) (env "PARENSAIL_EFFORT") (:effort profile) (:effort config))]
+    (when (= "persistent" effort)
+      (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use --persist TIME or (persist \"8h\" \"goal\")." {})))
     (assoc config
            :guidance-dir (guidance-root (:guidance-dir config))
            :user-home (when-not (:guidance-dir config) (user-home env))
            :provider provider :profile profile
            :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))
-           :effort (or (:effort opts) (env "PARENSAIL_EFFORT") (:effort profile) (:effort config)))))
+           :effort effort)))
 
 (defn context-window
   "Returns the configured context window of exactly this model ID in tokens, or
@@ -79,11 +82,12 @@
       (get-in settings [:context-windows model])))
 
 (defn connection-options [{:keys [profile provider]} env]
-  (let [{:keys [protocol base-url api-key-env]} profile
+  (let [{:keys [protocol base-url api-key-env codex-url]} profile
         api-key (cond api-key-env (env api-key-env)
                       (not provider) (env "PARENSAIL_API_KEY"))]
     (when (str/blank? base-url)
       (throw (ex-info "Set PARENSAIL_BASE_URL or choose a configured provider." {})))
     (when (and api-key-env (str/blank? api-key))
       (throw (ex-info (str "Missing credential environment variable: " api-key-env) {})))
-    {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}))
+    (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
+      codex-url (assoc :codex-url codex-url))))

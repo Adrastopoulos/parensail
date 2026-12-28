@@ -208,13 +208,13 @@
               ([name] (source-operation functions name 0))
               ([name offset] (source-operation functions name offset)))}
    "self/references"
-   {    :usage (str "(self/references name [offset]) uses of a definition, namespace or REPL function in"
+   {:usage (str "(self/references name [offset]) uses of a definition, namespace or REPL function in"
                 " Parensail, by :path, :line and enclosing :in. Inferred from text: confirm with LSP before a rename.")
     :invoke (fn
               ([name] (references functions name 0))
               ([name offset] (references functions name offset)))}
    "self/doc"
-   {    :usage (str "(self/doc) lists Parensail namespaces. (self/doc name [offset]) documents a definition or REPL function,"
+   {:usage (str "(self/doc) lists Parensail namespaces. (self/doc name [offset]) documents a definition or REPL function,"
                 " or lists the definitions of a namespace.")
     :invoke (fn
               ([] (documentation functions "parensail" 0))

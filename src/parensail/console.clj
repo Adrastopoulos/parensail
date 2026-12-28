@@ -245,6 +245,7 @@
        {:skills skills :rules rules :sources @web-results
         :recent #(@recent) :directories #(@directories %)
         :files (when-not direct? #(@files)) :models (:models bench) :model (:model @state)
+        :efforts #((:efforts bench) (:model @state))
         :model-details (fn [id]
                          (str (when (= id (:model @state)) "current  ")
                               (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))}))))

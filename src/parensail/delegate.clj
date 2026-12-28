@@ -180,7 +180,7 @@
   Finished reports remain collectable. New agents use the next generation."
   [jobs]
   ;; Metadata keeps generation changes atomic with registration, without
-  ;; adding a synthetic entry to /jobs or counting it against the limit.
+  ;; adding a synthetic entry to (jobs) or counting it against the limit.
   (let [[before _] (swap-vals! jobs vary-meta assoc ::generation (Object.))]
     (doseq [[id {:keys [job]}] before]
       (cancel-job! jobs id job))))

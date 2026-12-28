@@ -33,7 +33,8 @@ cell and host permissions apply before it runs, as for any other action.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
   --no-history          Keep this conversation in memory only
-  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
+  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h), with
+                        persistent reasoning if the model has it
   --auto                No prompts. Run workspace cells; block ungranted host actions.
   --full                Run host commands and tools with your account. Personal policy
                         still applies; sign-ins and sensitive pushes need confirmation.
@@ -57,17 +58,18 @@ cell and host permissions apply before it runs, as for any other action.
   --config FILE         Read trusted EDN settings (default ~/.config/parensail/config.edn)
 
 Starting in your home directory or above opens a private scratch folder instead.
-Files there persist. /cd DIR keeps the conversation and resets the worker and grants.
-Explicit --resume ID and /resume ID keep the current directory; use -C to choose it.
+Files there persist. (cd \"dir\") keeps the conversation and resets the worker and grants.
+Explicit --resume ID and (resume \"id\") keep the current directory; use -C to choose it.
 In a prompt, @src/file or @\"a file.txt\" attaches up to four exact workspace
 files, each up to 4 KiB and 100 lines. Plain names do not attach. Snapshots stay
 with saved chats. Hidden paths, links, likely credential files, binary data, --ask,
 piped input and modified live code do not get automatic previews.
-A line that starts with ( runs as Clojure in the REPL that the agent uses. / starts a command.
-Use /new for an empty conversation. /history ID reads a saved chat without switching.
+A line that starts with ( runs as Clojure in the REPL that the agent uses. The functions
+that control Parensail are there too, and (help) lists them. Stopping keeps your definitions.
+Use (new-chat) for an empty conversation. (history \"id\") reads a saved chat without switching.
 Ask Parensail to change itself: its agent loop, commands and terminal are live code.
-/live shows the changes. /live save keeps them for later sessions, /live undo removes
-the last one and /live reset returns to the release. /self source NAME shows any code.
+(live) shows the changes. (live :save) keeps them for later sessions, (live :undo) removes
+the last one and (live :reset) returns to the release. (self/source name) shows any code.
 
 Set PARENSAIL_BASE_URL (including API version path), PARENSAIL_MODEL and, if needed,
 PARENSAIL_API_KEY and PARENSAIL_PROTOCOL (openai-chat, openai-responses or anthropic-messages).
@@ -80,15 +82,18 @@ Example config.edn:
 A profile can set :api-key-env to the name of a credential variable.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
+Set :codex-url \"https://example.org/v1/codex\" in the profile of a gateway that also serves
+the Codex API. Parensail then reads the effort levels and context window of each model there,
+and --persist and (persist \"8h\" \"goal\") use persistent reasoning for a model that has it.
 :web true enables direct reads by approval and Exa search over MCP (keyless quota).
-Use /open URL to read a page without searching. To use your own Exa quota, set
+Use (open \"url\") to read a page without searching. To use your own Exa quota, set
 :web {:api-key-env \"EXA_API_KEY\"}. Only the approved search provider receives that key.
 Use :web {:search false} for reads only, or :web {:search {:server :name :tool \"search\"}}
-for an existing MCP tool accepting {:query text}. /search sends your query directly;
-/web on allows agent searches until reset. Never include confidential terms in queries.
+for an existing MCP tool accepting {:query text}. (web/search \"words\") sends your query;
+(web :on) allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
-/login lists sign-ins. /login NAME opens the browser and /login NAME off forgets
+(login) lists sign-ins. (login \"name\") opens the browser and (logout \"name\") forgets
 one. Sign-ins stay in private files, or in memory with --no-history. Servers without
 automatic registration take :oauth {:client-id \"…\" :client-secret-env \"NAME\"
 :scope \"a b\" :port 3000}, and :redirect-uri if fixed. :headers maps each HTTP
@@ -100,11 +105,11 @@ reconnection or a server change. (mcp/tools server {:refresh true}) reloads it.
 Alt+A on a discovery request allows listing that server, not calling its tools.
 Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
 An approval can also cover a tool, a server or a command such as gh pr create.
-/permissions lists them, and /permissions keep saves them for this project.
+(permissions) lists them, and (permissions :keep) saves them for this project.
 Commits, branches and pushes of new commits to a task branch need no approval.
 :home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
 hooks in the sandbox may read. They find them at the same place in their own home.
-Memory keeps facts about each project on this computer: /memory shows them, and
+Memory keeps facts about each project on this computer: (memory) shows them, and
 :memory false turns it off. To share memory with other tools, name an MCP server:
 :memory {:shared {:type :hindsight :server :name}}
 It then receives your prompts and the answers, but no tool results.
@@ -119,10 +124,10 @@ loads clojure.data.json as json. Use (json/read-str text) for JSON strings.
 writing. Files are replaced individually. A concurrent edit can stop a later write.
 In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
 unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
-The agent resumes on completion. /jobs lists jobs, /jobs ID shows output and
-/jobs stop ID stops one. /stop, changing workspace and leaving the chat stop jobs.
+The agent resumes on completion. (jobs) lists jobs, (jobs \"id\") shows output and
+(stop-job \"id\") stops one. (stop), changing workspace and leaving the chat stop jobs.
 :init-file names a sandboxed prelude next to config.edn. The first model request,
-/tools or evaluation loads it. Opening or resuming a session does not run it.
+(tools) or evaluation loads it. Opening or resuming a session does not run it.
 :executables lists additional absolute or ~/ tool paths. Only the named files are
 readable, not siblings or private libraries. System commands take precedence.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
@@ -142,7 +147,7 @@ workspace grants, not arbitrary code. Full access is not a sandbox.
 known context token, up to 131072 characters, or 65536 when the window is unknown.
 This limits retained text, not tokens. An image counts as 6400 characters. The latest exchange always stays intact.
 :answer-history-chars (16384) limits earlier answers, in addition to the latest.
-Use /context to see omissions and /recall to search the full conversation.
+Use (context) to see omissions and (recall \"text\") to search the full conversation.
 Code navigation uses installed language servers. Use (code/references path line \"name\"),
 code/definition or code/implementations with 1-based lines. Add 2 for the second
 occurrence. (code/symbols \"Order\" [path]), (code/outline path) and (code/problems path)

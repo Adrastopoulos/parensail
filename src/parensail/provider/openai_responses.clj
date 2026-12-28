@@ -1,7 +1,9 @@
 (ns parensail.provider.openai-responses
   "OpenAI Responses, used without stored responses."
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment]))
+            [parensail.attachment :as attachment])
+  (:import [java.time ZoneOffset]
+           [java.time.format DateTimeFormatter]))
 
 (defn- input [{:keys [content images]}]
   (if images
@@ -18,12 +20,30 @@
                 :name (:name function) :arguments (:arguments function)})
       (or images (seq content)) (cons {:role role :content (input message)}))))
 
-(defn- body [{:keys [model effort tool]} items]
+(def ^:private ^DateTimeFormatter utc
+  (.withZone (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss 'UTC'") ZoneOffset/UTC))
+
+(defn- with-deadline
+  "The API takes only 24 hours, and tells the model so. The model believes another
+  deadline only from a developer message behind the last one of the user."
+  [items deadline]
+  (let [[after before] (map reverse (split-with #(not= "user" (:role %)) (reverse items)))]
+    (concat before
+            [{:role "developer"
+              :content (str "The task deadline is " (.format utc deadline) ". This replaces the previous task deadline.")}]
+            after)))
+
+(defn- body [{:keys [model effort deadline tool]} items]
   ;; With store false, reasoning items hold their encrypted content, and the
   ;; next request sends them back.
   (cond-> {:model model :stream true :store false :input items
            :tools [(assoc tool :type "function" :strict true)]}
-    effort (assoc :reasoning {:effort effort})))
+    ;; Persistent reasoning. The API refuses an effort beside it, and requires its clock.
+    deadline (-> (update :tools conj {:type "clock"})
+                 (assoc :include ["reasoning.encrypted_content"]
+                        :reasoning {:experimental {:persistent {:deadline "24h"}}}
+                        :input (with-deadline items deadline)))
+    (and effort (not deadline)) (assoc :reasoning {:effort effort})))
 
 (defn- call-parts [{:keys [type delta output_index item]}]
   (case type
