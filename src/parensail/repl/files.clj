@@ -2,6 +2,7 @@
   "Text changes inside the worker. Only bounded previews cross the process boundary."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.guidance.files :as files]
             [parensail.mention :as mention]
             [parensail.repl.changes :as review])
   (:import [java.nio.file Files LinkOption OpenOption Path StandardCopyOption]
@@ -163,50 +164,59 @@
           (str/join "\n" rows)
           (throw (ex-info "First line is past the end of the file." {})))))))
 
-(defn- excerpt! [^Path path n]
-  (try
-    (with-open [in (java.io.BufferedReader.
-                    (java.io.InputStreamReader.
-                     (Files/newInputStream path (into-array OpenOption no-links))
-                     (.newDecoder java.nio.charset.StandardCharsets/UTF_8)))]
-      (loop [i 1]
-        (if (> i n)
-          (when-not (= -1 (.read in)) (println "[more lines]"))
-          (when-let [line (read-line! in true)]
-            (if (str/includes? line "\u0000")
-              (println "[binary]")
-              (do (println (str i ": " (clip line 512))) (recur (inc i))))))))
-    (catch java.nio.charset.CharacterCodingException _ (println "[not UTF-8]"))
-    (catch java.io.IOException e (println "[cannot read]" (ex-message e)))))
+(defn- excerpt! [^Path path byte-limit line-limit]
+  ;; Reading the first N lines must not have to scan a gigabyte-long row.
+  (let [{:keys [lines clipped?]} (files/text-prefix (.toFile (.getParent path)) [] (str (.getFileName path)) byte-limit line-limit)]
+    (if-not lines
+      (println "[not readable UTF-8 text]")
+      (do
+        (doseq [[i line] (map-indexed vector lines)]
+          (println (str (inc i) ": " (clip line 512))))
+        (when clipped? (println "[preview truncated]"))))))
 
-(defn- folder! [^Path dir]
-  ;; A directory is a request to inspect this level, not to follow links or
-  ;; recurse into a whole checkout. Limit entries before sorting or reading.
+(defn- children [^Path dir]
   (with-open [entries (Files/newDirectoryStream dir)]
-    (let [children (->> (iterator-seq (.iterator entries))
-                        (remove #(str/starts-with? (str (.getFileName ^Path %)) "."))
-                        (take 65) (sort-by str))
-          inspect? (<= (count children) 12)]
-      (doseq [^Path child (take 64 children)]
-        (let [name (str (.getFileName child))]
-          (cond (Files/isDirectory child no-links) (println (str name "/"))
-                (Files/isRegularFile child no-links)
-                (let [size (Files/size child)]
-                  (println name (str size "B"))
-                  (when (and inspect? (<= size 4096) (not (mention/private-name? name)))
-                    (excerpt! child 100)))
-                :else (println name "[skipped]"))))
-      (when (> (count children) 64) (println "[more entries]")))))
+    (->> (iterator-seq (.iterator entries))
+         (remove #(str/starts-with? (str (.getFileName ^Path %)) "."))
+         (take 65) (sort-by str))))
+
+(defn- folder! [^Path dir overview?]
+  (let [entries (children dir)
+        small? (<= (count entries) 12)]
+    (doseq [^Path path (take 64 entries)]
+      (let [name (str (.getFileName path))]
+        (cond (Files/isDirectory path no-links) (println (str name "/"))
+              (Files/isRegularFile path no-links)
+              (let [size (Files/size path)]
+                (println name (str size "B"))
+                (when (and small? (not (mention/private-name? name)))
+                  (cond (<= size 4096) (excerpt! path 4096 100)
+                        overview? (excerpt! path 1024 5))))
+              :else (println name "[skipped]"))))
+    (when (> (count entries) 64) (println "[more entries]"))
+    ;; Only an explicit zero-argument request opts into a second level.
+    ;; The same limits apply below it; never recursively walk a checkout.
+    (when (and overview? small?)
+      (let [folders (for [^Path child entries
+                          :when (Files/isDirectory child no-links)
+                          :let [name (str (.getFileName child))]
+                          :when (not (or (mention/private-name? name) (#{"node_modules" "target" "dist" "build"} name)))]
+                      child)]
+        (doseq [^Path child (take 4 folders)]
+          (println "---" (str (.getFileName child) "/"))
+          (folder! child false))))))
 
 (defn view
-  "Print numbered previews of one or more files, or the visible children of a directory."
-  [first-path & more]
-  (doseq [path (cons first-path more)]
-    (println "---" (str path))
-    (let [file (resolve-path path)]
-      (cond (Files/isDirectory file no-links) (folder! file)
-            (Files/isRegularFile file no-links) (excerpt! file 100)
-            :else (println "[not a regular file or directory]")))))
+  "Print numbered previews. With no arguments, inspect the workspace and
+  up to four immediate subfolders. A named folder covers just that level."
+  ([] (folder! workspace true))
+  ([first-path & more]
+   (doseq [path (cons first-path more)]
+     (println "---" (str path))
+     (let [file (resolve-path path)]
+       (cond (Files/isDirectory file no-links) (folder! file false)
+             (Files/isRegularFile file no-links) (excerpt! file 16384 100)
+             :else (println "[not a regular file or directory]"))))))
 
 (defn image
   "Attach a PNG, JPEG, GIF or WebP workspace file to the current tool result."

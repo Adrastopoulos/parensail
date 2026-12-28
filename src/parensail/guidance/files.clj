@@ -56,7 +56,7 @@
 (defn text-prefix
   "A bounded UTF-8 preview. Reject malformed files and NULs; a multibyte
   character cut at the byte limit belongs to the part we do not show."
-  [root dirs filename limit]
+  [root dirs filename limit line-limit]
   (read-regular root dirs filename
                 (fn [^java.io.InputStream in]
                   (let [bytes (.readNBytes in (inc limit))
@@ -67,7 +67,11 @@
                     (when-not (.isError result)
                       (let [text (str (.flip out))]
                         (when-not (.contains text "\u0000")
-                          {:text text :clipped? clipped?})))))))
+                          ;; String.lines handles CR, LF and CRLF without a phantom
+                          ;; line at EOF. Take one extra line to detect truncation.
+                          (let [lines (.toList (.limit (.lines text) (inc line-limit)))]
+                            {:lines (if (> (count lines) line-limit) (.subList lines 0 line-limit) lines)
+                             :clipped? (or clipped? (> (count lines) line-limit))}))))))))
 
 (defn directory-key [^SecureDirectoryStream dir]
   (let [view (.getFileAttributeView dir BasicFileAttributeView)]

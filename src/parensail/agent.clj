@@ -64,7 +64,8 @@
   {:name "repl"
    :description (str "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
                      (when (contains? functions "file/view")
-                       "\n(file/view \"a\" \"b\") prints numbered files. (file/view \".\" \"src\") previews small folders in one call, including file sizes.")
+                       (str "\n(file/view) inspects an unfamiliar workspace in one call: names, sizes, numbered source and data samples, including small subfolders."
+                            " (file/view \"a\" \"b\") for specific files. (file/lines path first last) for ranges."))
                      (when (contains? functions "sh!")
                        (str "\n(sh! \"shell line\") returns stdout or throws on failure. sh returns :exit :out :err. Paths are relative to the working directory."
                             " json/read-str uses string keys by default. (sh! \"python3\" \"-c\" script) runs Python with its standard library."))
