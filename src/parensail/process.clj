@@ -8,10 +8,15 @@
            [java.nio.file.attribute FileAttribute]
            [java.util.concurrent TimeUnit]))
 
+(defn end-children!
+  "Kills what a process started, but not the process."
+  [^Process proc]
+  (with-open [children (.descendants proc)]
+    (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children)))))
+
 (defn- stop! [^Process proc]
   (when (.isAlive proc)
-    (with-open [children (.descendants proc)]
-      (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children))))
+    (end-children! proc)
     (.destroyForcibly proc)
     (-> (.onExit proc) (.completeOnTimeout nil 3 TimeUnit/SECONDS) .join)))
 
@@ -26,7 +31,7 @@
 
 (defn- remove-contents! [path]
   ;; Never traverse a worker-controlled directory on the host. A second
-  ;; interrupt during /stop must not abandon the sandboxed cleanup either.
+  ;; interrupt during a stop must not abandon the sandboxed cleanup either.
   (try
     (let [builder (doto (sandbox/cleanup-command path)
                     (.redirectError ProcessBuilder$Redirect/DISCARD)

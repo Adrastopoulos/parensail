@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.builtins :as builtins]
+            [parensail.client :as client]
             [parensail.commands :as commands]
             [parensail.mention :as mention]
             [parensail.sessions :as sessions]))
@@ -35,10 +36,24 @@
 
 (deftest a-suggestion-is-a-complete-call-and-code-gets-none
   (let [rows #(commands/completions chat % {:models (constantly ["a" "b\"c"]) :model "a"})]
-    (is (= ["(model \"a\")" "(model \"b\\\"c\")"] (closed (rows "(model ")) (closed (rows "(app/model ") ) (closed (rows "(model \""))))
+    (is (= ["(model \"a\")" "(model \"b\\\"c\")"] (closed (rows "(model ")) (closed (rows "(app/model ")) (closed (rows "(model \""))))
     (is (= ["(effort :high)"] (closed (rows "(effort :hi")) (closed (rows "(effort hi"))))
     (doseq [line ["(model \"a\")" "(map " "(model\n" "(+ 1 (model " "model" "/model" "[(model"]]
       (is (empty? (rows line)) line))))
+
+(deftest effort-offers-and-accepts-only-what-the-model-accepts
+  (let [state (atom {:model "m" :effort "low"})
+        efforts {"m" ["low" "max"]}
+        set-to #((get-in chat ["effort" :run]) {:session {:state state} :bench {:efforts efforts}} %)]
+    (is (= ["(effort :default)" "(effort :low)" "(effort :max)"]
+           (closed (commands/completions chat "(effort " {:efforts #(efforts "m")}))))
+    (with-redefs [client/set-effort! #(swap! state assoc :effort %)]
+      (is (= ["max" "default" "low"] (vec (repeatedly 3 #(set-to "cycle")))))
+      (is (thrown-with-msg? Exception #"m accepts these effort levels: default, low, max" (set-to "xhigh")))
+      (is (thrown-with-msg? Exception #"\(persist \"8h\" \"goal\"\)" (set-to "persistent")))
+      (is (= "low" (:effort @state)))
+      (swap! state assoc :model "unlisted")
+      (is (= "xhigh" (set-to "xhigh"))))))
 
 (deftest direct-repl-excludes-chat-functions-and-arguments
   (is (seq (commands/completions direct "(sta" {})))

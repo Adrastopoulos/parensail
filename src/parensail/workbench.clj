@@ -31,7 +31,8 @@
 (defn- model-info [catalog]
   (try
     (let [models (catalog)]
-      {:ids (mapv :id models) :windows (into {} (map (juxt :id :context-window)) models)})
+      {:ids (mapv :id models) :windows (into {} (map (juxt :id :context-window)) models)
+       :efforts (into {} (map (juxt :id :efforts)) models)})
     (catch clojure.lang.ExceptionInfo e {:error e})))
 
 (defn open
@@ -43,7 +44,7 @@
         closed? (atom false)
         entries (atom nil)
         flight (atom nil)
-        ;; A passive lookup is tried once. An explicit /models can recover
+        ;; A passive lookup is tried once. An explicit (models) can recover
         ;; from a transient failure, without a retry on every key or redraw.
         load! (fn [explicit?]
                 (locking flight
@@ -70,6 +71,7 @@
                   (when (and (not direct?) (not @closed?) (not (capacity (:model @(:state @session)))))
                     (load! false)))
      :models (fn [] (load! false) (:ids @entries))
+     :efforts (fn [model] (load! false) (get-in @entries [:efforts model]))
      :list! (fn []
               (when-let [job (load! true)] @job)
               (when-let [e (:error @entries)] (throw e))

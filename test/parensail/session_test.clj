@@ -6,11 +6,14 @@
             [clojure.test :refer [deftest is]]
             [parensail.commands.session.status :as status]
             [parensail.permissions :as permissions]
+            [parensail.provider :as provider]
             [parensail.provider.http :as http]
+            [parensail.provider.turns :as turns]
             [parensail.session :as session]
             [parensail.terminal :as term])
   (:import [java.nio.file Files]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file.attribute FileAttribute]
+           [java.time Duration]))
 
 (defn- cell [id code]
   {:index 0 :id id :function {:name "repl" :arguments (str (json/write-str {:code code}) "\n")}})
@@ -159,6 +162,78 @@
   (let [root (.toFile (Files/createTempDirectory "facts" (make-array FileAttribute 0)))]
     (try (f (doto (io/file root "work") .mkdir) (io/file root "state"))
          (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-time-limit-turns-on-persistent-reasoning-only-for-a-model-that-has-it
+  (let [catalog (http/respond 200 {} (json/write-str {:models [{:slug "deep" :supported_reasoning_levels [{:effort "high"} {:effort "persistent"}]}
+                                                               {:slug "plain" :supported_reasoning_levels [{:effort "high"}]}]}))]
+    (http/with-provider :openai-chat
+      [catalog (apply http/sse (turns/tool-turn :openai-responses)) (apply http/sse (turns/text-turn :openai-responses))
+       (answer "attended") catalog (answer "plain")]
+      (fn [{:keys [base-url]} requests]
+        (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :codex-url (str base-url "/codex")})
+              s (session/open-session {:connection connection :workspace "." :model "deep" :effort "high"
+                                       :interactive? true :event! identity})
+              limit (Duration/ofMinutes 90)]
+          (try
+            (session/prompt! s "Migrate it" limit)
+            (session/prompt! s "And now?")
+            (session/set-model! s "plain")
+            (session/prompt! s "Migrate this too" limit)
+            (let [[_ start continued attended _ plain] @requests]
+              (doseq [{:keys [target body]} [start continued]]
+                (is (= "POST /v1/codex/responses" target))
+                (is (= {:experimental {:persistent {:deadline "24h"}}} (:reasoning body)))
+                (is (= ["function" "clock"] (map :type (:tools body))))
+                ;; Anywhere before the prompt, the model plans for the 24 hours of the API instead.
+                (let [[_ [prompt deadline]] (split-with #(not= "user" (:role %)) (:input body))]
+                  (is (str/includes? (pr-str prompt) "time limit is 1h30m"))
+                  (is (= "developer" (:role deadline)))
+                  (is (re-find #"^The task deadline is \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\. This replaces" (:content deadline)))))
+              (is (some #(= "sealed" (:encrypted_content %)) (get-in continued [:body :input])))
+              (doseq [{:keys [target body]} [attended plain]]
+                (is (= "POST /v1/chat/completions" target))
+                (is (= "high" (:reasoning_effort body))))
+              (is (str/includes? (pr-str (peek (get-in plain [:body :messages]))) "time limit is 1h30m"))
+              (is (not (str/includes? (pr-str (peek (get-in attended [:body :messages]))) "time limit"))))
+            (finally ((:close! s)))))))))
+
+(deftest stopping-a-form-ends-its-commands-and-keeps-every-definition
+  (with-workspace
+    (fn [workspace _]
+      (let [notices (atom [])
+            s (session/open-session {:workspace workspace :interactive? true
+                                     :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
+            started (io/file workspace "started")
+            stop-during (fn [lane code]
+                          (.delete started)
+                          (let [outcome (promise)
+                                thread (Thread/startVirtualThread
+                                        #(deliver outcome (binding [session/*lane* lane]
+                                                            (try (session/evaluate! s code) (catch InterruptedException _ :stopped)))))]
+                            (loop [tries 500]
+                              (when-not (or (.exists started) (zero? tries)) (Thread/sleep 20) (recur (dec tries))))
+                            (.interrupt thread)
+                            (deref outcome 10000 :timeout)))]
+        (try
+          (session/evaluate! s "(defn price [c] (* 2 c))")
+          (doseq [code ["(do (sh \"touch started; sleep 2; touch survived\") (spit \"next\" \"\"))"
+                        "(doall (pmap (fn [_] (sh \"touch started; sleep 2; touch survived\")) (range 3)))"
+                        "(do (spit \"started\" \"\") (Thread/sleep 60000))"
+                        ;; This form ignores its interrupt and then waits for the host.
+                        "(do (spit \"started\" \"\") (try (Thread/sleep 60000) (catch Throwable _)) (session/info))"]]
+            (is (= :stopped (stop-during "agent" code)) code)
+            (is (= "42" (session/evaluate! s "(price 21)")) code))
+          (let [agent-form (future (session/evaluate! s "(do (Thread/sleep 1500) :agent)"))]
+            (is (= :stopped (stop-during "person" "(do (spit \"started\" \"\") (Thread/sleep 60000))")))
+            (is (= ":agent" (deref agent-form 10000 :timeout))))
+          (Thread/sleep 1500)
+          (is (not-any? #(.exists (io/file workspace %)) ["survived" "next"]))
+          (is (empty? @notices))
+          ;; Nothing in a JVM can interrupt this loop, so only a new REPL ends it.
+          (is (= :stopped (stop-during "agent" "(do (spit \"started\" \"\") (loop [] (recur)))")))
+          (is (= 1 (count @notices)))
+          (is (= "nil" (session/evaluate! s "(resolve 'price)")))
+          (finally ((:close! s))))))))
 
 (deftest one-cell-describes-the-app-and-the-live-session-without-the-host-path-of-the-app
   (with-workspace

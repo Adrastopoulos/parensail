@@ -9,7 +9,7 @@
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]
            [java.util Base64]
-           [java.util.concurrent LinkedBlockingQueue]))
+           [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor]))
 
 (def ^:private output-limit 16384)
 
@@ -61,8 +61,33 @@
   (locking out (wire/send! out [id tag payload])))
 
 (defn- reply! [{:keys [^LinkedBlockingQueue queue]}]
-  (let [[status value] (.take queue)]
-    (if (= status "ok") value (throw (ex-info value {})))))
+  (let [[status value :as message] (.take queue)]
+    (case status
+      "ok" value
+      ;; The form caught its interrupt and went on. `next-message!` needs this one.
+      "stop" (do (.put queue message) (throw (InterruptedException.)))
+      (throw (ex-info value {})))))
+
+(defn- idle?
+  "Waits a moment for the futures of a form that was stopped."
+  []
+  (let [busy? (fn [] (some #(pos? (.getActiveCount ^ThreadPoolExecutor %))
+                           [clojure.lang.Agent/soloExecutor clojure.lang.Agent/pooledExecutor]))]
+    (loop [tries 50]
+      (cond (not (busy?)) true
+            (zero? tries) false
+            :else (do (Thread/sleep 20) (recur (dec tries)))))))
+
+(defn- next-message!
+  "The next form of a lane. A stop reaches this after its form ended. Then a
+  reply that came too late for that form is gone, and so is its interrupt."
+  [out {:keys [^LinkedBlockingQueue queue] :as lane}]
+  (loop []
+    (let [[kind :as message] (try (.take queue) (catch InterruptedException _ nil))]
+      (case kind
+        ("init" "eval" "install") message
+        "stop" (do (Thread/interrupted) (send! out lane "stopped" (idle?)) (recur))
+        (recur)))))
 
 (defn- host-function [out op view?]
   (with-meta
@@ -122,7 +147,7 @@
 
 (defn- serve!
   "Evaluates the messages of one lane on this thread, until the process ends."
-  [out operations {:keys [^LinkedBlockingQueue queue] :as lane}]
+  [out operations lane]
   (let [owner (Thread/currentThread)
         lane (assoc lane :owner owner)
         initialized (Object.)
@@ -138,7 +163,7 @@
                                   (send! out lane "edit" %))
               files/*image!* (fn [file] (send-image! out file))]
       (main/repl :prompt (constantly nil)
-                 :read (fn [_ _] (.take queue))
+                 :read (fn [_ _] (next-message! out lane))
                  :eval (fn [[kind code]]
                          (if (= kind "install")
                            (do (offer! out code) initialized)
@@ -159,7 +184,10 @@
         out (DataOutputStream. System/out)
         sink (PrintStream. (OutputStream/nullOutputStream))
         operations (wire/receive! in)
-        queues {"agent" (LinkedBlockingQueue.) "person" (LinkedBlockingQueue.)}]
+        lanes (into {} (for [id ["agent" "person"]
+                             :let [lane {:id id :queue (LinkedBlockingQueue.)}]]
+                         [id (assoc lane :thread (doto (Thread. ^Runnable #(serve! out operations lane) (str "repl-" id))
+                                                   (.setDaemon true)))]))]
     (System/setIn (InputStream/nullInputStream))
     (System/setOut sink)
     (System/setErr sink)
@@ -171,14 +199,17 @@
       (alias 'json 'clojure.data.json)
       (refer 'parensail.repl.shell :only '[sh sh!])
       (install! out operations))
-    (doseq [[id queue] queues]
-      (doto (Thread. ^Runnable #(serve! out operations {:id id :queue queue}) (str "repl-" id))
-        (.setDaemon true)
-        .start))
+    (doseq [{:keys [^Thread thread]} (vals lanes)] (.start thread))
     (try
       (loop []
-        (let [[id kind payload] (wire/receive! in)]
-          (.put ^LinkedBlockingQueue (queues id) [kind payload])
+        (let [[id kind payload] (wire/receive! in)
+              {:keys [^Thread thread ^LinkedBlockingQueue queue] :as lane} (lanes id)]
+          ;; Interrupt first. After the lane has read this message, no interrupt
+          ;; can still arrive and end the next form.
+          (when (= kind "stop")
+            (.interrupt thread)
+            (send! out lane "stopping" nil))
+          (.put queue [kind payload])
           (recur)))
       (catch EOFException _))
     (shutdown-agents)))
