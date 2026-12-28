@@ -2,7 +2,8 @@
   "A command owns its handler, documentation and suggestions. The registry is
   a value, injected per console, with no global registration or project loading."
   (:require [clojure.string :as str]
-            [parensail.mention :as mention]))
+            [parensail.mention :as mention])
+  (:import [java.io PushbackReader StringReader]))
 
 (defn registry [definitions direct?]
   (reduce
@@ -17,9 +18,27 @@
      (if (or (not direct?) repl?) (assoc items name command) items))
    (sorted-map) definitions))
 
-(defn parse [input]
+(defn form?
+  "Whether input is Clojure for the REPL, not a message."
+  [input]
+  (str/starts-with? (str/triml input) "("))
+
+(defn unfinished?
+  "Whether the forms in input still miss a closing delimiter."
+  [input]
+  (binding [*read-eval* false]
+    (let [in (PushbackReader. (StringReader. input))]
+      (try (loop [] (if (= ::end (read {:eof ::end :read-cond :allow} in)) false (recur)))
+           ;; Text that the reader rejects for another reason gets its error from the REPL.
+           (catch RuntimeException e (str/starts-with? (str (ex-message e)) "EOF while reading"))))))
+
+(defn parse
+  "The command of a line and its argument. A slash controls Parensail, an opening
+  parenthesis runs Clojure, and anything else is a message without a command."
+  [input]
   (let [line (str/trim input)]
     (cond
+      (form? line) ["/repl" line]
       (#{"exit" "quit" "/exit" "/quit"} line) ["/exit"]
       (str/starts-with? line "/") (str/split line #"\s+" 2)
       :else [nil input])))
@@ -43,11 +62,14 @@
     (when (and (str/starts-with? input "/") (not (str/includes? input "\n")))
       (let [[command arg] (str/split input #"\s+" 2)]
         (if (nil? arg)
-          (for [{:keys [name help required? args]} (vals registry) :when (str/starts-with? name command)]
+          (for [{:keys [name help required? pick? args]} (vals registry) :when (str/starts-with? name command)]
             (cond-> [name help]
-              required? (conj {:required? true :label (str name " " args)})))
-          (when-let [suggest (:suggest (registry command))]
-            (suggest (assoc options :registry registry) arg)))))))
+              required? (conj {:required? true :label (str name " " args)})
+              pick? (conj {:required? true})))
+          (let [{:keys [suggest pick?]} (registry command)]
+            (when suggest
+              (cond->> (suggest (assoc options :registry registry) arg)
+                pick? (map (fn [[value help]] [value help {:pick? true :replace-argument? true}]))))))))))
 
 (defn dispatch!
   "Handlers run on the editor thread unless a command requests an inspection

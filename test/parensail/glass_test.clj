@@ -201,3 +201,27 @@
                 (send! "\r")
                 (is (= "" (deref line 3000 :timeout))))))))
       (finally (reset! client/attachments {})))))
+
+(deftest the-terminals-answer-about-its-colors-is-never-input-or-a-sign-of-the-person
+  (with-screen {}
+    (fn [{:keys [glass ui send!]}]
+      (let [reported (promise)
+            glass (assoc glass :color? true :on-colors #(deliver reported %))
+            line (future (terminal/prompt! ui))]
+        (is (nil? (glass/colors glass)))
+        (glass/typed! glass "\033]10;rgb:abab/b2b2/bfbf\033\\\033]11;rgb:28/2c/34\007")
+        (is (= {:fg 0xabb2bf :bg 0x282c34} (deref reported 1000 nil) (glass/colors glass)))
+        (is (not (glass/recent-key? glass)))
+        (glass/typed! glass "\033]11;rgb:zz/2c/34\007")
+        (send! "\033[200~\033]11;rgb:00/00/00\007\033[201~kept\r")
+        (is (str/ends-with? (deref line 3000 "timeout") "kept"))
+        (is (= 0x282c34 (:bg (glass/colors glass))) "a paste cannot set colors")))))
+
+(deftest trees-and-table-rules-keep-their-lines-on-the-terminal
+  (with-screen {}
+    (fn [{:keys [ui read!] :as app}]
+      (screen/append! (:screen ui) :reply "```\n├── src\n│   └── a.clj\n```\n\n| a |\n|---|\n| 1 |\n\n> quoted")
+      (read! "")
+      (doseq [text ["├── src" "│   └── a.clj" "│ quoted"]]
+        (is (str/includes? (shown app) text)))
+      (is (re-find #"(?m)^  ─$" (shown app))))))

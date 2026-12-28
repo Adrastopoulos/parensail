@@ -1,0 +1,67 @@
+(ns parensail.block-test
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [parensail.block :as block]
+            [parensail.highlight :as highlight]
+            [parensail.theme :as theme]
+            [parensail.views :as views])
+  (:import [org.jline.utils AttributedString]))
+
+(def ^:private themes [nil (theme/theme nil) (theme/theme {:fg 0xabb2bf :bg 0x282c34}) (theme/theme {:fg 0x222222 :bg 0xffffff})])
+
+(def ^:private change
+  {:path "src/界/price.py" :added 5 :removed 1
+   :hunks [{:line 98 :before ["\treturn int(cents)\033[2J"] :after ["    return cents // 100  # 界界界界" "b" "c" "d" "e"]}]})
+
+(deftest every-row-of-every-block-fits-and-carries-no-terminal-control
+  (doseq [theme themes
+          width [3 8 20 41 80 200]
+          [kind body] [[:user "Fix 界界界 it\n\n  now"] [:reply "Some **bold** text\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |"]
+                       [:step {:mark :bad :title (.repeat "long title " 30) :detail "Assertion\nError" :note "exit 1  2.5s"}]
+                       [:step {:mark :good :title "t" :detail (.repeat "界" 200)}]
+                       [:change change] [:change (assoc change :bare? true)]
+                       [:failure {:command "make test" :exit 2 :lines ["a\033[2J" "b"]}]
+                       [:note "Resumed"] [:summary "17s · 2 steps"]]
+          ^AttributedString row (block/rows kind body width theme)]
+    (is (<= (.columnLength row) width) (pr-str kind width (str row)))
+    (is (not (re-find #"[\p{Cc}]" (str row))) (pr-str kind width))))
+
+(deftest a-change-shows-its-lines-with-numbers-and-says-how-many-are-hidden
+  (is (= ["    src/界/price.py:98  +5 −1"
+          "      98 −   return int(cents)�[2J"
+          "      98 +     return cents // 100  # 界界界界"
+          "      99 + b"
+          "     100 + c"
+          "    … 2 more lines"]
+         (mapv (comp str/trimr str) (block/rows :change (assoc change :line 98) 80 nil)))))
+
+(deftest a-step-names-the-cause-of-a-failure-and-never-marks-one-as-done
+  (doseq [[cell expected] [[{:title "Run" :result "Error: Command exited 1: def discount(x):\n  ...\nAssertionError\n"}
+                            {:mark :bad :title "Run" :detail "AssertionError" :note "exit 1"}]
+                           [{:title "Run" :result "printed\nError: Divide by zero" :note "1.2s"}
+                            {:mark :bad :title "Run" :detail "Divide by zero" :note "1.2s"}]
+                           [{:title "Run" :result "Interrupted" :stopped? true}
+                            {:mark :stopped :title "Run" :detail "Interrupted" :note ""}]
+                           [{:title "Edit" :result "nil" :change {:path "a.py" :line 2 :added 1 :removed 1}}
+                            {:mark :good :title "Edit" :detail "a.py:2" :note "+1 −1"}]
+                           [{:title "Count" :result "42"} {:mark :good :title "Count" :detail "→ 42" :note ""}]
+                           [{:title "Read" :result (.repeat "x" 500)} {:mark :good :title "Read" :detail nil :note ""}]
+                           [{:code "(inc 1)" :result "2"} {:mark :good :title "clj (inc 1)" :detail "→ 2" :note ""}]]]
+    (is (= expected (views/step cell)))))
+
+(deftest highlighting-never-changes-the-code
+  (doseq [name ["a.py" "b.ts" "c.sql" "d.clj" "e.unknown" "clojure" nil]
+          text ["" "return \"unclosed" "x = 'it''s' # note 1.5e3" "(defn f [{:keys [a]}] ;; why" "a // b /* c" "-- 界 \\\" `x"]]
+    (is (= text (str (highlight/line (theme/theme nil) (highlight/language name) text))) (pr-str name text))))
+
+(deftest colors-of-the-terminal-give-shades-and-their-absence-gives-none
+  (let [ground #(second (re-find #"\033\[[0-9;]*48;2;(\d+;\d+;\d+)" (theme/ansi (first (block/rows :user "hi" 20 %)))))]
+    (is (= "50;55;63" (ground (nth themes 2))))
+    (is (some? (ground (nth themes 3))))
+    (is (nil? (ground (nth themes 1))))
+    (is (= ["▌ hi"] (map str (block/rows :user "hi" 20 nil))))))
+
+(deftest a-palette-color-replaces-the-shade-below-it
+  (let [quoted (str/join (map theme/ansi (block/rows :reply "> see `code` there" 40 (nth themes 2))))]
+    (is (re-find #"\033\[36mcode\033\[0m" quoted))
+    (is (re-find #"\033\[38;2;\d+;\d+;\d+m there" quoted))))

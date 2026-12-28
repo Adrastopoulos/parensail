@@ -9,5 +9,5 @@
           (let [{:keys [patch untracked]} (client/diff path)]
             (when (and (str/blank? patch) (empty? untracked)) (term/note! ui "No changes."))
             (when (seq patch) (term/diff! ui patch))
-            (doseq [file (take 30 untracked)] (term/trace! ui "  new  " file "32"))
-            (when (> (count untracked) 30) (term/note! ui (str "  … " (- (count untracked) 30) " more")))))})
+            (doseq [file (take 30 untracked)] (term/trace! ui "  new  " file :good))
+            (when (> (count untracked) 30) (term/note! ui (str "… " (- (count untracked) 30) " more")))))})

@@ -3,23 +3,25 @@
   keys arrive from the core, and frames go back to it."
   (:require [clojure.string :as str]
             [parensail.attachment :as attachment]
+            [parensail.block :as block]
             [parensail.client :as client]
             [parensail.editor :as editor]
             [parensail.markdown :as markdown]
             [parensail.pager :as pager]
-            [parensail.screen :as screen])
+            [parensail.screen :as screen]
+            [parensail.theme :as theme])
   (:import [java.io Closeable OutputStream]
            [java.nio.charset StandardCharsets]
+           [java.util Locale]
            [org.jline.reader EndOfFileException LineReader UserInterruptException Widget]
            [org.jline.reader.impl LineReaderImpl]
            [org.jline.terminal Attributes$LocalFlag Size Terminal Terminal$Signal Terminal$SignalHandler]
-           [org.jline.terminal.impl LineDisciplineTerminal]
-           [org.jline.utils AttributedString]))
+           [org.jline.terminal.impl LineDisciplineTerminal]))
 
 (defn display [text]
   (str/replace text #"[\p{Cntrl}&&[^\n\t]]|[\u0080-\u009f\u202a-\u202e\u2066-\u2069]" "�"))
 
-(defrecord Console [^Terminal terminal ^LineReaderImpl input bindings prompt activity inspector view color? screen]
+(defrecord Console [^Terminal terminal ^LineReaderImpl input bindings prompt activity inspector view screen]
   Closeable
   (close [_] (.close terminal)))
 
@@ -62,15 +64,18 @@
               true))))
   ui)
 
-(defn- colors? []
-  (nil? (System/getenv "NO_COLOR")))
+(defn- standard-theme []
+  (when (nil? (System/getenv "NO_COLOR")) (theme/theme nil)))
+
+(defn- palette [{:keys [colors]}]
+  (if (map? colors) (theme/theme colors) (when-not (false? colors) (standard-theme))))
 
 (defn open
   "The interface on a terminal. suggest completes a line, shortcut! takes an
-  action, and view returns the status to show. options are those of screen/open."
+  action, and view returns the status to show. options are those of screen/open,
+  and :colors, which recolor! describes."
   [^Terminal terminal suggest shortcut! view options]
-  (let [color? (colors?)
-        screen (screen/open terminal color? options)
+  (let [screen (screen/open terminal (palette options) options)
         current (volatile! nil)
         ;; JLine hides an error of a widget. Report one, or a broken change to
         ;; the drawing code would only leave a frozen screen.
@@ -85,109 +90,82 @@
                    (shortcut! action)))
         {:keys [reader bindings]} (editor/create terminal suggest route!
                                                  {:screen screen :draw! draw! :point! #(screen/point! @current %)})
-        ui (->Console terminal reader bindings (atom nil) (atom nil) (atom nil) view color? screen)]
+        ui (->Console terminal reader bindings (atom nil) (atom nil) (atom nil) view screen)]
     (.enterRawMode terminal)
     (vreset! current ui)
     (widgets! ui)))
 
-(defn- style [ui code text]
-  (if (:color? ui) (str "\033[" code "m" text "\033[0m") text))
+(defn recolor!
+  "Applies the colors that the core read from the terminal: a map with :fg and
+  :bg, nil if it did not answer, or false for no color at all."
+  [{:keys [screen] :as ui} colors]
+  (screen/recolor! screen (palette {:colors colors}))
+  (refresh! ui))
+
+(defn- theme-of [ui]
+  (:theme @(:history (:screen ui))))
+
+(defn- style [ui key text]
+  (theme/paint (theme-of ui) key text))
 
 (defn- width [ui]
   (let [n (.getWidth ^Terminal (:terminal ui))]
     (if (pos? n) (max 1 (dec n)) 79)))
 
-(defn- clip [text n]
-  (let [s (AttributedString. ^String text)]
-    (if (<= (.columnLength s) n) text
-        (str (.columnSubSequence s 0 (max 0 (dec n))) "…"))))
-
 (defn- one-line [text]
   (-> (str text) (str/replace #"\s+" " ") str/trim display))
 
 (defn compact-label [text n]
-  (clip (one-line text) n))
+  (theme/clip (one-line text) n))
 
 (defn- print! [ui ^String text]
   (screen/append! (:screen ui) :styled text)
   (refresh! ui))
 
+(defn- append! [ui kind body]
+  (screen/append! (:screen ui) kind body)
+  (refresh! ui))
+
 (defn message! [ui text]
   (if ui
-    (print! ui (display (str text)))
+    (print! ui (str/replace (display (str text)) #"(?m)^(?=.)" "  "))
     (binding [*out* *err*] (println (display (str text))))))
 
 (defn prose! [ui text]
-  (print! ui (str/join "\n" (markdown/text-lines (str text) (width ui)))))
+  (print! ui (str/join "\n" (map #(str "  " %) (markdown/text-lines (str text) (max 1 (- (width ui) 2)))))))
 
 (defn note! [ui text]
-  (print! ui (style ui "2" (display (str text)))))
+  (append! ui :note (display (str text))))
 
 (defn error! [ui text]
-  (print! ui (str (style ui "1;31" "! ") (display (str text)))))
+  (print! ui (str "  " (style ui :bad "✗ ") (display (str text)))))
 
 (defn trace!
-  ([ui label text] (trace! ui label text "2"))
+  ([ui label text] (trace! ui label text :muted))
   ([ui label text color]
    (let [n (min 112 (width ui))]
-     (print! ui (style ui color (clip (str label (one-line text)) n))))))
+     (print! ui (style ui color (theme/clip (str label (one-line text)) n))))))
 
-(defn cell! [ui title code]
-  (if title
-    (print! ui (str (style ui "36" "  · ") (clip (one-line title) (- (width ui) 5))))
-    (trace! ui "  clj  " code)))
+(defn work!
+  "Shows finished work: a :step, a :change to a file or a :failure of a command."
+  [ui kind body]
+  (append! ui kind body))
 
-(defn completed! [ui title code result]
-  ;; A small read is one row, not its entire answer. The viewer keeps both
-  ;; the exact cell and the unabridged output returned to the model.
-  (let [width (width ui)
-        title (compact-label title (max 1 (- width 5)))
-        room (- width 7 (.columnLength (AttributedString. ^String title)))
-        detail (cond
-                 (and (< (count result) 60) (not (str/blank? result)) (not= "nil" result)) (str "→ " result)
-                 (and (<= (count code) 100) (not (str/includes? code "\n"))) code)]
-    (print! ui (str (style ui "32" "  ✓ ") title
-                    (when (and detail (>= room 12)) (style ui "2" (str "   " (compact-label detail room))))))))
+(defn summary! [ui text]
+  (append! ui :summary (display (str text))))
+
+(defn- source-lines [ui i {:keys [title url snippet]} detailed?]
+  (let [label (str "  " (inc i) "  ")
+        room (max 1 (- (width ui) 6))]
+    (cond-> [(str (style ui :accent label) (theme/clip (one-line title) room))
+             (str "     " (style ui :code (display url)))]
+      (and detailed? (not (str/blank? snippet)))
+      (conj (str "     " (style ui :muted (theme/clip (one-line snippet) room)))))))
 
 (defn sources! [ui sources detailed?]
   (if (empty? sources)
     (note! ui "No search results.")
-    (doseq [[i {:keys [title url snippet]}] (map-indexed vector sources)]
-      (let [label (str "  " (inc i) "  ")]
-        (print! ui (str (style ui "1;36" label) (clip (one-line title) (max 1 (- (width ui) 6)))
-                        "\n     " (style ui "36" (display url))
-                        (when (and detailed? (not (str/blank? snippet)))
-                          (str "\n     " (style ui "2" (clip (one-line snippet) (max 1 (- (width ui) 6))))))))))))
-
-(defn command-result! [ui exit out]
-  (let [lines (remove str/blank? (str/split-lines out))]
-    (if (zero? exit)
-      (trace! ui "    ✓  " (if (seq lines) (str/join " · " (take-last 2 lines)) "exit 0") "32")
-      ;; The tail usually has the cause; a traceback header alone rarely helps.
-      (let [cause (take-last 3 lines)]
-        (trace! ui (str "    !  exit " exit "  ") (last cause) "31")
-        (doseq [line (butlast cause)] (trace! ui "       " line))))))
-
-(defn change! [ui {:keys [path line added removed hunks] :as event}]
-  (let [cols (width ui)
-        excerpt (fn [xs n sign color]
-                  (map-indexed (fn [i text]
-                                 (style ui color
-                                        (clip (format "  %4d %s %s" (+ n i) sign
-                                                      (str/replace (display text) "\t" "  ")) cols)))
-                               (take 3 xs)))
-        rows (mapcat (fn [{:keys [line old-line before after]}]
-                       (concat (excerpt before (or old-line line) "−" "31")
-                               (excerpt after line "+" "32")))
-                     (or hunks [event]))
-        hidden (- (+ added removed) (count rows))
-        counts (str "  +" added " −" removed)]
-    (print! ui (str/join "\n"
-                         (concat [(str (style ui "1" (clip (str "  " (one-line path) ":" line)
-                                                           (max 1 (- cols (count counts)))))
-                                       (style ui "2" counts))]
-                                 rows
-                                 (when (pos? hidden) [(style ui "2" (str "       … " hidden " more lines"))]))))))
+    (print! ui (str/join "\n" (mapcat #(source-lines ui %1 %2 detailed?) (range) sources)))))
 
 (defn duration [nanos]
   (let [s (quot nanos 1000000000)]
@@ -200,37 +178,52 @@
   (let [nanos (- (System/nanoTime) started)]
     (if (< nanos 1000000000) (str (quot nanos 1000000) "ms") (duration nanos))))
 
+(defn clock
+  "Nanoseconds that the current work has taken, without the time it waited for a
+  decision."
+  [{:keys [activity]}]
+  (let [{:keys [started paused]} @activity]
+    (if started (- (or paused (System/nanoTime)) started) 0)))
+
+(defn brief
+  "How long a step took. Nil if a person would not have noticed."
+  [nanos]
+  (cond
+    (< nanos 100000000) nil
+    (< nanos 9950000000) (String/format Locale/ROOT "%.1fs" (object-array [(/ nanos 1e9)]))
+    :else (duration nanos)))
+
 (defn- activity-label [{:keys [started phase cells queue progress paused files]} width]
   (when started
     (let [queued (count queue)
           time (- (or paused (System/nanoTime)) started)
           mark (if paused "!" (nth "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" (mod (quot time 160000000) 10)))
           detail (str (when (pos? queued) (str " · " queued " pending"))
-                      (when (and (pos? cells) (>= width 46)) (str " · " cells (if (= cells 1) " cell" " cells")))
+                      (when (and (pos? cells) (>= width 46)) (str " · " cells (if (= cells 1) " step" " steps")))
                       (when (and (seq files) (>= width 72)) (str " · " (count files) (if (= 1 (count files)) " file" " files")))
                       (when (>= time 1000000000) (str " · " (duration time))))
-          room (- width 5 (count detail))]
-      (str mark " " (clip (if progress (str phase " · " progress) phase) (max 5 room)) detail))))
+          room (- width 7 (count detail))]
+      (str mark " " (theme/clip (if progress (str phase " · " progress) phase) (max 5 room)) detail))))
 
 (defn- display-panel [ui opened cols height]
   (let [{:keys [heading lines]} (pager/visible (pager/layout opened cols height))]
-    (str (style ui "36" (clip (str "  " (one-line heading)) cols)) "\n"
-         (str/join "\n" (map #(str (style ui "2" "  ┃ ") %) lines)) "\n")))
+    (str (style ui :accent (theme/clip (str "  " (one-line heading)) cols)) "\n"
+         (str/join "\n" (map #(str (style ui :dim "  │ ") %) lines)) "\n")))
 
 (defn- queued-line [ui queue width]
   (when-let [item (some #(when (#{:steer :follow-up} (:kind %)) %) queue)]
     (let [prefix (if (= :steer (:kind item)) "  Steer  " "  Next  ")
           hint (when (and (> width 48) (= 1 (count queue))) "  Alt+↑ edit")]
-      (str (style ui "33" prefix) (clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
-           (style ui "2" (or hint "")) "\n"))))
+      (str (style ui :warn prefix) (theme/clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
+           (style ui :dim (or hint "")) "\n"))))
 
-(defn parts [{:keys [view color? prompt activity ^Terminal terminal] :as ui}]
+(defn parts [{:keys [view prompt activity ^Terminal terminal] :as ui}]
   (let [cols (width ui)
         height (.getHeight terminal)
         state @activity
         info (when view (view))
         opened (some-> (:inspector ui) deref)]
-    {:info (when info (assoc info :color? color? :paused? (:paused state)
+    {:info (when info (assoc info :theme (theme-of ui) :paused? (:paused state)
                              :input (or (:input info) (when state (:previous-input info)))
                              :activity (activity-label state cols)))
      :overlay (when opened (display-panel ui opened cols height))
@@ -315,10 +308,13 @@
   (refresh! ui)
   (images! ui (attachment/content (attachment/prompt line @client/attachments))))
 
-(defn- assistant-block [ui source first?]
-  (let [rows (str/split-lines (markdown/render source (min 108 (max 1 (- (width ui) 2))) (:color? ui)))]
-    (when (seq rows)
-      (str (if first? (style ui "1;36" "• ") "  ") (str/join "\n  " rows)))))
+(defn preview!
+  "Shows blocks below the conversation until they are final, or removes them."
+  [{:keys [prompt] :as ui} blocks]
+  (reset! prompt (when (seq blocks)
+                   (str/join "\n" (cons "" (for [[kind body] blocks, row (block/rows kind body (width ui) (theme-of ui))]
+                                             (theme/ansi row))))))
+  (refresh! ui))
 
 (defn prompt! [{:keys [^LineReader input] :as ui}]
   (let [^Character mask nil]
@@ -347,14 +343,14 @@
   blocks to stdout, keeping a partial list, table or code fence together."
   [^Terminal terminal]
   (let [tail (StringBuilder.)
-        color? (colors?)
+        theme (standard-theme)
         printed? (volatile! false)]
     (fn [^String chunk]
       (when chunk (.append tail chunk))
       (when (and (pos? (.length tail)) (or (nil? chunk) (.contains chunk "\n")))
         (let [cut (if chunk (markdown/boundary (str tail)) (.length tail))]
           (when (pos? cut)
-            (let [block (markdown/render (.substring tail 0 cut) (width {:terminal terminal}) color?)]
+            (let [block (markdown/render (.substring tail 0 cut) (width {:terminal terminal}) theme)]
               (.delete tail 0 cut)
               (when-not (str/blank? block)
                 (when @printed? (println))
@@ -385,10 +381,9 @@
                 _ (vreset! newline? false)
                 _ (.delete tail 0 cut)
                 rows (max 1 (if (:inline? screen) (min 8 (quot (.getHeight terminal) 2)) (.getHeight terminal)))
-                preview (when (pos? (.length tail))
-                          (some->> (assistant-block ui (str tail) (not (or @printed? block)))
-                                   str/split-lines (take-last rows) (str/join "\n")))]
-            (reset! prompt (when (seq preview) (str (when (or @printed? block) "\n") preview "\n")))
+                preview (when-not (str/blank? tail)
+                          (take-last rows (block/rows :reply (str tail) (width ui) (theme-of ui))))]
+            (reset! prompt (when (seq preview) (str/join "\n" (cons "" (map theme/ansi preview)))))
             (when block (screen/append! screen (if @printed? :continuation :reply) block))
             (when (nil? chunk) (reset! (:reply screen) (str body)))
             (refresh! ui)

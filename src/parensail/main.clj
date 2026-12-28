@@ -63,6 +63,7 @@ In a prompt, @src/file or @\"a file.txt\" attaches up to four exact workspace
 files, each up to 4 KiB and 100 lines. Plain names do not attach. Snapshots stay
 with saved chats. Hidden paths, links, likely credential files, binary data, --ask,
 piped input and modified live code do not get automatic previews.
+A line that starts with ( runs as Clojure in the REPL that the agent uses. / starts a command.
 Use /new for an empty conversation. /history ID reads a saved chat without switching.
 Ask Parensail to change itself: its agent loop, commands and terminal are live code.
 /live shows the changes. /live save keeps them for later sessions, /live undo removes

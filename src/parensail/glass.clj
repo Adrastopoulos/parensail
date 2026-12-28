@@ -224,8 +224,11 @@
 
 ;; Keys
 
+(def ^:private color-reply
+  #"\u001b\](1[01]);rgb:(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}(?:\u0007|\u001b\\)")
+
 (def ^:private tokens
-  #"(?s)\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[56]~|\u001b[ynas]|.")
+  #"(?s)\u001b\]1[01];[^\u0007\u001b]{0,40}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[56]~|\u001b[ynas]|.")
 
 (def ^:private consent-keys
   {"\u001by" true "\u0019" true "\u001bn" false "\u000e" false "\u001ba" :session "\u001bs" :wide})
@@ -249,10 +252,27 @@
           y (cond (<= y panel-start) y (<= y (+ panel-start (count panel))) 0 :else (- y (count panel)))]
       (if (pos? y) (str "\u001b[<" button ";" x ";" y end) ""))))
 
+(defn- color!
+  "Keeps a color that the terminal reported. The live image gets both or none."
+  [{:keys [state on-colors]} [_ code & channels]]
+  (let [rgb (Long/parseLong (str/join channels) 16)
+        {:keys [colors]} (swap! state assoc-in [:colors (if (= "10" code) :fg :bg)] rgb)]
+    (when (and on-colors (= 2 (count colors))) (on-colors colors))))
+
+(defn colors
+  "The text color and background of the terminal, nil while unknown, or false
+  when the person wants no color."
+  [{:keys [state color?]}]
+  (if color?
+    (let [{:keys [colors]} @state] (when (= 2 (count colors)) colors))
+    false))
+
 (defn- handle! [{:keys [state on-reset] :as glass} token]
   (let [{:keys [request choices decision since action]} (front @state)
         settled? (and since (> (- (System/nanoTime) since) settle-nanos))]
     (cond
+      ;; An answer of the terminal, not a key. An odd one is dropped.
+      (re-find #"\A\u001b\]" token) (do (some->> (re-matches color-reply token) (color! glass)) nil)
       (= "\u001c" token) (do (on-reset) nil)
       choices (do (case token
                     "r" (deliver decision :last)
@@ -285,7 +305,8 @@
   Pasted text is never a key. With :on-attach, Ctrl+V and a paste that is only
   file paths go there instead. Nothing else in the core can name such a file."
   [{:keys [paste? held cut on-input on-attach state] :as glass} text]
-  (swap! state assoc :typed (System/nanoTime))
+  (when-not (re-matches #"(?:\u001b\]1[01];[^\u0007\u001b]*(?:\u0007|\u001b\\))+" text)
+    (swap! state assoc :typed (System/nanoTime)))
   (let [text (str @cut text)
         ;; One read can end within the mark that ends a paste.
         start (str/last-index-of text paste-start)
@@ -350,7 +371,7 @@
               (let [n (.length text)]
                 ;; Leave the rest of a long paste in the reader.
                 (when (< n 65536)
-                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*)?$" (.substring text (max 0 (- n 8)))) 40 1)))]
+                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*|\]1[01];[^\u0007\u001b]*\u001b?)?$" (.substring text (max 0 (- n 32)))) 40 1)))]
                     (when (>= c 0) (.append text (char c)) (recur))))))
             (let [batch (str text)]
               (.setLength text 0)
@@ -364,18 +385,18 @@
 
 (defn open
   "Wraps an open terminal. The callbacks receive input, sizes and decisions."
-  [^Terminal terminal {:keys [inline? mouse? on-input on-attach on-size on-pause on-recover on-reset]}]
+  [^Terminal terminal {:keys [inline? mouse? on-input on-attach on-size on-pause on-recover on-reset on-colors]}]
   {:terminal terminal :display (Display. terminal (not inline?)) :inline? inline? :mouse? mouse? :color? (colors?)
    :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :held (volatile! nil) :cut (volatile! "") :state (atom {}) :waiting (atom nil)
    :asking (ReentrantLock. true) :on-input on-input :on-attach on-attach :on-size on-size :on-pause on-pause :on-recover on-recover
-   :on-reset on-reset})
+   :on-reset on-reset :on-colors on-colors})
 
 (defn supported? [^Terminal terminal]
   (every? #(.getStringCapability terminal %)
           [InfoCmp$Capability/enter_ca_mode InfoCmp$Capability/exit_ca_mode
            InfoCmp$Capability/cursor_address InfoCmp$Capability/clear_screen]))
 
-(defn enter! [{:keys [^Terminal terminal inline? mouse?]}]
+(defn enter! [{:keys [^Terminal terminal inline? mouse? color?]}]
   (.enterRawMode terminal)
   ;; Every key belongs to this reader: Ctrl+C, Ctrl+\, Ctrl+Y and Ctrl+Q too.
   (let [attributes (.getAttributes terminal)]
@@ -384,11 +405,17 @@
       (.setInputFlag attributes flag false))
     (.setAttributes terminal attributes))
   (when-not inline? (.puts terminal InfoCmp$Capability/enter_ca_mode (object-array 0)))
+  ;; JLine draws lines with the terminal's line-drawing characters. Some terminals,
+  ;; such as tmux, show letters instead until this makes them available.
+  (.puts terminal InfoCmp$Capability/ena_acs (object-array 0))
   ;; Native selection needs mouse reports off, also after another program died
   ;; with them on. Terminals then send wheel turns as arrow keys here, which
   ;; would replace the draft with old prompts. Save that setting and stop it.
   (.trackMouse terminal (if (and mouse? (not inline?)) Terminal$MouseTracking/Button Terminal$MouseTracking/Off))
   (.write (.writer terminal) "\033[?1007s\033[?1007l\033[?2004h")
+  ;; Ask for the text color and background. The answer comes in as input, so
+  ;; nothing waits for a terminal that has none.
+  (when color? (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\"))
   (.flush terminal))
 
 (defn leave! [{:keys [^Terminal terminal ^Display display lock left? inline?]}]

@@ -1,5 +1,6 @@
 (ns parensail.terminal-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
             [parensail.builtins :as builtins]
             [parensail.commands :as commands]
             [parensail.editor :as editor]
@@ -15,7 +16,7 @@
   (let [output (StringBuffer.)]
     (with-open [term (terminal/virtual 80 24)]
       (let [registry (commands/registry builtins/all false)
-            suggest #(commands/completions registry % {:models (constantly ["example-1" "other"])
+            suggest #(commands/completions registry % {:models (constantly ["other" "example-1"]) :model "example-1"
                                                        :recent recent
                                                        :files files})
             ui (terminal/open term suggest shortcut! nil
@@ -80,7 +81,10 @@
                                 ["/fi\033[B\rvalue" ["/find" "value"]]
                                 ["/search\rtwo words" ["/search" "two words"]]
                                 ["/mo\rex\t" ["/model" "example-1"]]
-                                ["/model" ["/model"]]]]
+                                ["/model\r" ["/model" "example-1"]]
+                                ["/model\roth" ["/model" "other"]]
+                                ["/model\r\033[B" ["/model" "other"]]
+                                ["/model unlisted-2" ["/model" "unlisted-2"]]]]
         (send! (str input "\r"))
         (is (= expected (commands/parse (terminal/prompt! ui))))))))
 
@@ -121,7 +125,7 @@
 (deftest a-stream-commits-each-formatted-block-once-without-losing-the-next-prompt
   (with-console
     (fn [ui send!]
-      (let [stream (terminal/stream (assoc ui :color? true))]
+      (let [stream (terminal/stream ui)]
         (doseq [chunk ["Check **my" " result**.\n\n" "| Price | Off |\n" "|---|---|\n" "| 199 | 10% |\n" nil]]
           (stream chunk))
         (let [out (str (:output ui))]
@@ -162,10 +166,31 @@
 (deftest a-failed-command-shows-the-final-assertion-even-after-a-long-traceback
   (with-console
     (fn [ui _]
-      (terminal/command-result! ui 1 (str "Traceback\n" (.repeat "deep stack\n" 1000)
-                                          "assert price == 179\nAssertionError\n"))
-      (is (re-find #"exit 1.*AssertionError" (str (:output ui))))
-      (is (re-find #"assert price == 179" (str (:output ui)))))))
+      (let [{:keys [event!]} (interaction/events ui false)
+            traceback (str "Traceback\n" (.repeat "deep stack\n" 1000) "assert price == 179\nAssertionError\n")
+            shown #(str/replace (str (:output ui)) #"\033\[[0-9;]*m" "")]
+        (terminal/begin! ui nil)
+        (doseq [event [{:type :cell :code "(host/run \"check\")" :title "Check prices"} {:type :status :text "Evaluating"}
+                       {:type :command :args ["python3" "price.py"]} {:type :exit :exit 1 :out traceback}
+                       {:type :result :text "{:exit 1}"}]]
+          (event! event))
+        (is (re-find #"✓ Check prices  python3 price.py" (shown)) "the cell itself did not fail")
+        (is (re-find #"✗ python3 price.py +exit 1\n.*deep stack\n.*assert price == 179\n.*AssertionError" (shown)))
+        (doseq [event [{:type :cell :code "(sh! \"check\")" :title "Check again"} {:type :status :text "Evaluating"}
+                       {:type :result :text (str "printed first\nError: Command exited 2: " traceback)}]]
+          (event! event))
+        (is (re-find #"✗ Check again  AssertionError +exit 2\n" (shown)))))))
+
+(deftest an-unfinished-form-continues-on-the-next-line-instead-of-running
+  (with-console
+    (fn [ui send!]
+      (doseq [[keys expected] [["(+ 1\r2)\r" "(+ 1\n2)"]
+                               ["(str \")\r\")\r" "(str \")\n\")"]
+                               ["(inc 1))\r" "(inc 1))"]
+                               ["(::missing/key {})\r" "(::missing/key {})"]
+                               ["fix (this\r" "fix (this"]]]
+        (send! keys)
+        (is (= expected (terminal/prompt! ui)))))))
 
 (deftest leaving-history-search-or-typing-an-unbound-meta-key-does-not-cancel-a-turn
   (let [interrupts (atom 0)]
@@ -193,8 +218,8 @@
         (event! {:type :status :text "Evaluating"})
         (event! {:type :result :text result})
         (is (= {:code code :result result} (peek @cells)))
-        (is (re-find #"clj  \(slurp " (output)))
-        (is (re-find #"→  ok�\[2J x+…" (output)))
+        (is (re-find #"clj \(slurp " (output)))
+        (is (re-find #"→ ok�\[2J x+" (output)))
         (is (not (re-find #"tail" (output))))
         (reset! trace "quiet")
         (event! {:type :cell :code "hidden"})

@@ -4,7 +4,7 @@
             [parensail.terminal :as term]))
 
 (defn- show! [ui {:keys [url title status text next location]} id]
-  (term/trace! ui (str "  " status "  ") (or title url) "1;36")
+  (term/trace! ui (str "  " status "  ") (or title url) :accent)
   (when location (term/message! ui (str "Redirect not followed: " location)))
   (when text
     (let [more (when next (if id (str " · more: /open " id " " next) (str " · next offset " next)))]

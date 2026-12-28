@@ -2,43 +2,24 @@
   "One terminal session's bounded display history. The journal, not this view,
   is authoritative. Ordinary keystrokes never parse old Markdown or rewrap it."
   (:require [clojure.string :as str]
-            [parensail.markdown :as markdown])
+            [parensail.block :as block])
   (:import [java.util.regex Pattern]
            [org.jline.utils AttributedString AttributedStringBuilder AttributedStyle]))
 
-(defn empty-view [width color?]
-  {:width width :color? color? :blocks [] :rows [] :chars 0})
+(defn empty-view
+  "A view without rows. Its :previous is the kind of a block that was printed before."
+  [width theme]
+  {:width width :theme theme :blocks [] :rows [] :chars 0})
 
-(defn- indent [kind]
-  (case kind (:user :reply :continuation) 2 :panel 4 0))
+(defn- size [body]
+  (if (string? body) (count body) 400))
 
-(defn- lines [{:keys [width color?]} {:keys [kind text]}]
-  (let [indent (indent kind)
-        room (max 1 (- width indent))
-        body (case kind
-               (:reply :continuation :markdown) (markdown/render text (min 108 room) color?)
-               :user (str/join "\n" (markdown/text-lines text room))
-               text)
-        styled (AttributedString/fromAnsi ^String body (int 4))
-        rows (.columnSplitLength styled (int room))]
-    (if (zero? indent)
-      rows
-      (let [user? (= :user kind)
-            mark (case kind :user "› " :reply "• " "  ")
-            style (if color?
-                    (.bold (.foreground AttributedStyle/DEFAULT (if user? AttributedStyle/GREEN AttributedStyle/CYAN)))
-                    AttributedStyle/DEFAULT)]
-        (map-indexed (fn [i ^AttributedString row]
-                       (-> (AttributedStringBuilder.)
-                           (.append (if (zero? i) mark "  ") style)
-                           (.append row) .toAttributedString)) rows)))))
-
-(defn- append-block [{:keys [rows] :as view} {:keys [text] :as block}]
-  (let [space? (and (seq rows) (#{:user :reply :continuation} (:kind block)))]
+(defn- append-block [{:keys [rows blocks previous width theme] :as view} {:keys [kind text] :as block}]
+  (let [space? (block/apart? (or (:kind (peek blocks)) previous) kind)]
     (-> view
         (update :blocks conj (assoc block :start (count rows)))
-        (update :rows #(into (cond-> % space? (conj AttributedString/EMPTY)) (lines view block)))
-        (update :chars + (count text)))))
+        (update :rows #(into (cond-> % space? (conj AttributedString/EMPTY)) (block/rows kind text width theme)))
+        (update :chars + (size text)))))
 
 (defn- match-rows [rows query]
   (when-not (str/blank? query)
@@ -58,17 +39,19 @@
                     (assoc :blocks (into [] (map #(update % :start - cut)) (drop n blocks))
                            :rows (into [] (subvec rows cut))
                            :top (when top (max 0 (- top cut))))
-                    (update :chars - (reduce + (map #(count (:text %)) (take n blocks)))))]
+                    (update :chars - (reduce + (map (comp size :text) (take n blocks)))))]
       (recur (cond-> moved search (parensail.scrollback/search (:query search)))))
     view))
 
-(defn append [view kind text]
+(defn append
+  "Adds a block. Text is a string, or the data of a step or a change."
+  [view kind text]
   (trim-history (append-block view {:kind kind :text text})))
 
-(defn reflow [{:keys [blocks top color? search] :as view} width]
-  (if (= width (:width view))
+(defn reflow [{:keys [blocks top search] :as view} width theme]
+  (if (and (= width (:width view)) (= theme (:theme view)))
     view
-    (let [next-view (reduce append-block (empty-view width color?) blocks)
+    (let [next-view (reduce append-block (empty-view width theme) blocks)
           anchor (when top (count (take-while #(<= (:start %) top) blocks)))
           position (when (and anchor (pos? anchor))
                      (let [i (dec anchor)
@@ -144,7 +127,7 @@
     (let [[[first-row left] [last-row right]] (sort [anchor head])]
       (when (<= first-row i last-row)
         (let [width (.columnLength row)
-              gutter (indent (:kind (last (take-while #(<= (:start %) i) blocks))))
+              gutter (block/gutter (:kind (last (take-while #(<= (:start %) i) blocks))))
               left (min width (max gutter (if (= i first-row) left 0)))
               right (if (= i last-row) (min width (inc right)) width)
               start (.length (prefix row left))

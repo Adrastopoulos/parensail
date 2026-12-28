@@ -9,13 +9,6 @@
             [parensail.views :as views])
   (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
 
-(defn- preview-result [ui text]
-  (when-not (or (#{"nil" "\"\""} text) (str/blank? text))
-    (if (str/starts-with? text "Error:")
-      (term/trace! ui "    !  " (subs text 6) "31")
-      (let [line (-> text (str/replace #"\\[rn]" " ") (str/replace "\\\"" "\""))]
-        (term/trace! ui "    →  " line)))))
-
 (defn- remember [recent cell]
   (let [cells (conj recent cell)]
     (if (> (count cells) 20) (into [] (next cells)) cells)))
@@ -32,16 +25,43 @@
   [{:keys [partial]}]
   (when-let [flush @partial] (vreset! partial nil) (flush nil)))
 
+(defn- show-pending!
+  "Changes and failures inside a running cell show at once, below what is final."
+  [{:keys [ui cell trace]}]
+  (when (= "compact" @trace)
+    (let [{:keys [title code blocks]} @cell]
+      (term/preview! ui (when (seq blocks)
+                          (cons [:step {:mark :open :title (or title (str "clj " code))}] blocks))))))
+
+(defn- record! [{:keys [cell ui] :as events} kind body]
+  (if @cell
+    (do (vswap! cell update :blocks (fnil conj []) [kind body])
+        (show-pending! events))
+    (term/work! ui kind body)))
+
+(defn- commit!
+  "Moves the cell that ran, with what it did, into the conversation."
+  [{:keys [ui cell]} result stopped?]
+  (let [{:keys [title code blocks command commands started]} @cell
+        changes (filter #(= :change (first %)) blocks)
+        ;; One change needs no heading of its own.
+        single (when (and (= 1 (count changes)) (not stopped?) (not (views/failure result))) (second (first changes)))]
+    (term/preview! ui nil)
+    (term/work! ui :step (views/step {:title title :code code :result result :stopped? stopped? :change single
+                                      :command (when command
+                                                 (str command (when (> commands 1) (str "  +" (dec commands) " more"))))
+                                      :note (when started (term/brief (- (term/clock ui) started)))}))
+    (doseq [[kind body] blocks]
+      (term/work! ui kind (cond-> body (and single (= kind :change)) (assoc :bare? true))))))
+
 (defn handle-event!
   "Shows one event of the running job. Called for each event by name, so a new
   definition applies to the next one."
-  [{:keys [ui trace partial cells cell receipt command reported?] :as events}
+  [{:keys [ui trace partial cells cell receipt command] :as events}
    {:keys [type code title text error? action args exit out] :as event}]
   (when-not (#{:delta :output :usage} type) (finish! events))
   (let [compact? (= "compact" @trace)
         full? (= "full" @trace)]
-    (when (and compact? (:title @cell) (not @reported?) (#{:command :edit :sources} type))
-      (term/cell! ui (:title @cell) (:code @cell)))
     (case type
       :delta (do (when-not @partial
                    (term/status! ui "Writing")
@@ -52,43 +72,39 @@
                (swap! (:activity ui) #(when % (assoc % :input (:input event))))
                (term/refresh! ui))
       :cell (do (vreset! cell {:code code :title title})
-                (vreset! reported? false)
-                (cond full? (do (when title (term/note! ui title)) (term/message! ui (str "  clj  " code)))
-                      (and compact? (not title)) (term/cell! ui nil code)))
-      :edit (do (vreset! reported? true)
-                (swap! receipt record-event (select-keys event [:path :line :added :removed]))
+                (when full?
+                  (when title (term/note! ui title))
+                  (term/message! ui (str "clj  " code))))
+      :edit (do (swap! receipt record-event (select-keys event [:path :line :added :removed]))
                 (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
                                            (update :added (fnil + 0) (:added event))
                                            (update :removed (fnil + 0) (:removed event))))
-                (when (or compact? full?) (term/change! ui event)))
+                (let [change (dissoc event :type)]
+                  (cond full? (term/work! ui :change change)
+                        compact? (record! events :change change))))
       :command (let [label (str/join " " args)]
                  (vreset! command (term/compact-label label 240))
+                 (when @cell (vswap! cell #(-> % (assoc :command @command) (update :commands (fnil inc 0)))))
                  (term/status! ui (str "Running " (first args)))
-                 (when compact? (term/trace! ui "    $  " label)))
+                 (when (and compact? (not @cell)) (term/trace! ui "  $  " label)))
       :output (when-not (= "quiet" @trace) (term/progress! ui text))
-      :sources (do (vreset! reported? true)
-                   (when (or (nil? @cell) (not= "quiet" @trace))
-                     (term/sources! ui (:sources event) (nil? @cell))))
-      :exit (do (vreset! reported? true)
-                (swap! receipt record-event {:exit exit :command @command})
-                (vreset! command nil)
-                (when compact?
-                  (term/command-result! ui exit
-                                        (if (and (not (zero? exit)) (:workspace event))
-                                          (str/replace out (str (:workspace event) "/") "")
-                                          out))))
-      :result (let [{:keys [code running? title]} @cell]
+      :sources (when (or (nil? @cell) (not= "quiet" @trace))
+                 (term/sources! ui (:sources event) (nil? @cell)))
+      :exit (let [label @command]
+              (swap! receipt record-event {:exit exit :command label})
+              (vreset! command nil)
+              (when (and compact? (not (zero? exit)))
+                ;; The tail usually has the cause; a traceback header alone rarely helps.
+                (let [out (if-let [workspace (:workspace event)] (str/replace out (str workspace "/") "") out)]
+                  (record! events :failure {:command (or label "Command") :exit exit
+                                            :lines (vec (take-last 3 (remove str/blank? (str/split-lines out))))}))))
+      :result (let [{:keys [code running?]} @cell]
+                (when (and running? (not error?)) (swap! cells remember {:code code :result text}))
+                (cond
+                  (and compact? @cell) (commit! events text (or error? (not running?)))
+                  (and full? (not error?)) (term/message! ui (str "→  " text)))
                 (vreset! cell nil)
-                (when-not error?
-                  (when running? (swap! cells remember {:code code :result text}))
-                  (cond
-                    full? (term/message! ui (str "    →  " text))
-                    (and compact? (str/starts-with? text "Error:"))
-                    (do (when (and title (not @reported?)) (term/cell! ui title code))
-                        (preview-result ui text))
-                    (and compact? (not @reported?))
-                    (if title (term/completed! ui title code text) (preview-result ui text))))
-                (term/images! ui {:images (:images event)}))
+                (when-not error? (term/images! ui {:images (:images event)})))
       :host (term/status! ui (cond (:outside-sandbox action) "Host command"
                                    (:search action) (str "Searching " (:provider action))
                                    (:mcp action) "MCP" (:login action) "Waiting for the sign-in" (:GET action) "Fetching" :else "Working"))
@@ -96,7 +112,7 @@
       :status (do
                 ;; Only model evaluations have a preceding proposal.
                 (when (and (= text "Evaluating") @cell (not (:running? @cell)))
-                  (vswap! cell assoc :running? true)
+                  (vswap! cell assoc :running? true :started (term/clock ui))
                   (swap! (:activity ui) update :cells inc))
                 (term/status! ui (cond
                                    (and compact? title) (str "Preparing · " title)
@@ -106,7 +122,7 @@
 
 (defn events [ui verbose]
   (let [state {:ui ui :trace (atom (if verbose "full" "compact")) :partial (volatile! nil) :cells (atom [])
-               :cell (volatile! nil) :receipt (atom {}) :command (volatile! nil) :reported? (volatile! false)}]
+               :cell (volatile! nil) :receipt (atom {}) :command (volatile! nil)}]
     (assoc state :event! #(handle-event! state %))))
 
 (defrecord Task [label kind f]
@@ -188,10 +204,10 @@
 
 (defn- report! [{:keys [started cells files added removed]} ui]
   (when (pos? cells)
-    (term/note! ui (str "  " (views/turn-summary {:elapsed (term/elapsed started) :cells cells :files (count files)
-                                                  :added (or added 0) :removed (or removed 0)})))))
+    (term/summary! ui (views/turn-summary {:elapsed (term/elapsed started) :cells cells :files (count files)
+                                           :added (or added 0) :removed (or removed 0)}))))
 
-(defn- run-job! [{:keys [ui runner active trace] :as app} generation f]
+(defn- run-job! [{:keys [ui runner active trace cell] :as app} generation f]
   (when (locking active
           (when (= generation (:generation @active))
             (swap! active assoc :thread (Thread/currentThread))))
@@ -207,6 +223,10 @@
       (finally
         (try
           (finish! app)
+          ;; An image or a link that stops can lose the result of a cell.
+          (when @cell
+            (when (= "compact" @trace) (commit! app "Interrupted" true))
+            (vreset! cell nil))
           (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
           ;; Esc after the work is done only skips the summary.
           (catch InterruptedException _)

@@ -12,9 +12,9 @@
  {:compile {:extra-paths ["classes"]}
   :installed {:replace-paths ["parensail.jar"]}
   :run  {:main-opts ["-m" "parensail.main"]
-         :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-Dorg.jline.utils.disableAlternateCharset=true"]}
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
   :test {:extra-paths ["test"]
-         :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-Dorg.jline.utils.disableAlternateCharset=true"]
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd6605cb6c0efc275e1df1736f6e90d4d73"}}
          :main-opts ["-m" "cognitect.test-runner"]

@@ -230,20 +230,24 @@
        (catch Exception e
          (throw (ex-info (str "Session " id " is malformed: " file) {} e)))))
 
-(defn- cell-code [{:keys [name arguments]}]
+(defn- cell [{:keys [name arguments]}]
   (when (and (= name "repl") (string? arguments))
-    (let [code (try (get (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw) "code")
-                    (catch Exception _ nil))]
-      (when (and (string? code) (not (str/blank? code))) code))))
+    (let [{:strs [code title]} (try (let [value (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)]
+                                      (when (map? value) value))
+                                    (catch Exception _ nil))]
+      (when (and (string? code) (not (str/blank? code)))
+        (cond-> {:code code} (and (string? title) (not (str/blank? title))) (assoc :title title))))))
 
-(defn- round-cells [calls results]
+(defn round-cells
+  "The REPL cells of one assistant message, in the order of the results after it."
+  [calls results]
   (let [by-id (into {} (for [{:keys [id function]} calls :when (and (string? id) (not (str/blank? id)))]
                          [id function]))]
     (for [{:keys [tool_call_id content skipped?]} results
           :when (and (string? content) (not skipped?))
-          :let [code (cell-code (get by-id tool_call_id))]
-          :when code]
-      {:code code :result content})))
+          :let [cell (cell (get by-id tool_call_id))]
+          :when cell]
+      (assoc cell :result content))))
 
 (defn recent-cells
   "Returns up to 20 completed REPL cells in tool-result order, oldest first."
@@ -253,7 +257,7 @@
     (let [[results tail] (split-with #(= "tool" (:role %)) remaining)
           {:keys [role tool_calls]} (first tail)
           cells (if (= "assistant" role)
-                  (into cells (take (- 20 (count cells))) (round-cells tool_calls results))
+                  (into cells (comp (take (- 20 (count cells))) (map #(select-keys % [:code :result]))) (round-cells tool_calls results))
                   cells)]
       (if (or (= 20 (count cells)) (empty? tail))
         (vec cells)

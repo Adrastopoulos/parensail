@@ -124,5 +124,5 @@
                             (finish! "result" (helpers))
                             (do (pr value) (finish! "result" (str buffer)))))
                  :caught (fn [e]
-                           (finish! "error" (str buffer "Error: " (or (:cause (Throwable->map e)) (str e)))))))
+                           (finish! "error" (str buffer (when (re-find #"[^\n]\z" buffer) "\n") "Error: " (or (:cause (Throwable->map e)) (str e)))))))
     (shutdown-agents)))

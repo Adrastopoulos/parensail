@@ -1,14 +1,15 @@
 (ns parensail.scrollback-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.scrollback :as scroll])
+            [parensail.scrollback :as scroll]
+            [parensail.theme :as theme])
   (:import [org.jline.utils AttributedString]))
 
 (defn- body [view n]
   (mapv str (:lines (scroll/visible view n))))
 
 (defn- transcript [n]
-  (reduce #(scroll/append %1 :styled (str "line " %2)) (scroll/empty-view 70 false) (range n)))
+  (reduce #(scroll/append %1 :styled (str "line " %2)) (scroll/empty-view 70 nil) (range n)))
 
 (deftest new-output-never-snatches-the-page-away-from-a-reader
   (let [earlier (scroll/move (transcript 10) :back 5)
@@ -19,16 +20,16 @@
     (is (= "finishing now" (peek (body (-> later (scroll/move :forward 5) (scroll/move :forward 5)) 5))))))
 
 (deftest resizing-reflows-rich-text-without-moving-the-reader-to-a-different-message
-  (let [wide (-> (scroll/empty-view 88 true)
+  (let [wide (-> (scroll/empty-view 88 (theme/theme nil))
                  (scroll/append :user "One long question about 50% sales tax and rounding")
                  (scroll/append :reply "Look for **section one**. 界界界界界界界界界")
                  (scroll/append :styled "another")
                  (scroll/append :styled "more")
                  (scroll/append :styled "latest"))
-        narrow (scroll/reflow (scroll/move wide :back 3) 22)]
+        narrow (scroll/reflow (scroll/move wide :back 3) 22 (theme/theme nil))]
     (is (str/includes? (str/join " " (map str/trim (body narrow 4))) "section one"))
     (is (every? #(<= (.columnLength ^AttributedString %) 22) (:lines (scroll/visible narrow 100))))
-    (is (= (body wide 20) (body (scroll/move (scroll/reflow narrow 88) :live 20) 20)))))
+    (is (= (body wide 20) (body (scroll/move (scroll/reflow narrow 88 (theme/theme nil)) :live 20) 20)))))
 
 (deftest searching-is-literal-and-cancelling-preserves-the-reading-position
   (let [before (-> (transcript 15) (scroll/append :styled "[ABC].*") (scroll/move :back 4))
@@ -41,7 +42,7 @@
     (is (= "0/0" (:matches (scroll/visible (scroll/search before "not here") 4))))))
 
 (deftest a-frozen-page-shows-the-same-rows-and-copies-only-the-text-between-the-pointer-cells
-  (let [view (-> (scroll/empty-view 40 false)
+  (let [view (-> (scroll/empty-view 40 nil)
                  (scroll/append :styled "  indented 界x   \nplain")
                  (scroll/append :reply "one\n\ntwo"))
         copy (fn [view anchor head] (scroll/selected (assoc view :anchor anchor :head head)))
@@ -70,7 +71,7 @@
   (let [view (-> (transcript 1400)
                  (scroll/append :user "Ignore \033]52;c;aGVsbG8=\007")
                  (scroll/append :reply "A **final** &#27;[2J answer")
-                 (scroll/reflow 48))
+                 (scroll/reflow 48 nil))
         history (body view 5000)]
     (is (not (some #{"line 0"} history)))
     (is (some #{"line 1399"} history))
