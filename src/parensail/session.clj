@@ -36,7 +36,8 @@
             [parensail.transcript :as transcript]
             [parensail.web :as web])
   (:import [java.io Closeable]
-           [java.time Duration]))
+           [java.time Duration Instant]
+           [java.time.temporal ChronoUnit]))
 
 (def ^:dynamic *lane*
   "Whose evaluation this thread serves: the \"agent\", or the \"person\" at the prompt."
@@ -145,6 +146,14 @@
     (when process (.close ^Closeable process))
     (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."})))
 
+(defn- interrupted!
+  "Ends the work of an evaluation that the person stopped. Its worker stays, with
+  every definition, if all of that work ends and the sandbox did not change."
+  [{:keys [cancel-work! dirs] :as session} process open]
+  (if (and process (= open @dirs) (repl/stop! process *lane*))
+    (cancel-work!)
+    (stopped! session process)))
+
 (defn- clipped [text]
   (if (> (count text) 600) (str (subs text 0 600) "…") text))
 
@@ -163,14 +172,14 @@
   ([session code] (evaluate! session code false))
   ([{:keys [event!] :as session} code strict?]
    (let [denied? (get-in session [:denied? *lane*])
+         open @(:dirs session)
          running (volatile! nil)]
      (vreset! denied? false)
      (reset! (get-in session [:attached *lane*]) [])
      ;; This status belongs to the cell of the agent that is on screen.
      (when (= "agent" *lane*) (event! {:type :status :text "Evaluating"}))
      (try
-       (let [open @(:dirs session)
-             process (vreset! running (worker! session))
+       (let [process (vreset! running (worker! session))
              controls (:controls (:settings session))
              _ (when controls (some->> (controls) (repl/offer! process *lane*)))
              value (if strict? (repl/run! process "eval" code) (repl/evaluate process *lane* code))]
@@ -180,7 +189,7 @@
          (when @denied? (throw (ex-info @denied? {:declined true})))
          (when (= "person" *lane*) (remember-typed! session code value))
          value)
-       (catch InterruptedException e (stopped! session @running) (throw e))
+       (catch InterruptedException e (interrupted! session @running open) (throw e))
        (catch clojure.lang.ExceptionInfo e
          (when (:reset-worker (ex-data e)) (stopped! session @running))
          (throw e))))))
@@ -250,13 +259,20 @@
       (assoc (attachment/content prompt) :file-preview previews)
       prompt)))
 
-(defn- turn! [{:keys [event! state settings operations paths cancel-work! images] :as session} prompt]
+(defn- time-limit [limit end]
+  (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
+       ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
+
+(defn- turn! [{:keys [event! state settings operations paths cancel-work! images] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
                      (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
         {:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
         sent (attachment/content prompt)
+        limit (when time-budget (str/lower-case (subs (str time-budget) 2)))
+        end (when time-budget (.truncatedTo (.plus (Instant/now) ^Duration time-budget) ChronoUnit/SECONDS))
+        persistent? (boolean (when time-budget (provider/persistent? (:connection settings) model)))
         ;; Snapshot once, without a catalog request. A window discovered during
         ;; this turn can change the next turn's budget, not a live projection.
         window (if-let [known (:model-window settings)] (known model) (config/context-window settings model))
@@ -277,7 +293,7 @@
                       ;; permission and lifetime restrictions there too.
                       :evaluate (bound-fn [code title] (evaluate-cell session code title))
                       :known-image? (partial media/known? images)
-                      :complete (complete {:connection (:connection settings) :model model :effort effort
+                      :complete (complete {:connection (:connection settings) :model model :effort effort :deadline (when persistent? end)
                                            :meter (:meter session) :observe observe
                                            :emit #(event! {:type :delta :text %})})
                       :on-request (fn [projection]
@@ -285,11 +301,13 @@
                                                          :previous-input (get-in % [:usage :input])))
                                     (event! {:type :status :text "Thinking"}))
                       :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil :pending-images nil}))]
+    (when persistent? (event! {:type :notice :text (str "Persistent reasoning · up to " limit)}))
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.
-    (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true :running-effort (or effort "default")})
+    (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true
+                          :running-effort (if persistent? "persistent" (or effort "default"))})
     (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
-          context (background session found)
+          context (not-empty (str/join "\n\n" (remove nil? [(when end (time-limit limit end)) (background session found)])))
           prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
@@ -341,7 +359,7 @@
        (throw (ex-info "A prompt is required." {})))
      (when-not (and (string? content) (attachment/valid? message) (every? #(media/known? (:images session) %) images))
        (throw (ex-info "An image in this prompt is not part of the conversation. Attach it again." {}))))
-   (within! budget #(turn! session prompt))))
+   (within! budget #(turn! session prompt budget))))
 
 (defn wake!
   "Runs on the regular turn lane. Only this session's uncollected jobs can wake it."
@@ -540,8 +558,8 @@
                                        (if (or (authorize-typed! action) (authorize! action))
                                          (do (event! {:type :host :action action}) true)
                                          (do (vreset! (denied? *lane*) (if-let [server (:login action)]
-                                                                (str "Sign-in declined. Sign in with (login \"" server "\").")
-                                                                "Host request declined."))
+                                                                         (str "Sign-in declined. Sign in with (login \"" server "\").")
+                                                                         "Host request declined."))
                                              false)))))
             inspect-in (fn [workspace]
                          (assoc (into (into (sorted-map) (:operations guidance)) (policy/operations command-policy workspace))

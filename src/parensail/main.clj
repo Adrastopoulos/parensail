@@ -33,7 +33,8 @@ cell and host permissions apply before it runs, as for any other action.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
   --no-history          Keep this conversation in memory only
-  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h)
+  --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h), with
+                        persistent reasoning if the model has it
   --auto                No prompts. Run workspace cells; block ungranted host actions.
   --full                Run host commands and tools with your account. Personal policy
                         still applies; sign-ins and sensitive pushes need confirmation.
@@ -64,7 +65,7 @@ files, each up to 4 KiB and 100 lines. Plain names do not attach. Snapshots stay
 with saved chats. Hidden paths, links, likely credential files, binary data, --ask,
 piped input and modified live code do not get automatic previews.
 A line that starts with ( runs as Clojure in the REPL that the agent uses. The functions
-that control Parensail are there too, and (help) lists them. Your definitions stay in this REPL.
+that control Parensail are there too, and (help) lists them. Stopping keeps your definitions.
 Use (new-chat) for an empty conversation. (history \"id\") reads a saved chat without switching.
 Ask Parensail to change itself: its agent loop, commands and terminal are live code.
 (live) shows the changes. (live :save) keeps them for later sessions, (live :undo) removes
@@ -81,6 +82,9 @@ Example config.edn:
 A profile can set :api-key-env to the name of a credential variable.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
+Set :responses-url \"https://example.org/v1/alternate\" in the profile of a gateway that also serves
+the Responses API. Parensail then reads the effort levels and context window of each model there,
+and --persist and (persist \"8h\" \"goal\") use persistent reasoning for a model that has it.
 :web true enables direct reads by approval and Exa search over MCP (keyless quota).
 Use (open \"url\") to read a page without searching. To use your own Exa quota, set
 :web {:api-key-env \"EXA_API_KEY\"}. Only the approved search provider receives that key.

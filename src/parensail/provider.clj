@@ -39,23 +39,26 @@
 
 (defn connect
   "Returns a reusable connection. :base-url includes the version path, such as
-  https://api.openai.com/v1. A nil or blank :api-key sends no credential."
-  [{:keys [protocol base-url api-key]}]
+  https://api.openai.com/v1. A nil or blank :api-key sends no credential.
+  :responses-url is for a gateway that also serves the Responses API. It is the base of
+  that Responses endpoint, and :base-url then has the extended model catalog."
+  [{:keys [protocol base-url api-key responses-url]}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
   (let [api-key (when-not (str/blank? api-key) api-key)]
     ;; The HTTP client repeats an invalid header value in its error message.
     (when-not (re-matches #"[!-~]*" (str api-key))
       (throw (ex-info "The provider API key contains a space or an invalid character." {})))
-    {:protocol protocol
-     :base-url (endpoint base-url)
-     ;; A function, so that a printed connection does not show the key.
-     :api-key (constantly api-key)
-     ;; The client does not follow redirects, which could send the key elsewhere.
-     :client (-> (HttpClient/newBuilder)
-                 (.version HttpClient$Version/HTTP_1_1)
-                 (.connectTimeout (Duration/ofSeconds 10))
-                 .build)}))
+    (cond-> {:protocol protocol
+             :base-url (endpoint base-url)
+             ;; A function, so that a printed connection does not show the key.
+             :api-key (constantly api-key)
+             ;; The client does not follow redirects, which could send the key elsewhere.
+             :client (-> (HttpClient/newBuilder)
+                         (.version HttpClient$Version/HTTP_1_1)
+                         (.connectTimeout (Duration/ofSeconds 10))
+                         .build)}
+      responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key})))))
 
 (defn- connection-failed [cause]
   (ex-info (str "Provider connection failed: "
@@ -105,7 +108,24 @@
                 (try (read-json body) (catch ExceptionInfo _ nil))
                 {:status status}))))))
 
-(defn- model-entries [connection]
+;; An endpoint sends the extended list only to a client that states a version.
+(def ^:private client-version "0.180.0")
+
+(defn- catalog-entries
+  "The extended model catalog, which also has the effort levels. It lists
+  two modes rather than effort levels: ultra and persistent."
+  [connection]
+  (with-open [body (open connection (str "/models?client_version=" client-version) nil)]
+    (let [{:keys [models]} (read-json body)]
+      (when-not (sequential? models)
+        (throw (ex-info "Provider did not return an extended model list. Check :responses-url." {})))
+      (for [{:keys [slug supported_reasoning_levels] :as entry} models
+            :let [levels (map #(or (:effort %) %) supported_reasoning_levels)]]
+        (assoc entry :id slug
+               ::efforts (vec (remove #{"ultra" "persistent"} levels))
+               ::persistent? (boolean (some #{"persistent"} levels)))))))
+
+(defn- page-entries [connection]
   (->> (iteration
         (fn [cursor]
           (with-open [body (open connection
@@ -121,6 +141,9 @@
         :kf #(when (:has_more %) (:last_id %)))
        (into [] cat)))
 
+(defn- model-entries [connection]
+  (if (:responses connection) (catalog-entries connection) (page-entries connection)))
+
 (defn models
   "Returns the sorted model IDs that the endpoint lists."
   [connection]
@@ -135,15 +158,25 @@
 (defn catalog
   "Returns the listed models as {:id string :context-window tokens} maps, sorted
   by unique ID. A model without a reported context window has no :context-window.
-  When the endpoint reports different windows for one ID, the smallest one holds."
+  When the endpoint reports different windows for one ID, the smallest one holds.
+  An extended model list adds :efforts, the levels that the model accepts, and
+  :persistent? for a model with persistent reasoning."
   [connection]
-  (->> (for [{:keys [id] :as entry} (model-entries connection)
-             :when (and (string? id) (not (str/blank? id)))]
-         {id (filterv pos-int? (map #(get-in entry %) context-window-paths))})
-       (apply merge-with into (sorted-map))
-       (mapv (fn [[id windows]]
-               (cond-> {:id id}
-                 (seq windows) (assoc :context-window (apply min windows)))))))
+  (->> (model-entries connection)
+       (filter (fn [{:keys [id]}] (and (string? id) (not (str/blank? id)))))
+       (group-by :id)
+       (into (sorted-map))
+       (mapv (fn [[id [{::keys [efforts persistent?]} :as entries]]]
+               (let [windows (filter pos-int? (for [entry entries, path context-window-paths] (get-in entry path)))]
+                 (cond-> {:id id}
+                   (seq windows) (assoc :context-window (apply min windows))
+                   efforts (assoc :efforts efforts)
+                   persistent? (assoc :persistent? true)))))))
+
+(defn persistent?
+  "Whether this model can work with persistent reasoning here. Asks the endpoint."
+  [{:keys [responses] :as connection} model]
+  (boolean (when responses (some #(and (= model (:id %)) (:persistent? %)) (catalog connection)))))
 
 (defn- next-line
   "Reads one line of body on the calling thread, or returns nil at its end.
@@ -277,15 +310,19 @@
   so a caller that changes or removes earlier messages must remove the metadata
   from the assistant messages that follow.
 
-  An image of a message has its :media-type and Base64 :data here."
-  [{:keys [connection model effort emit observe tool]} messages]
-  (let [{:keys [path encode body decode stops]} (adapters (:protocol connection))
+  An image of a message has its :media-type and Base64 :data here.
+
+  With a :deadline, an Instant, the model uses persistent reasoning until then in
+  place of an :effort. That needs a connection and model that are `persistent?`."
+  [{:keys [connection model effort deadline emit observe tool]} messages]
+  (let [connection (if deadline (:responses connection) connection)
+        {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        turn (with-open [stream (open connection path (body {:model model :effort effort :tool tool} wire))]
+        turn (with-open [stream (open connection path (body {:model model :effort effort :deadline deadline :tool tool} wire))]
                (let [input (events connection stream)]
                  (decode (if observe (measured-events (:protocol connection) input observe) input)
                          #(when (seq %) (emit %)))))]

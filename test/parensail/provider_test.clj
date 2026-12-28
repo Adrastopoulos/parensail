@@ -84,6 +84,20 @@
       (is (= ["GET /v1/models" "GET /v1/models?after_id=b%2F1"] (map :target @requests)))
       (is (= [api-key api-key] (map #(get-in % [:headers "x-api-key"]) @requests))))))
 
+(deftest an-extended-model-list-has-the-levels-that-each-model-accepts-and-which-can-persist
+  (with-provider :openai-chat
+    [(respond 200 {} (json/write-str {:models [{:slug "b" :context_window 272000
+                                                :supported_reasoning_levels [{:effort "low"} {:effort "max"} {:effort "ultra"} {:effort "persistent"}]}
+                                               {:slug "a" :context_window 200000 :supported_reasoning_levels []}]}))
+     (respond 200 {} (json/write-str {:data [{:id "a"}]}))]
+    (fn [{:keys [base-url]} requests]
+      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :responses-url (str base-url "/alternate") :api-key api-key})]
+        (is (= [{:id "a" :context-window 200000 :efforts []}
+                {:id "b" :context-window 272000 :efforts ["low" "max"] :persistent? true}]
+               (provider/catalog connection)))
+        (is (re-matches #"GET /v1/models\?client_version=[\d.]+" (:target (first @requests))))
+        (is (thrown-with-msg? Exception #":responses-url" (provider/catalog connection)))))))
+
 (deftest the-catalog-reports-only-context-windows-that-the-endpoint-states
   (let [entries [{:id "window" :context_window 200000 :max_tokens 8192}
                  {:id "length" :context_length 131072}

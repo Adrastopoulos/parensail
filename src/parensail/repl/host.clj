@@ -5,7 +5,7 @@
             [parensail.process :as process]
             [parensail.repl.wire :as wire]
             [parensail.sandbox :as sandbox])
-  (:import [java.io ByteArrayOutputStream Closeable DataInputStream DataOutputStream]
+  (:import [java.io ByteArrayOutputStream Closeable DataInputStream DataOutputStream IOException]
            [java.util Base64]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
@@ -118,7 +118,11 @@
                         (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)]))]
       (send! worker lane tag value))))
 
-(defn- exchange [{:keys [event!] :as worker} lane kind code on-error]
+(defn- show-edit! [{:keys [event!]} payload]
+  (when (and event! (map? payload))
+    (when-let [edit (edit-event payload)] (event! edit))))
+
+(defn- exchange [worker lane kind code on-error]
   (send! worker lane kind code)
   (loop [parts (ByteArrayOutputStream.)]
     (let [[op payload] (receive worker lane)]
@@ -129,12 +133,35 @@
                    (throw (ex-info "Malformed REPL result." {})))
                  {:view view :value value :printed printed})
         "error" (on-error payload)
-        "edit" (do
-                 (when (and event! (map? payload))
-                   (when-let [edit (edit-event payload)] (event! edit)))
-                 (recur parts))
+        "edit" (do (show-edit! worker payload) (recur parts))
         "image" (do (receive-image! worker lane parts payload) (recur parts))
         (do (respond worker lane op payload) (recur parts))))))
+
+(def ^:private stop-limit-ms 2000)
+
+(defn stop!
+  "Ends the form that a lane runs, and every process that the REPL started. The
+  definitions stay. Returns false when something goes on, for example a loop that
+  never waits or a future. Only closing the worker ends that."
+  [{:keys [process lanes] :as worker} lane]
+  (try
+    (send! worker lane "stop" nil)
+    (let [end (+ (System/nanoTime) (* stop-limit-ms 1000000))]
+      (loop []
+        (let [message (.poll ^LinkedBlockingQueue (lanes lane) (- end (System/nanoTime)) TimeUnit/NANOSECONDS)
+              [op payload] (when (vector? message) message)]
+          (case op
+            nil false
+            ;; The form is interrupted, so it cannot take the end of a command for
+            ;; its result and go on. The sandbox does not let the worker do this.
+            "stopping" (do (process/end-children! process) (recur))
+            ;; Once more, for a command that the form was just starting.
+            "stopped" (do (process/end-children! process) (true? payload))
+            "edit" (do (show-edit! worker payload) (recur))
+            ;; The rest belongs to the form that ended.
+            (recur)))))
+    (catch IOException _ false)
+    (catch InterruptedException _ false)))
 
 (defn offer!
   "Adds functions to those that the worker started with. The interface can gain
