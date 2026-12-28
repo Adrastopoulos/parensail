@@ -211,14 +211,20 @@ exit 1
                (process/clean! dir)
                (process/clean! private))}))
 
-(defn project
-  "What identifies the repository of a workspace, also from its linked worktrees:
-  the directory of its main checkout, which `git init` does not change."
+(defn location
+  "Reuse the repository lookup for both project identity and initial context.
+  The identity alone doesn't distinguish an ordinary folder from a repo root."
   [workspace]
   (let [dir (some-> (output workspace "rev-parse" "--path-format=absolute" "--git-common-dir") io/file .getCanonicalFile)]
-    (cond (nil? dir) (str workspace)
-          (= ".git" (.getName dir)) (.getParent dir)
-          :else (str dir))))
+    {:git? (some? dir)
+     :project (cond (nil? dir) (str workspace)
+                    (= ".git" (.getName dir)) (.getParent dir)
+                    :else (str dir))}))
+
+(defn project
+  "The directory of the main checkout, also from its linked worktrees."
+  [workspace]
+  (:project (location workspace)))
 
 (defn prefix
   "Where a workspace is in its checkout, for example \"docs/\". The top is \"\"."

@@ -233,6 +233,7 @@
                   (event! event))
         params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :answer-history-chars :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
+                      :git? (:git? @(:location session))
                       :model model :effort effort :operations operations :tool-history-chars budget
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy) :mode (:mode @policy)
@@ -421,7 +422,8 @@
             (history/check-mount! settings path)
             (policy/check! command-policy {:read path}))
         navigation (when-not read-only? (code/open (assoc settings :paths paths :dirs dirs)))
-        project (delay (git/project (:workspace settings)))
+        location (delay (git/location (:workspace settings)))
+        project (delay (:project @location))
         policy (permissions/policy (assoc settings :kept-grants
                                           (when (and save? (not read-only?)) (grants/load-for settings @project))))
         denied? (volatile! false)
@@ -536,7 +538,7 @@
             operations (cond-> operations memory (into (memory/operations memory)))
             session {:id id :memory memory :clients clients :state state :store store :meter meter
                      :owns-store? owns-store?
-                     :settings settings :project project :paths paths :dirs dirs :policy policy :worker worker
+                     :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker
                      :jobs jobs :background background :cancel-work! cancel-work! :navigation navigation
                      :operations operations :event! event! :authorize! authorize! :denied? denied?
                      :images images :attached attached :attach! attach!

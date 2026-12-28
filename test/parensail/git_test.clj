@@ -3,6 +3,7 @@
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [parensail.git :as git]
             [parensail.session :as session])
   (:import [java.nio.file Files LinkOption]
            [java.nio.file.attribute FileAttribute]))
@@ -83,6 +84,16 @@
               (is (not (str/starts-with? (cell (shell line)) "0")) line))))
         (is (= config (slurp (io/file repo ".git" "config"))))
         (is (= hooks (set (.list (io/file repo ".git" "hooks")))))))))
+
+(deftest initializing-a-repository-changes-git-availability-without-losing-project-identity
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "git-location" (make-array FileAttribute 0))))]
+    (try
+      (let [before (git/location (str root))]
+        (is (false? (:git? before)))
+        (git! root "init" "-q")
+        (is (:git? (git/location (str root))))
+        (is (= (:project before) (git/project (str root)))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest a-linked-worktree-can-commit-without-access-to-its-siblings
   (with-repository

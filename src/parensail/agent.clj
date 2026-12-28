@@ -12,15 +12,14 @@
 
 (def instructions (slurp (io/resource "parensail/system.md")))
 
-(defn initial-history [{:keys [workspace model operations read-only? helpers read-paths restarted?
+(defn initial-history [{:keys [workspace model git? operations read-only? helpers read-paths restarted?
                                guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin]}]
   [{:role "system"
+    ;; Directory and session ID change on every launch. Keep them after stable
+    ;; instructions, so providers can reuse the common prefix across sessions.
     :content (str instructions
                   "\nModel: " (pr-str model)
-                  "\nWorking directory: " (pr-str (str workspace))
-                  (when scratch-origin
-                    (str ", private scratch space where the user does not look. They started in " (pr-str (str scratch-origin))))
-                  "\nSandbox: " (if read-only? "read-only" "writable only here. Git commits work; its config and hooks are protected")
+                  "\nSandbox: " (if read-only? "read-only" "writable only in the workspace. Git config and hooks are protected")
                   ". Code and sh have no network"
                   (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
                                             [["web/read" "(web/read url) returns response headers and raw HTML"]
@@ -33,12 +32,6 @@
                                unattended? "Nobody can answer now, so only granted commands run."
                                :else "The user confirms each line, so put the whole job in one, with the check of its result.")
                          " When a task needs this, start with it. A try in the sandbox first cannot work."))
-                  (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
-                  (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
-                  (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
-                  (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
-                  (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
-                  (when live-note (str "\n" live-note))
                   (when (contains? operations "memory/save")
                     "\nWith memory/save, keep facts for later sessions: the user's standing preferences, decisions, and what took effort to find. Name their sources.")
                   (when-let [servers (get-in operations ["mcp/servers" :usage])]
@@ -52,7 +45,17 @@
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
                   (when-let [rules (get-in operations ["rule/load" :usage])] (str "\n" rules))
-                  (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills)))}])
+                  (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills))
+                  "\nWorking directory: " (pr-str (str workspace)) " · " (System/getProperty "os.name")
+                  (when (some? git?) (if git? " · Git checkout" " · no Git repository detected at launch"))
+                  (when scratch-origin
+                    (str ", private scratch space where the user does not look. They started in " (pr-str (str scratch-origin))))
+                  (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
+                  (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
+                  (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
+                  (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
+                  (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
+                  (when live-note (str "\n" live-note)))}])
 
 (defn tool
   "Assemble the actual callable names once per turn. Documentation stays
@@ -63,8 +66,8 @@
                      (when (contains? functions "file/view")
                        "\n(file/view \"a\" \"b\") prints numbered files. (file/view \".\" \"src\") previews small folders in one call, including file sizes.")
                      (when (contains? functions "sh!")
-                       (str "\n(sh! \"shell line\") returns stdout, throws on nonzero exit. sh returns :exit :out :err. Use json/read-str for JSON."
-                            " For CSV and other formats use (sh! \"python3\" \"-c\" script) with the standard library."))
+                       (str "\n(sh! \"shell line\") returns stdout or throws on failure. sh returns :exit :out :err. Paths are relative to the working directory."
+                            " json/read-str uses string keys by default. (sh! \"python3\" \"-c\" script) runs Python with its standard library."))
                      (when (contains? functions "file/edit")
                        "\nUse (file/edit path old new) for one exact replacement or (file/edit {path [[old new] ...] ...}) for related edits. Previews are automatic. Only use file/write for a file you intend to create or fully replace.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
