@@ -11,3 +11,12 @@
   (let [[command options] (split-with string? args)]
     (when *check!* (apply *check!* command))
     (apply shell/sh (concat (if (= 1 (count command)) ["sh" "-c" (first command)] command) options))))
+
+(defn sh!
+  "Run sh and return its stdout only on success. A nonzero exit stops the
+  cell, so earlier output from a failed command cannot become an answer."
+  [& args]
+  (let [{:keys [exit out err]} (apply sh args)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command exited " exit ": " (or (not-empty err) out)) {:exit exit})))
+    out))

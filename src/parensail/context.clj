@@ -29,6 +29,11 @@
       (let [{:keys [role content tool_calls] :as message} (nth messages i)]
         (cond
           (= role "tool") (recur (dec i) (+ pending (count content) (attachment/cost message)) rounds chars keep-from)
+          (:file-preview message)
+          (let [total (+ chars (count (:file-preview message)))]
+            (if (and (pos? chars) (> total budget))
+              [keep-from rounds chars]
+              (recur (dec i) pending rounds total i)))
           (and (= role "assistant") (seq tool_calls))
           (let [total (+ chars pending (count content)
                          (reduce + 0 (map #(count (get-in % [:function :arguments])) tool_calls)))]
@@ -64,6 +69,10 @@
       {:messages (reduced-history kept) :omitted-rounds omitted}
       (let [{:keys [role content tool_calls] :as message} (nth messages i)]
         (cond
+          ;; Dropping a file snapshot must never remove the user's request.
+          (and (< i keep-from) (:file-preview message))
+          (recur (dec i) remaining (conj kept (dissoc message :file-preview)) omitted)
+
           (or (contains? dropped i) (and (< i keep-from) (= role "tool")))
           (recur (dec i) remaining kept omitted)
 

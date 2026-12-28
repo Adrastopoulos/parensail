@@ -26,6 +26,28 @@
         (is (str/includes? (repl/evaluate worker "(file/view \"..\")") "Error:")))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest a-failed-match-or-invalid-path-leaves-the-whole-batch-untouched
+  (let [root (.toFile (Files/createTempDirectory "file-batch" (make-array FileAttribute 0)))
+        events (atom [])
+        a (io/file root "a") b (io/file root "b")]
+    (try
+      (spit a "before")
+      (spit b "start end")
+      (with-open [worker (repl/start root {:event! #(swap! events conj %)})]
+        (let [cell #(repl/evaluate worker %)]
+          (doseq [other ["\"b\" [[\"absent\" \"after\"]]"
+                         "\"b\" [[\"start\" \"A\"] [\"art\" \"B\"]]"
+                         "\"./a\" [[\"before\" \"other\"]]"
+                         "\"../outside\" [[\"old\" \"new\"]]"]]
+            (is (str/includes? (cell (str "(file/edit {\"a\" [[\"before\" \"after\"]] " other "})")) "Error:"))
+            (is (= ["before" "start end"] (mapv slurp [a b])))
+            (is (empty? @events)))
+          (is (= "0" (cell (str "(file/edit {\"a\" [[\"before\" \"after\"]] \"b\" [[\"start\" \"end\"] [\"end\" \"start\"]]})"
+                                "(:exit (sh \"test $(cat a) = after && grep -q '^end start$' b\"))"))))
+          (is (= #{"a" "b"} (set (map :path @events))))
+          (is (= ["after" "end start"] (mapv slurp [a b])))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest two-far-apart-changes-remain-reviewable-without-workspace-snapshots
   (let [root (.toFile (Files/createTempDirectory "review" (make-array FileAttribute 0)))
         events (atom []) file (io/file root "item")]

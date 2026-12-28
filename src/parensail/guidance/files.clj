@@ -31,9 +31,7 @@
       (catch IOException _ nil)
       (catch InvalidPathException _ nil))))
 
-(defn read-file
-  "Returns {:text s}, {:skipped reason}, or nil when the file is missing or unreadable."
-  [root dirs filename]
+(defn- read-regular [root dirs filename read!]
   (visit root dirs
          (fn [^SecureDirectoryStream dir]
            (let [path (.toPath (io/file filename))
@@ -43,10 +41,33 @@
                (with-open [in (Channels/newInputStream
                                (.newByteChannel dir path #{LinkOption/NOFOLLOW_LINKS}
                                                 (make-array FileAttribute 0)))]
-                 (let [bytes (.readNBytes in (inc file-limit))]
-                   (if (> (alength bytes) file-limit)
-                     {:skipped "over 64 KiB"}
-                     {:text (String. bytes StandardCharsets/UTF_8)}))))))))
+                 (read! in)))))))
+
+(defn read-file
+  "Returns {:text s}, {:skipped reason}, or nil when the file is missing or unreadable."
+  [root dirs filename]
+  (read-regular root dirs filename
+                (fn [^java.io.InputStream in]
+                  (let [bytes (.readNBytes in (inc file-limit))]
+                    (if (> (alength bytes) file-limit)
+                      {:skipped "over 64 KiB"}
+                      {:text (String. bytes StandardCharsets/UTF_8)})))))
+
+(defn text-prefix
+  "A bounded UTF-8 preview. Reject malformed files and NULs; a multibyte
+  character cut at the byte limit belongs to the part we do not show."
+  [root dirs filename limit]
+  (read-regular root dirs filename
+                (fn [^java.io.InputStream in]
+                  (let [bytes (.readNBytes in (inc limit))
+                        clipped? (> (alength bytes) limit)
+                        data (java.nio.ByteBuffer/wrap bytes 0 (min limit (alength bytes)))
+                        out (java.nio.CharBuffer/allocate (.remaining data))
+                        result (.decode (.newDecoder StandardCharsets/UTF_8) data out (not clipped?))]
+                    (when-not (.isError result)
+                      (let [text (str (.flip out))]
+                        (when-not (.contains text "\u0000")
+                          {:text text :clipped? clipped?})))))))
 
 (defn directory-key [^SecureDirectoryStream dir]
   (let [view (.getFileAttributeView dir BasicFileAttributeView)]

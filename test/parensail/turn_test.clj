@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.history :as history]
+            [parensail.image :as image]
             [parensail.provider.http :as http]
             [parensail.session :as session])
   (:import [java.nio.file Files]
@@ -29,6 +30,58 @@
                                                 :interactive? true :event! identity} settings))]
             (try (f s ws requests) (finally ((:close! s)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(defn- compute [code]
+  (assoc-in (tool 0 code) [:function :arguments] (json/write-str {:title "Check calculation" :code code :final true})))
+
+(deftest a-checked-calculation-answers-once-without-a-second-request-and-resumes-as-an-answer
+  (let [live (image/open {:no-history true})
+        deltas (atom [])
+        first-reply (response (compute "(let [a (+ 500 76)] (assert (> a 500)) (str a \"\\nλ\"))"))]
+    (try
+      (run-task [first-reply (response)] {:image live :event! #(when (= :delta (:type %)) (swap! deltas conj (:text %)))}
+                (fn [s _ requests]
+                  (session/prompt! s "Sum 500 and 76")
+                  (is (= 1 (count @requests)))
+                  (is (= ["576\nλ"] @deltas))
+                  ((:close! s))
+                  (let [next-session (session/open-session (assoc (:settings s) :resume (:id s)))]
+                    (try
+                      (session/prompt! next-session "Continue")
+                      (let [sent (get-in (last @requests) [:body :messages])]
+                        (is (= ["assistant" "tool" "assistant" "user"] (mapv :role (take-last 4 sent))))
+                        (is (= "576\nλ" (:content (last (butlast sent))))))
+                      (finally ((:close! next-session)))))))
+      (finally (image/close! live)))))
+
+(deftest exceptions-mixed-output-and-multiple-calls-still-return-to-the-model
+  (run-task [(response (compute "(assert false) \"wrong\""))
+             (response (compute "(println \"progress\") \"ambiguous\""))
+             (response (compute "1001"))
+             (response (compute "(.repeat \"x\" 20000)"))
+             (response (compute "\"first\"") (tool 1 "\"second\""))
+             (response)] {}
+            (fn [s _ requests]
+              (session/prompt! s "Compute")
+              (is (= 6 (count @requests)))
+              (is (= "finished" (:content (peek (:messages @(:state s)))))))))
+
+(deftest a-correction-beats-a-computed-answer
+  (let [steer (atom nil)]
+    (run-task [(response (compute "(str 123)")) (response)]
+              {:steer! #(first (reset-vals! steer nil))
+               :event! #(when (= :result (:type %)) (reset! steer "Use another unit"))}
+              (fn [s _ requests]
+                (session/prompt! s "Compute")
+                (is (= "Use another unit" (:content (peek (get-in @requests [1 :body :messages])))))
+                (is (= "finished" (:content (peek (:messages @(:state s))))))))))
+
+(deftest a-final-flag-never-authorizes-a-host-command
+  (run-task [(response (compute "(host/run \"touch denied\") \"done\""))]
+            {:commands true :approve (constantly false)}
+            (fn [s ws _]
+              (is (thrown-with-msg? Exception #"declined" (session/prompt! s "Compute")))
+              (is (not (.exists (io/file ws "denied")))))))
 
 (deftest tool-and-usage-events-never-publish-private-provider-reasoning
   (let [events (atom [])
