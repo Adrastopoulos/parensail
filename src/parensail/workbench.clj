@@ -56,10 +56,9 @@
                   @flight))
         capacity #(or (config/context-window (:settings @session) %) (get-in @entries [:windows %]) (get-in @session [:windows %]))]
     {:view (fn []
-             (when-let [{:keys [id state store policy settings build]} @session]
+             (when-let [{:keys [state store policy settings]} @session]
                (let [{:keys [model effort usage running-effort previous-input interrupted? projection]} @state]
                  (assoc @(:state repository) :scratch? (boolean (:scratch-origin settings))
-                        :session (when (and id store) (subs id 0 8)) :build build
                         :model model :effort effort :running-effort running-effort
                         :input (:input usage) :previous-input previous-input :window (capacity model)
                         :omitted (+ (:omitted-rounds projection 0) (:omitted-answers projection 0))

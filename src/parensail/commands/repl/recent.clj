@@ -13,8 +13,8 @@
             (let [results (recall/recent (:messages @(:state session)) n options)]
               (if (seq results)
                 (doseq [{:keys [index title excerpt]} results]
-                  (term/trace! ui (str "  #" index "  ") title "36")
+                  (term/trace! ui (str "  #" index "  ") title :accent)
                   (term/trace! ui "    →  " excerpt))
                 (term/note! ui "No completed cells."))
               (when (= n (count results))
-                (term/note! ui (str "  Earlier  /recent " n " #" (:index (first results))))))))})
+                (term/note! ui (str "Earlier  /recent " n " #" (:index (first results))))))))})

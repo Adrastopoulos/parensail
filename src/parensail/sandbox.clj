@@ -273,7 +273,7 @@
   ^Process []
   (let [cache (System/getProperty "parensail.image-cache")
         command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
-                         "-Dorg.jline.utils.disableAlternateCharset=true"]
+                         (str "-Dparensail.home=" (System/getProperty "user.home"))]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=off:stderr" (str "-XX:AOTCache=" cache)])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.main"])]
     (.start ^ProcessBuilder (builder jdk {:read-only? true :read-paths (cond-> classpath cache (conj cache))} nil command))))

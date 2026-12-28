@@ -304,7 +304,7 @@
                 (let [running (future (server/run (assoc settings :connection connection)))
                       send! #(glass/typed! @current %)]
                   ;; The live process starts first.
-                  (is (some true? (repeatedly 5 (fn [] (await! #(and (realized? current) ((shown? "›"))))))))
+                  (is (some true? (repeatedly 5 (fn [] (await! #(and (realized? current) ((shown? "❯"))))))))
                   (send! "Mix \026and ")
                   (send! (str "\033[200~" root "/red.png\033[201~now\r"))
                   (is (await! (shown? "First answer.")))

@@ -1,7 +1,9 @@
 (ns parensail.markdown
   "Markdown for inline scrollback. Layout works on JLine attributed strings, so
   every width is in terminal columns and only render writes escape codes."
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [parensail.highlight :as highlight]
+            [parensail.theme :as theme])
   (:import [java.text BreakIterator]
            [java.util Locale]
            [org.commonmark.ext.gfm.strikethrough Strikethrough StrikethroughExtension]
@@ -23,7 +25,6 @@
       .build))
 
 (def ^:private ^AttributedStyle plain AttributedStyle/DEFAULT)
-(def ^:private ^AttributedStyle faint (.faint plain))
 (def ^:private ^AttributedString blank AttributedString/EMPTY)
 
 (defn- children [^Node node]
@@ -115,63 +116,64 @@
 (defn- target [url title]
   (str url (when-not (str/blank? title) (str " \"" title "\""))))
 
-(defn- append! [^AttributedStringBuilder out node ^AttributedStyle style color?]
+(defn- append! [^AttributedStringBuilder out node ^AttributedStyle style theme]
   (let [put! (fn [text ^AttributedStyle style] (.append out ^CharSequence (safe text) style))
-        nest! (fn [style] (run! #(append! out % style color?) (children node)))]
+        nest! (fn [style] (run! #(append! out % style theme) (children node)))
+        muted (theme/over style theme :muted)]
     (condp instance? node
       Text (put! (.getLiteral ^Text node) style)
       Code (let [code (.getLiteral ^Code node)]
-             (put! (if color? code (str "`" code "`")) (.foreground style AttributedStyle/CYAN)))
+             (put! (if theme code (str "`" code "`")) (theme/over style theme :code)))
       HtmlInline (put! (.getLiteral ^HtmlInline node) style)
       ;; Models break lines on purpose; joining them hides structure.
       SoftLineBreak (put! "\n" style)
       HardLineBreak (put! "\n" style)
       Emphasis (nest! (.italic style))
-      StrongEmphasis (nest! (.bold style))
-      Strikethrough (if color?
-                      (nest! (.crossedOut (.faint style)))
+      StrongEmphasis (nest! (.bold (theme/over style theme :strong)))
+      Strikethrough (if theme
+                      (nest! (.crossedOut muted))
                       (do (put! "~~" style) (nest! style) (put! "~~" style)))
       Link (let [url (target (.getDestination ^Link node) (.getTitle ^Link node))
                  start (.length out)]
              (nest! (.underline style))
              (let [text (str (.subSequence out start (.length out)))]
                (when-not (or (= text url) (= (str "mailto:" text) url))
-                 (put! (str " (" url ")") faint))))
-      Image (do (put! "Image: " faint)
+                 (put! (str " (" url ")") muted))))
+      Image (do (put! "Image: " muted)
                 (nest! style)
-                (put! (str " (" (target (.getDestination ^Image node) (.getTitle ^Image node)) ")") faint))
+                (put! (str " (" (target (.getDestination ^Image node) (.getTitle ^Image node)) ")") muted))
       (nest! style))))
 
-(defn- inline ^AttributedString [node style color?]
+(defn- inline ^AttributedString [node style theme]
   (let [out (-> (AttributedStringBuilder.) (.tabs 4))]
-    (run! #(append! out % style color?) (children node))
+    (run! #(append! out % style theme) (children node))
     (.toAttributedString out)))
 
-(defn- diff-style [line]
-  (case (first line)
-    \+ (.foreground plain AttributedStyle/GREEN)
-    \- (.foreground plain AttributedStyle/RED)
-    \@ (.foreground plain AttributedStyle/CYAN)
-    plain))
+(defn- diff-line [theme line]
+  (styled line (theme/style theme (case (first line) \+ :good \- :bad \@ :code nil))))
 
-(defn- code-line [text style width]
+(defn- code-line [theme render text width]
   (let [text (str (styled text))
+        ^AttributedString line (render text)
         indent (re-find #"^ *" text)
         indent (if (< (* 2 (count indent)) width) indent "")]
-    (beside (styled (str "  " indent)) (join (styled "↳ " faint) (styled indent)) width
-            #(wrap (styled (subs text (count indent)) style) %))))
+    (beside (styled (str "  " indent)) (join (styled "↳ " (theme/style theme :dim)) (styled indent)) width
+            #(wrap (.subSequence line (count indent) (.length line)) %))))
 
-(defn- code [literal language width]
-  (let [style (if (#{"diff" "patch"} language) diff-style (constantly plain))
+(defn- code [{:keys [theme slack]} literal language width]
+  (let [render (if (#{"diff" "patch"} language)
+                 #(diff-line theme %)
+                 (let [language (highlight/language language)] #(highlight/line theme language %)))
+        width (+ width slack)
         literal (str/replace literal #"\n\z" "")]
     (when (seq literal)
-      (into [] (mapcat #(code-line % (style %) width)) (str/split literal #"\n" -1)))))
+      (into [] (mapcat #(code-line theme render % width)) (str/split literal #"\n" -1)))))
 
-(defn- fenced [^FencedCodeBlock node width]
+(defn- fenced [{:keys [theme] :as env} ^FencedCodeBlock node width]
   (let [info (str/trim (str (.getInfo node)))
         language (str/lower-case (first (str/split info #"\s+")))]
-    (into (if (#{"" "text" "txt" "plain" "plaintext"} (str/lower-case info)) [] (wrap (styled info faint) width))
-          (code (.getLiteral node) language width))))
+    (into (if (#{"" "text" "txt" "plain" "plaintext"} (str/lower-case info)) [] (wrap (styled info (theme/style theme :dim)) width))
+          (code env (.getLiteral node) language width))))
 
 (defn- pad [line width alignment]
   (let [gap (- width (columns line))
@@ -193,7 +195,7 @@
               (when (<= (reduce + widths) room) widths)))
           (range room 0 -1))))
 
-(defn- grid [[head & body] alignments widths]
+(defn- grid [theme [head & body] alignments widths]
   (let [lay #(mapv wrap % widths)
         rows (map lay body)
         draw (fn [cells]
@@ -204,18 +206,19 @@
         unclear? (and (some #(some next %) rows)
                       (some (fn [[[line & more]]] (or more (zero? (columns line)))) rows))]
     (-> (vec (draw (lay head)))
-        (conj (styled (str/join "  " (map #(str/join (repeat % "─")) widths)) faint))
+        (conj (styled (str/join (repeat (+ (reduce + widths) (* 2 (dec (count widths)))) "─")) (theme/style theme :dim)))
         (into (if unclear? (comp (map draw) (interpose [blank]) cat) (mapcat draw)) rows))))
 
 (defn- records
   "Rows as short paragraphs. Two columns need their headings only once."
-  [[head & body] width]
-  (let [labels (when (> (count head) 2) (map #(styled (str % ": ") faint) (rest head)))
+  [theme [head & body] width]
+  (let [muted (theme/style theme :muted)
+        labels (when (> (count head) 2) (map #(styled (str % ": ") muted) (rest head)))
         heading (if (and labels body) (take 1 head) head)
         field (fn [label value]
                 (when (pos? (columns value))
                   (beside (spaces 2) (spaces 2) width #(wrap (join label value) %))))]
-    (into (wrap (styled (str/join " / " heading) faint) width)
+    (into (wrap (styled (str/join " / " heading) muted) width)
           (mapcat (fn [[title & values]]
                     (-> [blank]
                         (into (when (pos? (columns title)) (wrap title width)))
@@ -234,18 +237,19 @@
     (when (re-find #"[^|\s]" tail)
       (str " " (str/replace (str/trim tail) #"\s*\|$" "")))))
 
-(defn- table [{:keys [source color?]} node width]
-  (let [rows (mapcat children (children node))
+(defn- table [{:keys [source theme slack]} node width]
+  (let [width (+ width slack)
+        rows (mapcat children (children node))
         cells (for [row rows]
-                (let [line (mapv #(inline % (if (.isHeader ^TableCell %) (.bold plain) plain) color?)
+                (let [line (mapv #(inline % (theme/style theme (when (.isHeader ^TableCell %) :muted)) theme)
                                  (children row))]
                   (if-let [extra (surplus source row)]
                     (conj (pop line) (join (peek line) (styled extra)))
                     line)))
         alignments (map #(.getAlignment ^TableCell %) (children (first rows)))]
     (if-let [widths (allot cells (- width (* 2 (dec (count alignments)))))]
-      (grid cells alignments widths)
-      (records cells width))))
+      (grid theme cells alignments widths)
+      (records theme cells width))))
 
 (declare blocks)
 
@@ -266,52 +270,45 @@
                  (beside label (spaces (columns label)) width #(blocks env item % spaced?)))
                nodes (labels node (count nodes))))))
 
-(defn- heading [^Heading node width color?]
+(defn- heading [^Heading node width theme]
   (let [level (.getLevel node)
-        style (cond-> (.bold plain) (= level 1) .underline (> level 2) .italic)
-        title (inline node style color?)]
-    (wrap (if color? title (join (styled (str (str/join (repeat level "#")) " ")) title)) width)))
+        style (cond-> (.bold (theme/style theme :strong)) (= level 1) .underline (> level 2) .italic)
+        title (inline node style theme)]
+    (wrap (if theme title (join (styled (str (str/join (repeat level "#")) " ")) title)) width)))
 
-(defn- reference [^LinkReferenceDefinition node width]
-  (wrap (styled (str "[" (.getLabel node) "]: " (target (.getDestination node) (.getTitle node))) faint)
+(defn- reference [theme ^LinkReferenceDefinition node width]
+  (wrap (styled (str "[" (.getLabel node) "]: " (target (.getDestination node) (.getTitle node))) (theme/style theme :muted))
         width))
 
-(defn- block [{:keys [color?] :as env} node width]
+(defn- block [{:keys [theme base] :as env} node width]
   (condp instance? node
-    Paragraph (wrap (inline node plain color?) width)
-    Heading (heading node width color?)
+    Paragraph (wrap (inline node base theme) width)
+    Heading (heading node width theme)
     ListBlock (items env node width)
-    BlockQuote (let [bar (styled "│ " faint)] (beside bar bar width #(blocks env node % true)))
-    FencedCodeBlock (fenced node width)
-    IndentedCodeBlock (code (.getLiteral ^IndentedCodeBlock node) nil width)
+    BlockQuote (let [bar (styled "│ " (theme/style theme :accent))
+                     env (assoc env :base (theme/style theme :muted))]
+                 (beside bar bar width #(blocks env node % true)))
+    FencedCodeBlock (fenced env node width)
+    IndentedCodeBlock (code env (.getLiteral ^IndentedCodeBlock node) nil width)
     TableBlock (table env node width)
     HtmlBlock (wrap (styled (.getLiteral ^HtmlBlock node)) width)
-    ThematicBreak [(styled (str/join (repeat (min width 40) "─")) faint)]
+    ThematicBreak [(styled (str/join (repeat (min width 40) "─")) (theme/style theme :dim))]
     ;; The text that uses a reference may already be in scrollback without its target.
-    LinkReferenceDefinition (reference node width)))
+    LinkReferenceDefinition (reference theme node width)))
 
 (defn- blocks [env node width spaced?]
   (into [] (comp (map #(block env % width)) (if spaced? (interpose [blank]) identity) cat)
         (children node)))
 
-(defn- ansi
-  "AttributedString/toAnsi replaces box drawing with ASCII, so write each run here."
-  [^AttributedString line]
-  (loop [start 0 out ""]
-    (if (= start (.length line))
-      out
-      (let [end (.runLimit line start)
-            style (.styleAt line start)
-            text (.subSequence line start end)]
-        (recur end (if (= style plain) (str out text) (str out "\033[" (.toAnsi style) "m" text "\033[0m")))))))
-
 (defn render
   "Format Markdown for a terminal of width columns, without a trailing newline.
-  Styles never cross lines. Without color, the result has no escape codes."
-  [text width color?]
-  (->> (blocks {:source text :color? color?} (.parse parser text) (max 1 width) true)
-       (map (comp (if color? ansi str) trim-end))
-       (str/join "\n")))
+  Tables and code can take up to wide columns. Styles never cross lines.
+  Without a theme, the result has no escape codes."
+  ([text width theme] (render text width theme width))
+  ([text width theme wide]
+   (->> (blocks {:source text :theme theme :base plain :slack (max 0 (- wide width))} (.parse parser text) (max 1 width) true)
+        (map (comp (if theme theme/ansi str) trim-end))
+        (str/join "\n"))))
 
 (defn preview
   "Return up to 1200 UTF-16 units of complete Markdown blocks. Render :source

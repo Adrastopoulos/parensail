@@ -18,7 +18,7 @@
       (is (every? (complement str/blank?) (map second menu))))))
 
 (deftest completion-matches-prefixes-but-help-matches-exact-names
-  (let [choices (into {} (commands/completions chat "/model" {}))
+  (let [choices (into {} (map (juxt first second)) (commands/completions chat "/model" {}))
         detail (commands/help chat "model")]
     (is (= #{"/model" "/models"} (set (keys choices))))
     (is (every? (complement str/blank?) (vals choices)))
@@ -38,6 +38,11 @@
   (doseq [input ["exit" "quit" "/exit" "/quit"]]
     (is (= ["/exit"] (commands/parse input))))
   (is (= [nil "exit code"] (commands/parse "exit code"))))
+
+(deftest only-an-opening-parenthesis-at-the-start-is-code
+  (is (= ["/repl" "(+ 1 2)"] (commands/parse "  (+ 1 2) ")))
+  (doseq [input ["fix it (now)" "[1 2]" "'(1 2)"]]
+    (is (= [nil input] (commands/parse input)))))
 
 (deftest resume-filters-the-entire-workspace-catalog
   (let [older {:id "abcdef01-1234-5678-9012-345678901234" :updated-at 1000

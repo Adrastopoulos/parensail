@@ -131,6 +131,7 @@
                          :tells {:event (fn [event] (console/event! event))
                                  :changed (fn [] (console/changed!))
                                  :size (fn [size] (console/size! size))
+                                 :colors (fn [colors] (console/colors! colors))
                                  :paused (fn [on?] (console/paused! on?))
                                  :attach (fn [images] (swap! client/attachments merge images))
                                  :input (fn [text] (.put keys text))}

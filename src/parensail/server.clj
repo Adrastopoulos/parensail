@@ -301,7 +301,7 @@
   (push! server)
   (let [[note] (reset-vals! notes nil)
         [again?] (reset-vals! started true)]
-    (link/call! link :start (assoc interface :inline? (:inline? glass) :draft @draft :attachments @labels :note note :again? again?)))
+    (link/call! link :start (assoc interface :inline? (:inline? glass) :colors (glass/colors glass) :draft @draft :attachments @labels :note note :again? again?)))
   (link/tell! link :size (glass/region glass))
   ;; An image may have stopped between a completion event and its queued turn.
   (when-let [pool (:background @(:current server))]
@@ -328,6 +328,7 @@
                                (image/person-present! (:image @server))
                                (.execute inputs #(attach! @server source))))
                 :on-size (fn [size] (when-let [{:keys [link]} @peer] (link/tell! link :size size)))
+                :on-colors (fn [colors] (when-let [{:keys [link]} @peer] (link/tell! link :colors colors)))
                 :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
                 :on-reset #(glass/offer-recovery! (:glass @server) (image/modified? (:image @server)))
                 :on-recover (fn [choice]

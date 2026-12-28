@@ -14,6 +14,7 @@
             [parensail.screen :as screen]
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
+            [parensail.views :as views]
             [parensail.workbench :as workbench]))
 
 (defonce ^{:doc "The running interface."} app (atom nil))
@@ -30,29 +31,40 @@
      (assoc command :name (str "/" id) :section (str/capitalize section)))
    direct?))
 
-(defn- restore-screen! [{:keys [screen] :as ui} messages]
+(def ^:private restored-messages 16)
+
+(defn- restore-message! [{:keys [screen] :as ui} index {:keys [role content] :as message}]
+  (when-not (str/blank? content)
+    (if (= role "user")
+      ;; A prompt can hold a whole pasted log. An answer is always shown in full:
+      ;; what it asks for or proposes comes last.
+      (let [{:keys [source truncated?]} (markdown/preview content)]
+        (when (seq source) (screen/append! screen :user source))
+        (when truncated? (term/note! ui (str "… /recall #" index))))
+      (do (screen/append! screen :reply content)
+          (reset! (:reply screen) content))))
+  (term/images! ui message))
+
+(defn- restore-screen! [ui messages]
   ;; Never play back effects, system instructions, tool arguments or hidden
   ;; reasoning. The rest of the journal stays available via /recall.
-  (let [visible (keep-indexed (fn [i {:keys [role content images skipped?] :as message}]
-                                (when (and (not skipped?) (#{"user" "assistant"} role)
-                                           (or (seq images) (not (str/blank? content))))
-                                  [(- (count messages) i) message]))
-                              (rseq messages))]
-    (doseq [[index {:keys [role] text :content :as message}] (reverse (take 16 visible))]
-      (let [user? (= role "user")
-            {:keys [source truncated?]} (markdown/preview text)]
-        (when (seq source) (screen/append! screen (if user? :user :reply) source))
-        (when truncated? (screen/append! screen :styled (str "  … /recall #" index)))
-        (term/images! ui message)
-        (when-not user? (reset! (:reply screen) text))))))
+  (let [messages (vec messages)
+        spoken? (fn [{:keys [role content images skipped?]}]
+                  (and (not skipped?) (#{"user" "assistant"} role) (or (seq images) (not (str/blank? content)))))
+        start (or (last (take restored-messages (filter #(spoken? (nth messages %)) (range (dec (count messages)) -1 -1)))) 0)]
+    (doseq [i (range start (count messages))
+            :let [{:keys [role tool_calls skipped?] :as message} (nth messages i)]]
+      (when (spoken? message) (restore-message! ui (inc i) message))
+      (when (and (= "assistant" role) (not skipped?))
+        (doseq [{:keys [result] :as cell} (history/round-cells tool_calls (take-while #(= "tool" (:role %)) (subvec messages (inc i))))]
+          (term/work! ui :step (views/step (assoc (update cell :title #(or % "REPL")) :stopped? (boolean (re-find #"\A(?:Interrupted|Not run)\." result))))))))))
 
 (defn- resume-info [ui {:keys [id state]}]
-  (let [{:keys [messages pending interrupted? model]} @state
+  (let [{:keys [messages pending interrupted?]} @state
         latest (rseq messages)
         request (when interrupted? (or pending (some #(when (= "user" (:role %)) (:content %)) latest)))]
     (restore-screen! ui messages)
-    (term/note! ui (str "Resumed " (subs id 0 8) " · " model " · fresh REPL"
-                        (when interrupted? " · interrupted")))
+    (term/note! ui (str "Resumed " (subs id 0 8) " · fresh REPL" (when interrupted? " · interrupted")))
     (when request (term/trace! ui "  Unfinished  " request))))
 
 (defn- load-session!
@@ -133,7 +145,7 @@
 (defn submit!
   "Runs one submitted line. Returns :exit or :reload to leave."
   [{:keys [ui direct?] :as app} input]
-  (let [[cmd arg] (when (string? input) (commands/parse input))]
+  (let [[cmd arg] (when (and (string? input) (not (and direct? (commands/form? input)))) (commands/parse input))]
     (when (and (string? input) (not (str/blank? input))
                (not (and cmd arg (:echo-on-run? ((registry direct?) cmd)))))
       (term/echo! ui input))
@@ -172,7 +184,7 @@
        (registry direct?) line
        {:skills skills :rules rules :sources @web-results
         :recent #(@recent) :directories #(@directories %)
-        :files (when-not direct? #(@files)) :models (:models bench)
+        :files (when-not direct? #(@files)) :models (:models bench) :model (:model @state)
         :model-details (fn [id]
                          (str (when (= id (:model @state)) "current  ")
                               (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))}))))
@@ -207,6 +219,7 @@
 
 (defn input! [text] (when-let [{:keys [ui]} @app] (term/input! ui text)))
 (defn size! [{:keys [cols rows]}] (when-let [{:keys [ui]} @app] (term/resize! ui cols rows)))
+(defn colors! [colors] (when-let [{:keys [ui]} @app] (term/recolor! ui colors)))
 (defn paused! [on?] (when-let [app @app] (interaction/pause! app on?)))
 (defn changed! [] (when-let [{:keys [ui]} @app] (term/refresh! ui)))
 (defn steer! []
@@ -243,13 +256,13 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? draft attachments note again? resume] :as options}]
+  [{:keys [action inline? mouse? colors draft attachments note again? resume] :as options}]
   (let [direct? (= :repl action)
         terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
                                :status #(client/git-status %) :catalog #(client/catalog)})
         ui (term/open terminal #(suggestions %) #(shortcut! %) (:view bench)
-                      {:inline? inline? :mouse? mouse?
+                      {:inline? inline? :mouse? mouse? :colors colors
                        :paint! #(client/tell! :frame %) :print! #(client/tell! :print %)
                        :copy! #(client/copy! %) :repaint! #(client/tell! :repaint)
                        :defect! (fn [^Throwable e] (client/tell! :defect (str (.getSimpleName (class e)) ": " (ex-message e))))})

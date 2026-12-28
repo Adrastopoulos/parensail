@@ -3,24 +3,26 @@
   editing, on a terminal that has no output. The core paints the frame, so a
   frame is only rows of styled text and a cursor."
   (:require [clojure.string :as str]
+            [parensail.commands :as commands]
             [parensail.draft :as draft]
             [parensail.ribbon :as ribbon]
-            [parensail.scrollback :as scroll])
+            [parensail.scrollback :as scroll]
+            [parensail.theme :as theme])
   (:import [org.jline.reader Buffer LineReader]
            [org.jline.reader.impl LineReaderImpl]
            [org.jline.terminal MouseEvent MouseEvent$Type Size Terminal]
-           [org.jline.utils AttributedString AttributedStyle]))
+           [org.jline.utils AttributedString]))
 
 (defn open
   "The state of one screen. :paint! takes a frame, :print! finished text for the
   terminal's own scrollback in inline mode, :copy! text for the clipboard, and
   :defect! an error of this code. :repaint! takes nothing."
-  [^Terminal terminal color? {:keys [paint! print! copy! repaint! defect! inline? mouse?]}]
+  [^Terminal terminal theme {:keys [paint! print! copy! repaint! defect! inline? mouse?]}]
   (let [width (max 1 (dec (.getWidth terminal)))]
     {:paint! paint! :print! print! :copy! copy! :repaint! (or repaint! (constantly nil))
      :defect! (or defect! #(throw ^Throwable %)) :inline? inline? :mouse? mouse?
      :size (volatile! nil) :height (volatile! 1)
-     :history (atom (scroll/empty-view width color?)) :draft (volatile! nil) :caret (volatile! nil)
+     :history (atom (scroll/empty-view width theme)) :draft (volatile! nil) :caret (volatile! nil)
      :reply (atom nil) :notice (volatile! nil)
      ;; The page on screen, and the still copy of it that a drag selects from.
      :painted (volatile! nil) :selection (volatile! nil)}))
@@ -32,7 +34,7 @@
   (vreset! selection nil))
 
 (defn clear! [{:keys [history reply draft notice selection]}]
-  (swap! history #(scroll/empty-view (:width %) (:color? %)))
+  (swap! history #(scroll/empty-view (:width %) (:theme %)))
   (reset! reply nil)
   (vreset! draft nil)
   (vreset! selection nil)
@@ -40,9 +42,11 @@
 
 (defn append! [{:keys [history inline? print! size]} kind text]
   (if inline?
-    (let [width (:width @history)
-          {:keys [rows]} (scroll/append (scroll/empty-view (if @size width 80) (:color? @history)) kind text)]
-      (print! (str/join "\n" (map #(.toAnsi ^AttributedString %) rows))))
+    ;; Each block goes straight to the terminal's own scrollback.
+    (let [{:keys [width theme previous]} @history
+          {:keys [rows]} (scroll/append (assoc (scroll/empty-view (if @size width 80) theme) :previous previous) kind text)]
+      (swap! history assoc :previous kind)
+      (print! (str/join "\n" (map theme/ansi rows))))
     (swap! history scroll/append kind text)))
 
 (defn point!
@@ -112,8 +116,10 @@
       (and (= action :escape) (:top @history)) (jump! :live)
       :else nil)))
 
-(defn- line ^AttributedString [^String text style color?]
-  (AttributedString. text ^AttributedStyle (if color? style AttributedStyle/DEFAULT)))
+(defn recolor!
+  "Lays out what is on screen again in other colors."
+  [{:keys [history]} theme]
+  (swap! history #(scroll/reflow % (:width %) theme)))
 
 (defn- fit [^AttributedString row width]
   (if (> (.columnLength row) width) (.columnSubSequence row 0 width) row))
@@ -130,10 +136,15 @@
       ;; some rows and must not lose the selection.
       (when-not (and before (= (.getColumns before) (.getColumns now)))
         (vreset! selection nil)
-        (swap! history scroll/reflow (max 1 (dec (.getColumns now))))))
+        (swap! history #(scroll/reflow % (max 1 (dec (.getColumns now))) (:theme %)))))
     now))
 
-(defn draw! [{:keys [screen color? ^Terminal terminal ^LineReaderImpl input]} menu
+(defn- opening
+  "The hint in an empty draft before the first message."
+  [theme width]
+  (theme/line theme [(theme/clip "Ask anything · / commands · ( Clojure · @ files" width) :dim]))
+
+(defn draw! [{:keys [screen ^Terminal terminal ^LineReaderImpl input]} menu
              {:keys [info preview overlay queue]}]
   (let [{:keys [history height draft notice painted selection paint! inline?]} screen
         size (size! screen terminal)
@@ -148,15 +159,20 @@
         _ (when (and @selection (not= overlay (:overlay @selection))) (vreset! selection nil))
         still @selection
         latest @history
+        theme (:theme latest)
+        empty-draft? (zero? (.length (.getBuffer input)))
         view (if still (:view still) latest)
-        marker (cond finding? "Find › " (:direct? info) "clj › " :else "› ")
-        prefix (line marker (.bold (.foreground AttributedStyle/DEFAULT AttributedStyle/GREEN)) color?)
+        ;; The mark shows before Enter whether the text is code or a message.
+        marker (cond finding? "Find ❯ "
+                     (or (:direct? info) (commands/form? (str (.getBuffer input)))) "λ "
+                     :else "❯ ")
+        prefix (theme/line theme [marker :accent])
         panel (when (and overlay (not finding?)) (ansi-lines overlay))
         extra (when-let [term (.getSearchTerm input)]
-                (line (str "History  " (str/replace term #"[\p{C}]" " ")) AttributedStyle/DEFAULT color?))
+                (theme/line theme [(str "History  " (str/replace term #"[\p{C}]" " "))]))
         menu (when-not (or finding? extra overlay) menu)
         chrome (ribbon/render info w h)
-        yellow #(line % (.foreground AttributedStyle/DEFAULT AttributedStyle/YELLOW) color?)
+        yellow #(theme/line theme ["  "] [% :warn])
         hint (when (:head view)
                (or (:text @notice)
                    (str "Alt+C copy · Esc clear"
@@ -165,19 +181,23 @@
         ;; A selection neither adds nor removes the banner row, which would move
         ;; the text under the pointer. Without one, its hint covers the footer.
         banner? (if still (:banner? still) (boolean (or @notice finding? (and (not panel) (:top latest)))))
-        prompt (cond-> []
-                 (:working chrome) (conj (:working chrome))
-                 (:header chrome) (conj (:header chrome) (if (and hint (not banner?)) (yellow hint) (:footer chrome))))
-        reserved (+ (count panel) (if banner? 1 0))
+        rule (when (:rule chrome) [(:rule chrome)])
+        below-draft (into [] cat [rule (when (:footer chrome) [(if (and hint (not banner?)) (yellow hint) (:footer chrome))])])
+        air (when rule [AttributedString/EMPTY])
+        reserved (+ (count panel) (if banner? 1 0) (count below-draft))
         available (max 0 (- h reserved 1))
-        dock (into [] cat [(ansi-lines queue) menu (when extra [extra]) prompt])
+        dock (into [] cat [(when (:working chrome) air) (when (:working chrome) [(:working chrome)]) air
+                           (ansi-lines queue) menu (when extra [extra]) rule])
         dock (take-last available dock)
         ;; The pager advances by a full page. Never hide part of one behind
         ;; the draft: scroll the editable area around its caret instead.
         limit (max 1 (min (quot h 2) (- h reserved (count dock))))
         {:keys [rows x y caret]} (draft/layout input w limit prefix)
         _ (vreset! (:caret screen) caret)
-        room (max 0 (- h (count rows) (count dock)))
+        rows (if (and empty-draft? (empty? (:rows latest)) (not (:previous latest)) (not finding?) (:footer chrome))
+               [(theme/line theme [prefix] [(opening theme (- w 2))])]
+               rows)
+        room (max 0 (- h (count rows) (count dock) (count below-draft)))
         tail (when-not still (or panel (when-not (or finding? (:top latest)) (ansi-lines preview))))
         space (max 0 (- room (if banner? 1 0)))
         n (max 0 (- space (count tail)))
@@ -195,10 +215,10 @@
         body (take-last space content)
         frame (concat (when-not inline? (repeat (- space (count body)) AttributedString/EMPTY)) body
                       (when (and (pos? room) banner) [(yellow banner)])
-                      dock rows)]
-    (paint! {:rows (mapv #(.toAnsi ^AttributedString (fit % w) terminal) frame)
+                      dock rows below-draft)]
+    (paint! {:rows (mapv #(theme/ansi (fit % w)) frame)
              ;; Counted from the last row, so it holds when the core adds rows.
-             :cursor [(min w x) (- (count rows) y 1)]
+             :cursor [(min w x) (+ (count below-draft) (- (count rows) y 1))]
              ;; The rows that stay at the bottom. A request appears above them.
-             :dock (+ (count dock) (count rows))
+             :dock (+ (count dock) (count rows) (count below-draft))
              :draft (when-not finding? (str (.getBuffer input)))})))

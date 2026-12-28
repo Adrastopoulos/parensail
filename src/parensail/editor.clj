@@ -4,14 +4,15 @@
             [parensail.client :as client]
             [parensail.commands :as commands]
             [parensail.draft :as draft]
-            [parensail.mention :as mention])
+            [parensail.mention :as mention]
+            [parensail.theme :as theme])
   (:import [org.jline.keymap KeyMap]
            [org.jline.reader LineReader LineReader$Option Reference Widget]
            [org.jline.reader.impl LineReaderImpl]
            [org.jline.reader.impl.history DefaultHistory]
            [org.jline.terminal MouseEvent$Button Terminal Terminal$Signal]
            [org.jline.terminal.impl MouseSupport]
-           [org.jline.utils AttributedString AttributedStyle]))
+           [org.jline.utils AttributedString]))
 
 (defn- choices [suggest line]
   (when (or (str/starts-with? line "/") (str/includes? line "@"))
@@ -26,16 +27,18 @@
         (first (keep-indexed (fn [i [id]] (when (= id value) i)) options))
         index))))
 
-(defn- row [width [value desc options]]
-  (let [value (or (:label options) value)
-        label (if (and (seq desc) (< (count value) (- width 8)))
-                (str (format "%-15s" value) " " (str/replace desc #"[\p{C}\t]" " ")) value)
-        s (AttributedString. ^String label)]
-    (if (> (.columnLength s) width)
-      (str (.columnSubSequence s 0 (dec width)) "…")
-      label)))
+(defn- label [[value _ options]]
+  (or (:label options) value))
 
-(defn- menu [^Terminal terminal suggest selected ^LineReader reader]
+(defn- row ^AttributedString [theme width column marked? [_ desc :as option]]
+  (let [value (theme/clip (label option) width)
+        gap (max 2 (- (+ 2 column) (theme/columns value)))
+        room (- width (theme/columns value) gap)
+        desc (when (and (seq desc) (>= room 6)) (theme/clip (str/replace desc #"[\p{C}\t]" " ") room))]
+    (theme/line theme [(if marked? "❯ " "  ") :accent] [value (when marked? :strong)]
+                [(when desc (.repeat " " (int gap)))] [desc :muted])))
+
+(defn- menu [^Terminal terminal theme suggest selected ^LineReader reader]
   (let [buf (.getBuffer reader)]
     (when (and (= (.cursor buf) (.length buf)) (pos? (.length buf)))
       (let [line (str buf)
@@ -45,12 +48,9 @@
                 width (max 2 (- (.getWidth terminal) 6))
                 index (mod (or (selection selected line options) 0) (count options))
                 start (max 0 (min (- index 2) (- (count options) limit)))
-                plain AttributedStyle/DEFAULT
-                accent (if (System/getenv "NO_COLOR") plain (.foreground (.bold plain) AttributedStyle/CYAN))]
-            (mapv (fn [i]
-                    (AttributedString. (str (if (= index i) "› " "  ") (row width (nth options i)))
-                                       ^AttributedStyle (if (= index i) accent plain)))
-                  (range start (min (count options) (+ start limit))))))))))
+                shown (range start (min (count options) (+ start limit)))
+                column (transduce (map #(theme/columns (label (nth options %)))) max 0 shown)]
+            (mapv #(row theme width (min column 40) (= index %) (nth options %)) shown)))))))
 
 (defn- bind! [^KeyMap keys sequences f]
   (.bind keys (reify Widget (apply [_] (f) true)) ^Iterable sequences))
@@ -123,20 +123,26 @@
                 (.clear buf)
                 (.write buf (str "/queue " line))
                 (.callWidget reader LineReader/ACCEPT_LINE))))
-    (bind! keys ["\r"] #(when-not (true? (shortcut! :accept))
-                          (let [line (str buf)
-                                chosen? (= line (:line @selected))
-                                command? (re-matches #"/\S*" line)
-                                [value _ opts :as item] (when (or chosen? command?) (choice line))
-                                ;; An implicit match completes the name, never runs a
-                                ;; partial /exit, /stop or approval. Leave space for
-                                ;; required arguments even on an explicit selection.
-                                fill? (and command? item (or (:required? opts) (and (not chosen?) (not= line value))))]
-                            (when (and item (or chosen? fill?)) (insert! line item))
-                            (vreset! selected nil)
-                            ;; A refreshed-away selection must not submit the draft.
-                            (when-not (or fill? (and chosen? (or (not item) (mention/active line))))
-                              (.callWidget reader LineReader/ACCEPT_LINE)))))
+    (bind! keys ["\r"]
+           #(let [line (str buf)]
+              (cond
+                (true? (shortcut! :accept)) nil
+                (and (commands/form? line) (commands/unfinished? line)) (.write buf "\n")
+                :else
+                (let [command? (re-matches #"/\S*" line)
+                      marked (when (str/starts-with? line "/") (choice line))
+                      ;; In a list to pick from, the marked row needs no arrow key first.
+                      chosen? (or (= line (:line @selected)) (:pick? (peek marked)))
+                      [value _ opts :as item] (when (or chosen? command?) (or marked (choice line)))
+                      ;; An implicit match completes the name, never runs a
+                      ;; partial /exit, /stop or approval. Leave space for
+                      ;; required arguments even on an explicit selection.
+                      fill? (and command? item (or (:required? opts) (and (not chosen?) (not= line value))))]
+                  (when (and item (or chosen? fill?)) (insert! line item))
+                  (vreset! selected nil)
+                  ;; A refreshed-away selection must not submit the draft.
+                  (when-not (or fill? (and chosen? (or (not item) (mention/active line))))
+                    (.callWidget reader LineReader/ACCEPT_LINE))))))
     (.put (.getWidgets reader) LineReader/CALLBACK_INIT
           (reify Widget (apply [_] (vreset! selected nil) true)))))
 
@@ -213,8 +219,8 @@
         ^LineReaderImpl reader
         (proxy [LineReaderImpl] [terminal "Parensail"]
           (redisplay
-            ([] (draw! (menu terminal visible selected this)) true)
-            ([flush?] (when flush? (draw! (menu terminal visible selected this))))))]
+            ([] (draw! (menu terminal (:theme @(:history screen)) visible selected this)) true)
+            ([flush?] (when flush? (draw! (menu terminal (:theme @(:history screen)) visible selected this))))))]
     (doto reader
       (.setOpt LineReader$Option/DISABLE_EVENT_EXPANSION)
       (.setOpt LineReader$Option/ERASE_LINE_ON_FINISH)

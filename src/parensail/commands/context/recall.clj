@@ -16,7 +16,7 @@
             (term/prose! ui (str "#" index "  " role "  " excerpt)))
           (term/note! ui "No matches in this conversation."))
         (when (= 10 (count hits))
-          (term/note! ui (str "  Search earlier  /recall #" (:index (peek hits)) " TEXT")))))))
+          (term/note! ui (str "Search earlier  /recall #" (:index (peek hits)) " TEXT")))))))
 
 (def command
   {:args "[#N] [TEXT]" :help "Search this conversation, read #N, or search before #N" :lane :inspect

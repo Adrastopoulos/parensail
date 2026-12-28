@@ -1,8 +1,11 @@
 (ns parensail.markdown-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.markdown :as markdown])
+            [parensail.markdown :as markdown]
+            [parensail.theme :as theme])
   (:import [org.jline.utils AttributedString]))
+
+(def ^:private color (theme/theme nil))
 
 (defn- lines [& text]
   (str/join "\n" text))
@@ -35,13 +38,13 @@
                     (str "```clj " attack) attack "```")
         safe? #(not (re-find #"[\p{Cc}&&[^\n]]|[\u200b\u202a-\u202e\u2066-\u2069]" %))]
     (is (safe? (markdown/render text 60 false)))
-    (is (safe? (unstyled (markdown/render text 60 true))))
-    (is (= "�[31mred �[2J" (markdown/render "\033[31mred &#27;[2J" 60 true)))))
+    (is (safe? (unstyled (markdown/render text 60 color))))
+    (is (= "�[31mred �[2J" (markdown/render "\033[31mred &#27;[2J" 60 color)))))
 
 (deftest html-and-percent-signs-stay-literal
   (is (= "100%s <b onclick=\"x\">hi</b> %{x%}"
-         (markdown/render "100%s <b onclick=\"x\">hi</b> %{x%}" 60 true)))
-  (is (= "<div>\n  a\n</div>" (markdown/render "<div>\n  a\n</div>" 60 true))))
+         (markdown/render "100%s <b onclick=\"x\">hi</b> %{x%}" 60 color)))
+  (is (= "<div>\n  a\n</div>" (markdown/render "<div>\n  a\n</div>" 60 color))))
 
 (deftest every-line-fits-and-no-text-is-lost-at-any-width
   (let [text (str/replace rich commands "")
@@ -52,17 +55,17 @@
       (is (= whole (ink (markdown/render text width false))) (str width)))))
 
 (deftest color-changes-styles-but-not-text-and-each-line-resets-itself
-  (let [out (markdown/render rich 40 true)
+  (let [out (markdown/render rich 40 color)
         plain (markdown/render rich 40 false)]
     (is (not (str/includes? plain "\033")))
     (is (= (str/replace plain #"[`#~ ]" "") (str/replace (unstyled out) #"[`#~ ]" "")))
     (doseq [line (str/split-lines out)]
       (is (not (str/includes? (str/replace line #"\033\[[0-9;]+m[^\033]+\033\[0m" "") "\033"))))
-    (is (str/includes? (markdown/render "a **b *c***" 40 true) "\033[1mb \033[0m\033[3;1mc\033[0m"))))
+    (is (str/includes? (markdown/render "a **b *c***" 40 color) "\033[1mb \033[0m\033[3;1mc\033[0m"))))
 
 (deftest tables-align-when-they-fit-and-become-records-when-they-do-not
   (is (= (lines "Command                          Behavior"
-                "───────────────────────────────  ───────────────────────────────────────────────"
+                "────────────────────────────────────────────────────────────────────────────────"
                 "`/stop` or Ctrl+C while working  Interrupt the current turn, clear queued"
                 "                                 messages, and stay in the session."
                 "`/exit`                          Cancel outstanding work, close the session and"
@@ -80,7 +83,7 @@
                 "  session and REPL, and return to your"
                 "  shell.")
          (markdown/render commands 40 false)))
-  (is (= (lines "名前    n" "────  ───" "日本    1" "👩‍💻    100")
+  (is (= (lines "名前    n" "─────────" "日本    1" "👩‍💻    100")
          (markdown/render "| 名前 | n |\n|---|--:|\n| 日本 | 1 |\n| 👩‍💻 | 100 |" 40 false))))
 
 (deftest table-cells-keep-text-after-an-unescaped-pipe
@@ -91,11 +94,11 @@
 
 (deftest code-keeps-its-characters-and-marks-wrapped-lines
   (is (= (lines "  ├── src" "  │   └── a_b_c.clj" "" "      x   y")
-         (markdown/render "```\n├── src\n│   └── a_b_c.clj\n\n\tx\ty\n```" 40 true)))
+         (markdown/render "```\n├── src\n│   └── a_b_c.clj\n\n\tx\ty\n```" 40 color)))
   (is (= (lines "sh" "    clojure -M:test" "↳   --namespace a.b")
          (markdown/render "```sh\n  clojure -M:test --namespace a.b\n```" 22 false)))
   (is (= (lines "  \033[31m-old\033[0m" "  \033[32m+new\033[0m" "   same")
-         (str/replace-first (markdown/render "```diff\n-old\n+new\n same\n```" 40 true) #".*\n" ""))))
+         (str/replace-first (markdown/render "```diff\n-old\n+new\n same\n```" 40 color) #".*\n" ""))))
 
 (deftest list-numbers-line-up-and-keep-their-start
   (is (= (lines " 9. nine" "10. ten" "    ◦ nested") (markdown/render "9. nine\n10. ten\n    - nested" 40 false)))
@@ -103,7 +106,7 @@
 
 (deftest hostile-nesting-is-shown-instead-of-overflowing-the-stack
   (doseq [marker [">" "- " "*a " "[" "**a "]]
-    (is (str/includes? (markdown/render (str (str/join (repeat 20000 marker)) "deep") 80 true) "deep"))))
+    (is (str/includes? (markdown/render (str (str/join (repeat 20000 marker)) "deep") 80 color) "deep"))))
 
 (deftest committing-text-before-the-boundary-renders-like-the-whole-message
   (let [text (str rich "\n\n# Next\ntext\n\n- a\n\n  b\n\n\n- c\n\n~~~\nopen\n\n~~~\nlast\n\n1. x\n\n2. y\n")
@@ -113,8 +116,8 @@
                               [[] ""] text)]
     (is (< 10 (count chunks)))
     (is (= text (str (str/join chunks) tail)))
-    (is (= (markdown/render text 60 true)
-           (str/join "\n\n" (map #(markdown/render % 60 true) (conj chunks tail)))))))
+    (is (= (markdown/render text 60 color)
+           (str/join "\n\n" (map #(markdown/render % 60 color) (conj chunks tail)))))))
 
 (deftest preview-leaves-complete-replies-alone
   (doseq [source [nil "" " \r\n"]]
@@ -143,10 +146,10 @@
           {:keys [source truncated?]} (markdown/preview (lines complete "" long-line))]
       (is truncated?)
       (is (= complete source))
-      (doseq [color? [true false]]
-        (is (= "Done 👩‍💻 �[2J\n\nclj\n  (inc 1)" (unstyled (markdown/render source 60 color?))))))))
+      (doseq [theme [color nil]]
+        (is (= "Done 👩‍💻 �[2J\n\nclj\n  (inc 1)" (unstyled (markdown/render source 60 theme))))))))
 
 (deftest unfinished-markdown-stays-readable
-  (is (= "**bold unfin" (markdown/render "**bold unfin" 40 true)))
-  (is (= "  (defn" (markdown/render "```\n(defn" 40 true)))
-  (is (= "" (markdown/render "" 40 true))))
+  (is (= "**bold unfin" (markdown/render "**bold unfin" 40 color)))
+  (is (= "  (defn" (markdown/render "```\n(defn" 40 color)))
+  (is (= "" (markdown/render "" 40 color))))
