@@ -79,7 +79,10 @@
       (dissoc entries (:id old))
       (throw (ex-info "There are 64 active jobs. Finish or stop one before starting another." {})))))
 
-(defn- start! [{:keys [background event! wake?]} label watch prepare]
+(defn start!
+  "Starts a job. prepare asks for permission on the calling thread, and returns the
+  function that runs in the background."
+  [{:keys [background event! wake?]} label watch prepare]
   (when permissions/*unattended*
     (throw (ex-info "Background work cannot outlive a timed turn. Run the command directly." {})))
   (let [{:keys [generation entries]} @background]

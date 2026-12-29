@@ -116,6 +116,9 @@ Memory keeps facts about each project on this computer: (memory) shows them, and
 :memory {:shared {:type :hindsight :server :name}}
 It then receives your prompts and the answers, but no tool results.
 :agents {:limit 8} sets how many agents can run at a time.
+Open chats can message each other: (peer/list) and (peer/send \"id\" \"text\"). They use the
+Agent2Agent protocol 1.0 on this computer only, so other A2A programs can send too, with
+the address and token in the peers folder beside the saved chats. :peers false turns it off.
 (file/view) shows the workspace with bounded previews of small files, samples
 of large files and up to four immediate subfolders. (file/view \"a\" \"b\") shows
 only the named files or folders. (file/lines path start end) reads a range.

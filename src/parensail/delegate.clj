@@ -64,7 +64,9 @@
 
 (defn- worktrees ^File [settings] (io/file (history/shared-directory settings) "worktrees"))
 
-(defn- started [pid]
+(defn started
+  "When a process started. With its number this tells it from a later one."
+  [pid]
   (-> (ProcessHandle/of pid) (.flatMap #(.startInstant (.info ^ProcessHandle %))) (.map str) (.orElse nil)))
 
 (defn- record! [folder {:keys [dir branch]} project]

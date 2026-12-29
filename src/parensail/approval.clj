@@ -40,6 +40,8 @@
     agent (str "Start an agent that " (if write? "writes on its own branch" "only reads") " · " model "\n" agent)
     add-dir (str "Let the agent also change files in " (pr-str add-dir) "?"
                  (when same-project? "\nIt is a worktree of this repository."))
+    (:list-peers action) "Show this agent the titles and directories of your other open chats?"
+    (:peer action) (str "Send this to the agent of chat " (subs (:peer action) 0 8) " in " (pr-str (:workspace action)) "?\n" (:message action))
     :else (pr-str action)))
 
 (defn panel [action]
