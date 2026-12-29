@@ -106,6 +106,7 @@
                           (concat ["/opt/homebrew/bin" "/usr/local/bin"] developer
                                   ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]))
    :language-server-directories ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]
+   :terminal {:request 0x20007471 :signals-stop? true}
    :locale "en_US.UTF-8"
    :shared-parent? #{"/Volumes"}
    :clipboard-image (fn [file] {:argv ["/usr/bin/osascript" "-l" "JavaScript" "-e" clipboard-script file]})

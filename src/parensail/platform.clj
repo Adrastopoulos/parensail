@@ -2,7 +2,8 @@
   "What depends on the operating system. Each system has one namespace with the
   same functions. The rest of the application calls only this one."
   (:require [parensail.platform.linux :as linux]
-            [parensail.platform.macos :as macos])
+            [parensail.platform.macos :as macos]
+            [parensail.platform.terminal :as terminal])
   (:import [java.lang ProcessHandle]))
 
 (def ^:private system
@@ -78,6 +79,12 @@
   person's own installations come first."
   []
   (:language-server-directories system))
+
+(defn leave-terminal!
+  "Makes the system refuse the terminal of the person to every program that this
+  process starts from now on. Calling it again changes nothing."
+  []
+  (terminal/leave! (:terminal system)))
 
 (defn locale
   "A UTF-8 locale that each installation has."
