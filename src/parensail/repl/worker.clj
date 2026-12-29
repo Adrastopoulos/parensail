@@ -85,7 +85,7 @@
   (loop []
     (let [[kind :as message] (try (.take queue) (catch InterruptedException _ nil))]
       (case kind
-        ("init" "eval" "install") message
+        ("init" "eval" "install" "extend") message
         "stop" (do (Thread/interrupted) (send! out lane "stopped" (idle?)) (recur))
         (recur)))))
 
@@ -127,6 +127,19 @@
       (let [sym (symbol op)]
         (intern (symbol (namespace sym)) (with-meta (symbol (name sym)) {:doc doc})
                 (host-function out op false))))))
+
+(defn- extend!
+  "Adds host functions of an updated application. A name that the session uses for
+  a namespace of its own stays with the session."
+  [out operations]
+  (doseq [[op doc] operations]
+    (let [sym (symbol op)
+          id (symbol (namespace sym))
+          known (find-ns id)]
+      (when (or (nil? known) (some #(::operation (meta @%)) (filter bound? (vals (ns-publics known)))))
+        (create-ns id)
+        (when-not known (binding [*ns* (the-ns 'user)] (alias id id)))
+        (intern id (with-meta (symbol (name sym)) {:doc doc}) (host-function out op false))))))
 
 (defn- send-image!
   "Sends a file in parts, because one message has a size limit."
@@ -179,8 +192,8 @@
       (main/repl :prompt (constantly nil)
                  :read (fn [_ _] (next-message! out lane))
                  :eval (fn [[kind code]]
-                         (if (= kind "install")
-                           (do (offer! out code) initialized)
+                         (if (#{"install" "extend"} kind)
+                           (do ((if (= kind "extend") extend! offer!) out code) initialized)
                            (let [value (load-string code)]
                              (if (= kind "init") initialized value))))
                  :print (fn [value]

@@ -16,7 +16,7 @@
        (throw (ex-info (str "Invalid command: " name) {})))
      ;; :idle replaces what a turn uses, and :setting-idle does with arguments.
      ;; :setting with arguments waits for the end of the turn.
-     (when-not (contains? #{nil :idle :setting-idle :setting} (:lane command))
+     (when-not (contains? #{nil :idle :setting-idle :setting :after} (:lane command))
        (throw (ex-info (str "Unknown execution policy for " name) {})))
      (when (contains? items name)
        (throw (ex-info (str "Duplicate command: " name) {})))

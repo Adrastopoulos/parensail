@@ -58,6 +58,7 @@
              budget)))
 
 (defn wake! [id] (try (call! :wake id) (finally (link/settle! @core))))
+(defn updated! [] (try (call! :updated) (finally (link/settle! @core))))
 (defn receive! [id] (try (call! :receive id) (finally (link/settle! @core))))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))
 (defn helpers! [] (call! :helpers))

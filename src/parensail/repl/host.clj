@@ -187,6 +187,16 @@
       (when (seq added) (exchange worker lane "install" added raise))
       (reset! offered functions))))
 
+(defn adopt!
+  "Gives a running worker the operations of an updated application. Its
+  definitions stay. Returns the worker to use from now on."
+  [worker operations]
+  (let [usages #(update-vals (or % {}) :usage)
+        known (usages (:operations worker))
+        added (into {} (remove (fn [[op usage]] (= usage (known op)))) (usages operations))]
+    (when (seq added) (exchange worker "agent" "extend" added raise))
+    (assoc worker :operations operations)))
+
 (defn evaluate
   "Runs code for the \"agent\" or the \"person\". Each can run one form at a time,
   beside the other. Returns the printed text. If the person's form ends with the

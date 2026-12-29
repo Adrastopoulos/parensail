@@ -95,6 +95,11 @@
      :uses (update-vals (group-by first uses) #(mapv second %))}))
 
 (def ^:private running (release (RT/baseLoader)))
+(defn files
+  "A delay of the source files of the running release by path."
+  []
+  running)
+
 (def ^:private application
   (delay (when-not running (throw (ex-info "This build has no packaged source." {})))
          (index @running)))

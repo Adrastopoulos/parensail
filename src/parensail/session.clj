@@ -479,8 +479,10 @@
     (throw failure)))
 
 (defn- open-in
+  "previous is a session whose conversation goes on in another one. kept is the
+  same session if everything that runs in it goes on, too."
   [{:keys [model connection resume save? workspace approve event! agents mcp read-only?
-           model-override effort-override fork source shown-workspace staged] :as settings} previous]
+           model-override effort-override fork source shown-workspace staged] :as settings} previous kept]
   (when (and fork (or resume (not save?)))
     (throw (ex-info "Fork requires saved history and a new session." {})))
   (let [mcp (mcp/enabled mcp)
@@ -491,48 +493,49 @@
         _ (when (:store previous) (history/check-storage! settings))
         _ (history/check-mount! settings (:workspace settings))
         branch (when fork (history/fork-state settings fork source))
-        dirs (atom [])
+        dirs (or (:dirs kept) (atom []))
         guidance (when connection (guidance/discover (assoc settings :dirs dirs)))
         settings (assoc settings :guidance (:instructions guidance) :rules (:rules guidance)
                         :executables (when-not read-only?
                                        (mapv #(sandbox/executable (:workspace settings) %) (:executables settings)))
                         :home (when-not read-only? (home/locate (:home-paths settings)))
                         ;; Opened with the first command, not with the session.
-                        :git (when-not read-only? (delay (git/open (:workspace settings)))))
-        paths (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings)))
+                        :git (if kept (:git settings) (when-not read-only? (delay (git/open (:workspace settings))))))
+        paths (or (:paths kept) (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings))))
         _ (doseq [path (concat @paths (:executables settings) (map second (:home settings)))]
             (history/check-mount! settings path)
             (policy/check! command-policy {:read path}))
-        navigation (when-not read-only? (code/open (assoc settings :paths paths :dirs dirs)))
+        navigation (if kept (:navigation kept) (when-not read-only? (code/open (assoc settings :paths paths :dirs dirs))))
         location (delay (git/location (:workspace settings)))
         project (delay (:project @location))
-        policy (permissions/policy (assoc settings :kept-grants
-                                          (when (and save? (not read-only?)) (grants/load-for settings @project))))
-        denied? {"agent" (volatile! false) "person" (volatile! false)}
-        clients (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!})
-        sources (atom [])
-        worker (atom nil)
+        policy (or (:policy kept)
+                   (permissions/policy (assoc settings :kept-grants
+                                              (when (and save? (not read-only?)) (grants/load-for settings @project)))))
+        denied? (or (:denied? kept) {"agent" (volatile! false) "person" (volatile! false)})
+        clients (or (:clients kept) (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!}))
+        sources (or (:web-results kept) (atom []))
+        worker (or (:worker kept) (atom nil))
         ;; A finished report remains when the session moves to another directory.
-        jobs (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref)))
-        background (when (and (:background? settings) (not read-only?)) (jobs/open))
+        jobs (or (:jobs kept) (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref))))
+        background (if kept (:background kept) (when (and (:background? settings) (not read-only?)) (jobs/open)))
         cancel-work! (fn [] (delegate/cancel! jobs) (when background (jobs/cancel! background false)))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         id (or (:id previous) (:id store) (str (random-uuid)))
         snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage])
                      (or branch (:snapshot store)))
-        closed? (volatile! false)
-        memory (when (and connection (:memory settings) (not read-only?))
-                 (try (memory/open {:settings settings :project @project :session-id id :clients clients :keep? (boolean store)
-                                    :messages (:messages snapshot)
-                                    :on-problem #(when-not @closed? (event! {:type :notice :text %}))})
+        closed? (or (:closed? kept) (volatile! false))
+        memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
+                                         (try (memory/open {:settings settings :project @project :session-id id :clients clients :keep? (boolean store)
+                                                            :messages (:messages snapshot)
+                                                            :on-problem #(when-not @closed? (event! {:type :notice :text %}))})
                       ;; A wrong setting must not leave the chat locked.
-                      (catch Exception e
-                        (.close ^Closeable clients)
-                        (when (and store (nil? previous)) (.close ^Closeable store))
-                        (throw e))))
-        owns-store? (atom (nil? previous))
+                                              (catch Exception e
+                                                (.close ^Closeable clients)
+                                                (when (and store (nil? previous)) (.close ^Closeable store))
+                                                (throw e)))))
+        owns-store? (or (:owns-store? kept) (atom (nil? previous)))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
-        attached {"agent" (atom []) "person" (atom [])}
+        attached (or (:attached kept) {"agent" (atom []) "person" (atom [])})
         attach! (fn [image]
                   (let [attached (attached *lane*)]
                     (when (>= (count @attached) attachment/request-limit)
@@ -560,11 +563,11 @@
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
             authorize! (partial permissions/authorize! policy
                                 (fn [action] (activity/during meter :approval #(approve action))))
-            state (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
-                               {:restarted? (boolean snapshot)}
-                               (when (and model-override (not= model-override (:model snapshot)))
-                                 {:model model-override :usage nil})
-                               (when effort-override {:effort effort-override})))
+            state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
+                                                 {:restarted? (boolean snapshot)}
+                                                 (when (and model-override (not= model-override (:model snapshot)))
+                                                   {:model model-override :usage nil})
+                                                 (when effort-override {:effort effort-override}))))
             ;; A person who writes a URL wants it read.
             authorize-typed! (fn [{:keys [GET]}]
                                (and GET (not= :ask (:mode @policy))
@@ -639,11 +642,12 @@
                                       (activity/during meter :approval
                                                        #(true? (approve (assoc action :operator? true)))))))
                      :search? (contains? operations "web/search")
-                     :typed (atom [])
+                     :typed (or (:typed kept) (atom [])) :closed? closed?
                      :sources (:sources guidance) :skills (:skills guidance) :due-rules (rules/watcher (:rules guidance))
                      :rules (update-vals (:rules guidance) #(if (:always? %) "Always" (:description %)))
                      :messages (:messages @state) :pending (:pending @state) :pending-images (:pending-images @state) :close! close!}
             session (self-describing session (:approve broker))]
+        (when kept (swap! worker #(some-> % (repl/adopt! (:operations session)))))
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when (or branch previous) (checkpoint! session {}))
@@ -654,10 +658,17 @@
                :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted?])
                                       :image-directory (:directory images)
                                       :workspace (:workspace settings) :id (:id session))))
-      (catch Exception e (close!) (throw e)))))
+      (catch Exception e (when-not kept (close!)) (throw e)))))
 
 (defn open-session [settings]
-  (open-in settings nil))
+  (open-in settings nil nil))
+
+(defn renew!
+  "The same open session in the code that is loaded now. The conversation, the
+  REPL, the permissions, connections and background work go on. Do not close the
+  old value: both share all of these."
+  [old settings]
+  (open-in (merge (:settings old) settings) old old))
 
 (defn move!
   "Called on the idle lane with workspace/change's validated, grant-free
@@ -667,7 +678,7 @@
         options (-> options
                     (dissoc :fork :resume :model-override :effort-override)
                     (assoc :ask (= mode :ask) :auto (= mode :auto) :full (= mode :full)))
-        next-session (open-in options old)]
+        next-session (open-in options old nil)]
     (when (= :off search) (swap! (:policy next-session) assoc :search :off))
     (reset! (:owns-store? old) false)
     (reset! (:owns-store? next-session) true)
