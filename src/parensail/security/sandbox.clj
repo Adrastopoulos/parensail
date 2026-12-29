@@ -1,6 +1,7 @@
 (ns parensail.security.sandbox
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.platform :as platform])
   (:import [java.io File IOException]
            [java.lang ProcessBuilder$Redirect]
            [java.nio.file Files LinkOption Path]))
@@ -28,7 +29,8 @@
     (.getPath root)))
 
 (defn- broad? [^Path path ^Path root]
-  (or (<= (.getNameCount path) (if (.startsWith path "/Volumes") 2 1))
+  (or (<= (.getNameCount path) 1)
+      (platform/shared-parent? (.getParent path))
       ;; Compare identity, not names: macOS firmlinks give one directory two paths.
       (some #(Files/isSameFile path %)
             (mapcat #(take-while some? (iterate Path/.getParent %)) [(home) root]))))
@@ -64,21 +66,6 @@
               (not (.isFile file)) (not (.canExecute file)))
       (throw (ex-info "Expected an executable file outside the workspace without colons." {})))
     real))
-
-(defn- developer-tools
-  "The platform's Git and Python. Their /usr/bin stubs need a developer service
-  unavailable to the sandbox."
-  []
-  ;; Every workspace shares this one lookup. Cancelling a status read must
-  ;; not cache InterruptedException in the delay, or poison future launches.
-  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/bin/xcode-select" "-p"])
-                       (.redirectError ProcessBuilder$Redirect/DISCARD)))]
-    (when (zero? (.exitValue (.join (.onExit proc))))
-      (let [root (str/trim (slurp (.getInputStream proc)))
-            python (io/file root "Library/Frameworks/Python3.framework/Versions/Current")]
-        {:bin (canonical (io/file root "usr/bin"))
-         :readable (cond-> [(canonical (io/file root "usr/bin/git"))]
-                     (.isDirectory python) (conj (canonical python)))}))))
 
 (defn- prepared-dependencies
   "The directory where the installer keeps libraries for offline Clojure commands."
@@ -134,9 +121,7 @@
 
 (def ^:private jdk (canonical (System/getProperty "java.home")))
 (def ^:private classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":")))
-(def ^:private developer (delay (developer-tools)))
-(def ^:private profile-source (slurp (io/resource "parensail/sandbox.sb")))
-(def ^:private protection (slurp (io/resource "parensail/protect.sb")))
+(def ^:private developer (delay (platform/developer-tools)))
 
 (defn- with-libraries
   "Access to the files that Clojure programs need, for the worker and project commands."
@@ -175,42 +160,19 @@
                          (map second home)
                          read-paths)
         writable (vec (when-not read-only? (concat dirs (:write linked) (mapcat :write other))))
-        ;; Executables are always literal grants, never directory subpaths.
-        readable-count (count readable)
-        files (concat readable executables)
         bins (concat [(str jdk "/bin")]
                      (when cli [(str cli "/bin")])
                      (some-> (:bin tools) list)
-                     ["/usr/bin" "/bin" "/usr/sbin" "/sbin" "/opt/homebrew/bin" "/usr/local/bin"]
+                     (platform/program-directories)
                      (when scratch
                        (keep (fn [[relative target]]
                                (cond (.isFile (io/file target)) (.getParent (io/file scratch relative))
                                      (.isDirectory (io/file target "bin")) (str (io/file scratch relative "bin"))))
                              home))
                      (map #(.getParent (io/file %)) executables))
-        grants (map-indexed (fn [i file]
-                              (format "(allow file-read* (%s (param \"READ%d\")))"
-                                      (if (and (< i readable-count) (.isDirectory (io/file file)))
-                                        "subpath" "literal") i))
-                            files)
-        profile (str profile-source (str/join "\n" grants)
-                     ;; Node loads its linked OpenSSL version's public config at startup.
-                     ;; Permit that file, not Homebrew's etc/ directory or adjacent keys.
-                     (when project-runtime? "\n(allow file-read* (regex #\"^/opt/homebrew/etc/openssl(@[0-9.]+)?/openssl\\.cnf$\"))")
-                     (when scratch "\n(allow file-read* file-write* (subpath (param \"SCRATCH\")))")
-                     (apply str (map #(format "\n(allow file-read* file-write* (subpath (param \"WRITE%d\")))" %)
-                                     (range (count writable))))
-                     (when (:socket git) "\n(allow network-outbound (literal (param \"SOCKET\")))")
-                     (when-not cleanup? protection)
-                     (apply str (map #(format "(deny file-write* (subpath (param \"GIT%d\")))" %) (range (count unnamed)))))
-        command (concat ["/usr/bin/sandbox-exec" "-D" (str "WORKSPACE=" root) "-D" (str "JDK=" jdk)
-                         "-D" (str "ACCESS=" (if read-only? "read" "write"))]
-                        (mapcat (fn [i dir] ["-D" (str "GIT" i "=" dir)]) (range) unnamed)
-                        (when scratch ["-D" (str "SCRATCH=" scratch)])
-                        (when (:socket git) ["-D" (str "SOCKET=" (:socket git))])
-                        (mapcat (fn [i file] ["-D" (str "WRITE" i "=" file)]) (range) writable)
-                        (mapcat (fn [i file] ["-D" (str "READ" i "=" file)]) (range) files)
-                        ["-p" profile "--"] argv)
+        command (platform/confined {:root root :read-only? read-only? :scratch scratch :write writable :read readable
+                                    :executables executables :jdk jdk :protected unnamed :protect-git? (not cleanup?)
+                                    :socket (:socket git) :project-runtime? project-runtime? :argv argv})
         builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file (or cwd root))))]
     (doto (.environment builder)
       .clear
@@ -221,7 +183,7 @@
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
       (.put "GIT_OPTIONAL_LOCKS" "0")
-      (.put "LANG" "en_US.UTF-8"))
+      (.put "LANG" (platform/locale)))
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
     (.putAll (.environment builder) (or (:env git) {}))
     builder))

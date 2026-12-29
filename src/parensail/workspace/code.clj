@@ -4,6 +4,7 @@
   process takes only addresses from it and reads their text in the sandbox."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.platform :as platform]
             [parensail.workspace.code.lsp :as lsp]
             [parensail.workspace.home :as home]
             [parensail.workspace.host :as host]
@@ -213,7 +214,7 @@
   "The file of a command, outside the directories that the agent can change."
   [{:keys [executables dirs workspace]} {:keys [command host] :as language} base]
   (let [wanted (first command)
-        standard ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]
+        standard (platform/language-server-directories)
         path (filter #(str/starts-with? % "/") (str/split (or (System/getenv "PATH") "") #":"))
         ;; A version manager's launcher, often first on the path, cannot work in the sandbox.
         folders (if host (concat path standard) (concat standard path))

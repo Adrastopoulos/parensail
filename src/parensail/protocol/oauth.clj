@@ -7,6 +7,7 @@
   :config, which is the :oauth map of the configuration."
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
+            [parensail.platform :as platform]
             [parensail.workspace.host :as host]
             [parensail.protocol.oauth.callback :as callback]
             [parensail.protocol.oauth.discovery :as discovery]
@@ -180,7 +181,7 @@
 
 (defn- open-browser! [url]
   ;; The person can also open the address from the notice.
-  (try (host/execute (host/command (System/getProperty "user.home") ["/usr/bin/open" url]) {} 10)
+  (try (host/execute (host/command (System/getProperty "user.home") (platform/open-url url)) {} 10)
        (catch clojure.lang.ExceptionInfo _ nil)))
 
 (defn- requested-scope [{:keys [scope]} challenge {:keys [resource-scopes scopes]}]

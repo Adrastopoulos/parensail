@@ -57,7 +57,7 @@
                     local? "Source from this workspace is running, as it was at launch. Later edits need a restart."
                     (= mode :source) "Source from a checkout outside this workspace is running. It does not load workspace edits."
                     :else "The packaging is unknown. Do not assume that workspace edits are loaded.")
-            :checks (str "Use project/run for ordinary checks. macOS cannot nest sandboxes: tests that launch a sandbox"
+            :checks (str "Use project/run for ordinary checks. Sandboxes cannot nest: tests that launch a sandbox"
                          " need a separate host run, never an automatic retry.")
             :reload? (boolean reload?)
             :reload (if reload?

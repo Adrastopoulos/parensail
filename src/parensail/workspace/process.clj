@@ -1,22 +1,26 @@
 (ns parensail.workspace.process
   "Lifetime of the REPL and commands started by this client. A JVM shutdown
   signal can bypass application finally blocks. Stop writers before cleanup."
-  (:require [parensail.security.sandbox :as sandbox])
+  (:require [parensail.platform :as platform]
+            [parensail.security.sandbox :as sandbox])
   (:import [java.io IOException]
            [java.lang ProcessBuilder$Redirect ProcessHandle]
            [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute]
            [java.util.concurrent TimeUnit]))
 
-(defn end-children!
-  "Kills what a process started, but not the process."
-  [^Process proc]
+(defn- end-descendants! [^ProcessHandle proc]
   (with-open [children (.descendants proc)]
     (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children)))))
 
+(defn end-children!
+  "Kills what a sandboxed program started, but not the program."
+  [proc]
+  (end-descendants! (platform/program proc)))
+
 (defn- stop! [^Process proc]
   (when (.isAlive proc)
-    (end-children! proc)
+    (end-descendants! (.toHandle proc))
     (.destroyForcibly proc)
     (-> (.onExit proc) (.completeOnTimeout nil 3 TimeUnit/SECONDS) .join)))
 
