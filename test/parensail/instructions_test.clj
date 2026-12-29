@@ -63,3 +63,25 @@
                 (is (str/includes? (:content (peek last-turn)) "lazy skill body")))
               (finally ((:close! s)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-call-whose-arguments-were-cut-off-runs-nothing-and-the-model-hears-of-it
+  (let [root (.toFile (Files/createTempDirectory "sail-cut" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "workspace") .mkdir)]
+    (try
+      (http/with-provider :anthropic-messages
+        [(http/sse {:type "content_block_start" :index 0 :content_block {:type "tool_use" :id "cut" :name "repl" :input {}}}
+                   {:type "content_block_delta" :index 0
+                    :delta {:type "input_json_delta" :partial_json "{\"title\":\"Write\",\"code\":\"(spit \\\"file\\\" 1)"}}
+                   {:type "message_delta" :delta {:stop_reason "tool_use"}}
+                   {:type "message_stop"})
+         (http/sse {:type "content_block_start" :index 0 :content_block {:type "text" :text "done"}}
+                   {:type "message_delta" :delta {:stop_reason "end_turn"}}
+                   {:type "message_stop"})]
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace workspace :full true :event! identity :model "test"})]
+            (try
+              (session/prompt! s "Write once")
+              (is (str/includes? (json/write-str (peek (get-in @requests [1 :body :messages]))) "Invalid tool call"))
+              (is (not (.exists (io/file workspace "file"))))
+              (finally ((:close! s)))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
