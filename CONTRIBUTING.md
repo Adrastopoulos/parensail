@@ -1,0 +1,43 @@
+# Contributing
+
+[AGENTS.md](AGENTS.md) explains the architecture, the guardrails and the Clojure conventions. They apply to people and agents.
+
+## Setup
+
+JDK 25 or newer and the Clojure CLI are required. `bin/parensail` runs the checkout, and `./install.sh` installs it.
+
+## Checks
+
+Run these before you commit:
+
+| Check | Command |
+|---|---|
+| Format | `clojure-lsp format` |
+| Lint | `clojure-lsp diagnostics --raw --diagnostics-level warning` |
+| Tests of some namespaces | `bin/test parensail.session.core-test parensail.turn-test` |
+| All tests | `bin/test` |
+
+## Tests
+
+- Run the tests of what you changed and of what calls it. Warnings of the linter count as failures.
+- Test what a user or another program can observe, at the strongest boundary that is practical. Do not test wording, private functions or wiring.
+- Include the failure: a process that ends, a file that is cut off, a server that does not answer, a person who stops the work.
+- Wait for a condition, not for a time. A test must pass on a busy computer.
+- Each test file runs in its own process, because tests replace global definitions.
+- Try a change of the interface in a real terminal. `parensail.emulator` in `test` sends keys to it and reads its cells.
+
+## Commits
+
+- Make one change in each commit, and keep unrelated cleanup out.
+- Write an imperative title of at most 72 characters that says what the user gets, for example `Continue a chat after the interface restarts`. Add a body if the reason is not obvious.
+- Rebase instead of merging.
+- If you cannot push to `main`, open a pull request. GitHub runs all tests and the installer.
+
+## Prose
+
+These rules apply to messages, help texts, docstrings, comments and commits.
+
+- Write short, complete sentences with common words. Put one fact in a sentence.
+- Use the same word for the same thing.
+- An error says what failed and why, and then what to do.
+- Leave out decoration, praise and claims that the code does not show.
