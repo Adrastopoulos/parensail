@@ -31,7 +31,8 @@
                                              ["web/search" "(web/search \"words\") finds sources"]]))]
                     (str ", but " (str/join ", " web)))
                   (when (contains? operations "host/run")
-                    (str "\nOutside the sandbox: (host/run \"shell line\") has the network and all files of the user. "
+                    (str "\nOutside the sandbox: (host/run \"shell line\") also starts in the working directory, and has the network and all files and programs of the user. "
+                         "sh lacks some of these programs, so one that it does not find can still be there. "
                          (cond (= mode :full) "It runs without a question."
                                unattended? "Nobody can answer now, so only granted commands run."
                                :else "The user confirms each line, so put the whole job in one, with the check of its result.")
