@@ -1,7 +1,6 @@
 (ns parensail.capabilities
   (:require [clojure.string :as str]
             [parensail.session.attachment :as attachment]
-            [parensail.workspace.commit :as commit]
             [parensail.workspace.git :as git]
             [parensail.workspace.host :as host]
             [parensail.protocol.mcp :as mcp]
@@ -82,17 +81,15 @@
                                 :invoke (fn [] @own-results)}))
       ops)))
 
-(defn operations [{:keys [mcp web commands approve writes] :as session}]
+(defn operations [{:keys [mcp web commands approve] :as session}]
   ;; This table is both the host allow-list and the source of the worker's bindings.
   (cond-> (sorted-map "project/run"
                       {:usage "(project/run command & args) runs offline in the sandbox, or in an added directory with a last argument {:dir path}. Clojure can use dependencies prepared by install.sh. Returns :exit, :out and :err."
                        :example "(project/run \"git\" \"log\" \"-3\")"
                        :invoke (fn [& args]
-                                 (commit/during writes (str/join " " (filter string? args))
-                                                (fn [] (host/watched session (filter string? args)
-                                                                     #(apply host/project (assoc session :progress! %1 :log %2) args)))))})
+                                 (host/watched session (filter string? args)
+                                               #(apply host/project (assoc session :progress! %1 :log %2) args)))})
     (:git session) (into (git/operations session))
-    (and (:git session) (:writes session)) (into (commit/operations session))
     (seq mcp) (into (mcp-operations session))
     web (into (web-operations session))
     web (assoc "web/read" {:example "(web/read \"https://example.org\")" :usage "(web/read url) raw GET: :status, response :headers, the HTML or other :body, and any :location"
@@ -105,4 +102,4 @@
                     "host/run" {:usage (str "(host/run \"yt-dlp URL -o ~/Downloads/clip.mp4 && ls -l ~/Downloads/clip.mp4\") runs a shell line"
                                             " outside the sandbox, (host/run \"make\" \"install\") exact arguments. For the network and for files"
                                             " outside the working directory. Returns :exit, :out and :err.")
-                                :invoke (fn [& args] (commit/during writes (str/join " " args) #(apply host/run session args)))})))
+                                :invoke (partial host/run session)})))
