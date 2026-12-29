@@ -601,7 +601,7 @@
   {"file/changes" {:usage "(file/changes) or (file/changes path) review this REPL’s helper writes"}
    "file/edit" {:usage "(file/edit path old new), (file/edit path [[old new] ...]) or (file/edit {path [[old new] ...] ...}) checks all matches before writing"}
    "file/image" {:usage "(file/image path) attaches a PNG, JPEG, GIF or WebP file to this result, so that you can see it"}
-   "file/lines" {:usage "(file/lines path first last) numbered lines, up to 100"}
+   "file/lines" {:usage "(file/lines path first last) numbered lines, up to 500"}
    "file/view" {:usage "(file/view) workspace overview. (file/view path ...) numbered file previews or visible entries of a folder. Use file/lines for more."}
    "file/write" {:usage "(file/write path text) replace or create a file"}
    "sh" {:usage "(sh \"git status | head\") runs a shell line, (sh \"git\" \"log\" \"-3\" :dir \"x\") exact arguments. Returns :exit, :out, :err."}
