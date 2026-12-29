@@ -24,12 +24,17 @@
     (throw (ex-info "Cannot create parensail.jar." {}))))
 
 (let [{:keys [jvm-opts main-opts]} (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run])
-      libraries (filter #(str/ends-with? % ".jar") (str/split (System/getProperty "java.class.path") #":"))
+      here (str (System/getProperty "user.dir") "/")
+      portable? (System/getProperty "parensail.portable")
+      libraries (for [path (str/split (System/getProperty "java.class.path") #":") :when (str/ends-with? path ".jar")]
+                  (cond-> path portable? (str/replace-first here "")))
       java (concat jvm-opts
-                   [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"
-                    "-cp" (str/join ":" (cons "parensail.jar" libraries)) "clojure.main"])
+                   (if portable?
+                     ["-Dparensail.deps=deps"]
+                     [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"])
+                   ["-cp" (str/join ":" (cons "parensail.jar" libraries)) "clojure.main"])
       write! (fn [file args] (spit file (str/join "\n" (map pr-str args))))]
-  (assert (every? #(.isAbsolute (io/file %)) libraries))
+  (assert (every? #(= (boolean portable?) (not (.isAbsolute (io/file %)))) libraries))
   (write! "launch.args" (concat java main-opts))
   (write! "trial.args" java))
 

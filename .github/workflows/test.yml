@@ -38,6 +38,8 @@ jobs:
           sh "$check"
       - name: Run tests with local endpoints
         run: bin/test
+      - name: Check that the public installer keeps a working version
+        run: sh test/install/check.sh
       - name: Install and exercise a separate project
         run: |
           ./install.sh
