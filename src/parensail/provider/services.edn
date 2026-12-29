@@ -1,0 +1,24 @@
+;; The model services that (setup) offers. Another entry needs no other code.
+;; :key-env    the variable in which people keep their key
+;; :key-page   where a person makes one
+;; :local?     a server on this computer, offered while it answers
+;; :list       the address of the model list below :base-url, if it is not /models
+;; :ranked?    the service sorts that list, so its first model is the default
+;; :check      an address that refuses a wrong key, where the model list does not
+;; :more       another address of a local server that tells what its models can do
+;; :sign-in    how the service lets any program sign a person in with their account.
+;;             Only for a service whose own documentation allows that.
+[{:id :anthropic :name "Anthropic" :protocol :anthropic-messages :base-url "https://api.anthropic.com/v1"
+  :key-env "ANTHROPIC_API_KEY" :key-page "https://platform.claude.com/settings/keys"}
+ {:id :openai :name "OpenAI" :protocol :openai-responses :base-url "https://api.openai.com/v1"
+  :key-env "OPENAI_API_KEY" :key-page "https://platform.openai.com/api-keys"}
+ ;; https://openrouter.ai/docs/guides/overview/auth/oauth
+ {:id :openrouter :name "OpenRouter" :protocol :openai-chat :base-url "https://openrouter.ai/api/v1"
+  :key-env "OPENROUTER_API_KEY" :key-page "https://openrouter.ai/settings/keys"
+  :list "/models?sort=top-weekly&supported_parameters=tools" :ranked? true :check "/key"
+  :sign-in {:authorization-endpoint "https://openrouter.ai/auth" :token-endpoint "https://openrouter.ai/api/v1/auth/keys"
+            :gives-key? true}}
+ {:id :ollama :name "Ollama" :protocol :openai-chat :base-url "http://localhost:11434/v1" :local? true
+  :more {:base-url "http://localhost:11434" :path "/api/show" :each :model}}
+ {:id :lm-studio :name "LM Studio" :protocol :openai-chat :base-url "http://localhost:1234/v1" :local? true
+  :more {:base-url "http://localhost:1234" :path "/api/v1/models"}}]
