@@ -25,13 +25,16 @@
   only the endpoint can count, so measured is an earlier request with its size as
   :chars and the :tokens that the endpoint reported. Without one, a token counts as
   two characters, which is less than text and code have. A fifth of the window stays
-  free for the reply, and for text that takes more tokens than the measured request."
+  free for the reply, and for text that takes more tokens than the measured request.
+  After a refusal, measured has the :window that the endpoint named, or :refused?."
   [window model measured]
-  (if window
-    (let [usable (quot (*' 4 window) 5)
-          {:keys [chars tokens]} (if (= model (:model measured)) measured {:chars 2 :tokens 1})]
-      (max 1 (quot (*' usable chars) tokens)))
-    default-capacity))
+  (let [{:keys [chars tokens refused?] :as measured} (when (= model (:model measured)) measured)
+        window (if (and window (:window measured)) (min window (:window measured)) (or window (:window measured)))
+        part #(max 1 (quot (*' 4 %1) (*' 5 %2)))]
+    (cond
+      refused? (min (part chars 1) (if window (*' 2 window) default-capacity))
+      window (part (*' window (or chars 2)) (or tokens 1))
+      :else default-capacity)))
 
 (defn view
   "What a request sends of a transcript, whose first message is the system prompt.

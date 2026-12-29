@@ -99,6 +99,33 @@
     (dotimes [_ 5] (complete nil request) (Thread/sleep 20))
     (is (= 1 @tries))))
 
+(deftest a-request-that-the-provider-refuses-as-too-long-is-cut-once-and-sent-again
+  ;; The first two are the answers of real endpoints.
+  (doseq [error [{:type "invalid_request_error" :message "prompt is too long: 30000 tokens > 20000 maximum"}
+                 {:type "invalid_request_error" :code "context_too_large" :message "Your input exceeds the context window of this model."}
+                 {:code "context_length_exceeded" :message "Too long."}]
+          again? [false true]]
+    (let [refuse (http/respond 400 {} (json/write-str {:error error}))
+          answer (http/sse {:choices [{:delta {:content "Fine."} :finish_reason "stop"}]} "[DONE]")
+          notices (atom [])]
+      (http/with-provider :openai-chat (concat (repeat 6 answer) [refuse (if again? refuse answer)])
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 1000000}
+                                         :interactive? true :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
+                sent #(:messages (:body (nth @requests %)))]
+            (try
+              (dotimes [n 6] (session/prompt! s (str "Question " n " " (.repeat "x" 2000))))
+              (if again?
+                (is (thrown? Exception (session/prompt! s "And now?")))
+                (do (session/prompt! s "And now?")
+                    (is (= "Fine." (:content (peek (:messages @(:state s))))))))
+              (is (= 8 (count @requests)))
+              (is (str/starts-with? (:content (second (sent 7))) "Parensail wrote this message"))
+              (is (= "And now?" (:content (peek (sent 7)))))
+              (is (< (context/size (sent 7)) (context/size (sent 6))))
+              (is (= 1 (count (filter #(str/includes? % "refused the request as too long") @notices))))
+              (finally ((:close! s))))))))))
+
 ;; A whole session
 
 (defn- notes? [{:keys [body]}]
