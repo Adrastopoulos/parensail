@@ -4,13 +4,16 @@
             [parensail.ui.terminal :as term]))
 
 (defn- agents []
-  (for [[id {:keys [model task write? done? requests doing]}] @(:jobs @client/current)]
-    (cond-> {:id (subs id 0 8) :agent model :task task :writes (boolean write?) :done (boolean done?) :step (or requests 0)}
-      doing (assoc :doing doing))))
+  (for [[id {:keys [model task write? state requests doing question]}] @(:jobs @client/current)]
+    (cond-> {:id id :agent model :task task :writes (boolean write?) :state state :step (or requests 0)}
+      doing (assoc :doing doing) question (assoc :question question))))
 
-(defn- line [{:keys [id label state outcome exit agent task writes done step doing]}]
+(defn- line [{:keys [id label state outcome exit agent task writes step doing question]}]
   (if agent
-    (str id "  " (if done "done" (str "step " step (when doing (str " · " doing))))
+    (str id "  " (case state
+                   :running (str "step " step (when doing (str " · " doing)))
+                   :asking (str "asks: " question)
+                   (name state))
          "  " (if writes "writes" "reads") "  " agent "\n    " (first (str/split-lines task)))
     (str id "  " (name (or outcome state)) (when exit (str " (exit " exit ")")) "  " label)))
 

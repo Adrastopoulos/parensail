@@ -27,7 +27,9 @@
     (cond-> (assoc item :content (subs content offset end))
       (< end (count content)) (assoc :next end))))
 
-(defn- select-text [messages selection offset]
+(defn select-text
+  "The last messages, those with a text, or one page of the message with a number."
+  [messages selection offset]
   (cond
     (and (nil? selection) (nil? offset)) (mapv #(clip % 0 1250) (latest messages 8))
     (and (pos-int? selection) (or (nil? offset) (nat-int? offset)))

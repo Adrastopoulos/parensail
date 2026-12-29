@@ -10,6 +10,16 @@
            [java.util.concurrent TimeUnit]
            [java.util.stream Stream]))
 
+(defn started
+  "When a process started. With its number this tells it from a later one."
+  [pid]
+  (-> (ProcessHandle/of pid) (.flatMap #(.startInstant (.info ^ProcessHandle %))) (.map str) (.orElse nil)))
+
+(defn explain
+  "An error in words for a reader."
+  [^Throwable e]
+  (or (when (instance? clojure.lang.ExceptionInfo e) (ex-message e)) (.getSimpleName (class e))))
+
 (defn- end-descendants! [^ProcessHandle proc]
   (with-open [children (.descendants proc)]
     (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children)))))
