@@ -32,6 +32,7 @@ jobs:
       - name: Check shell syntax
         run: |
           sh -n bin/parensail
+          sh -n bin/test
           sh -n install.sh
       - name: Lint
         run: clojure-lsp diagnostics --raw --diagnostics-level warning

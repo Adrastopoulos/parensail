@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/clojure
       - name: Run tests with local endpoints
-        run: clojure -Srepro -M:test
+        run: bin/test
       - name: Install and exercise a separate project
         run: |
           ./install.sh
