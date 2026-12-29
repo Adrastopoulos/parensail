@@ -57,6 +57,25 @@
                 (let [output (edn/read-string (:content (peek (get-in @requests [3 :body :messages]))))]
                   (is (= [7 "Result 714\n" "failed"] ((juxt :exit :out :state) output))))))))))))
 
+(deftest a-job-that-brings-nothing-for-a-long-time-says-so-and-wakes-the-chat
+  (let [wakes (atom 0)]
+    (with-redefs [jobs/silent-ms 1000]
+      (with-room {:event! #(when (and (= :job-ready (:type %)) (:wake? %)) (swap! wakes inc))}
+        (fn [s _ _]
+          (let [table (:background s)
+                start! #(:id (edn/read-string (session/evaluate! s (str "(job/start " (pr-str %) ")"))))
+                eventually (fn [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 20) (recur (dec n))))))
+                busy (start! "while :; do echo works; sleep 0.2; done")
+                hangs (start! "echo queued; sleep 600")
+                news (do (is (eventually #(jobs/news? table))) (jobs/news! table))]
+            (is (re-find (re-pattern (str "Command " hangs ".*has had no output")) news))
+            (is (not (str/includes? news busy)))
+            (is (pos? @wakes))
+            (is (eventually #(jobs/news? table)) "It says so again when that goes on.")
+            (jobs/stop! table hangs)
+            (Thread/sleep 2500)
+            (is (not (jobs/news? table)) "A stopped job says nothing.")))))))
+
 (deftest the-operator-can-read-pages-without-triggering-or-consuming-a-turn
   (with-room {}
     (fn [s _ ready]
