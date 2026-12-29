@@ -5,6 +5,7 @@
             [clojure.main :as main]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [parensail.platform.program :as program]
             [parensail.repl.files :as files]
             [parensail.repl.shell :as shell]
             [parensail.repl.wire :as wire]
@@ -96,10 +97,10 @@
   (if-let [{:keys [state]} *run*]
     (locking state
       (when-not (:open? @state) (throw (ended)))
-      (let [process (.start builder)]
+      (let [process (program/converse! builder)]
         (swap! state update :processes (fn [known] (conj (into #{} (filter #(.isAlive ^Process %)) known) process)))
         process))
-    (.start builder)))
+    (program/converse! builder)))
 
 (defn- go-on! []
   (when (Thread/interrupted) (throw (InterruptedException.)))

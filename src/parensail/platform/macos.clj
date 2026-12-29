@@ -1,19 +1,15 @@
 (ns parensail.platform.macos
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
-  (:import [java.lang ProcessBuilder$Redirect ProcessHandle]
-           [java.util.concurrent TimeUnit]))
+            [clojure.string :as str]
+            [parensail.platform.program :as program])
+  (:import [java.lang ProcessHandle]))
 
 (defn- developer-directory
   "The directory of Xcode or of the Command Line Tools, or nil without either."
   []
-  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/bin/xcode-select" "-p"])
-                       (.redirectError ProcessBuilder$Redirect/DISCARD)))]
-    (when-not (.waitFor proc 10 TimeUnit/SECONDS)
-      (.destroyForcibly proc)
-      (throw (ex-info "xcode-select -p did not answer within 10 seconds. Try it in a shell." {})))
-    (when (zero? (.exitValue proc))
-      (str/trim (slurp (.getInputStream proc))))))
+  (let [{:keys [exit out]} (or (program/ask! {:seconds 10} "/usr/bin/xcode-select" "-p")
+                               (throw (ex-info "xcode-select -p did not answer within 10 seconds. Try it in a shell." {})))]
+    (when (zero? exit) (str/trim out))))
 
 (defn- developer-tools
   "The platform's Git, Python, Swift and C compiler. Their /usr/bin stubs need a
@@ -87,10 +83,8 @@
   (and (str/starts-with? path "/usr/bin/") (nil? (developer-tools))))
 
 (defn- java-home []
-  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/libexec/java_home"])
-                       (.redirectError ProcessBuilder$Redirect/DISCARD)))
-        path (str/trim (slurp (.getInputStream proc)))]
-    (when (zero? (.waitFor proc)) path)))
+  (let [{:keys [exit out]} (program/ask! {:seconds 10} "/usr/libexec/java_home")]
+    (when (= 0 exit) (str/trim out))))
 
 (def functions
   {:check! (constantly nil)

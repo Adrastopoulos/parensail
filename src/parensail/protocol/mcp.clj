@@ -2,6 +2,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.platform.program :as program]
             [parensail.protocol.mcp.access :as access]
             [parensail.protocol.oauth.discovery :as discovery]
             [parensail.security.secrets :as secrets])
@@ -48,7 +49,7 @@
     (doto (.environment builder)
       .clear
       (.putAll (.getEnv params)))
-    (.start builder)))
+    (program/converse! builder)))
 
 (defn- stop-process [^Process process]
   (let [handles (with-open [descendants (.descendants process)]
