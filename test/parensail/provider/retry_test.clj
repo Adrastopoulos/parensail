@@ -1,6 +1,7 @@
 (ns parensail.provider.retry-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [parensail.provider :as provider]
             [parensail.provider.http :refer [complete error-of frame respond sse start! with-provider write!]]
             [parensail.provider.turns :refer [prompt protocols text-turn tool-turn]])
   (:import [java.time Instant ZoneOffset ZonedDateTime]
@@ -93,6 +94,16 @@
     (let [start (System/nanoTime)]
       (is (= [2 nil] (run [(refuse 429 "Retry-After" "1") answer] nil)))
       (is (<= 1000000000 (- (System/nanoTime) start))))))
+
+(deftest a-server-error-that-lasts-is-called-doubtful-once-while-the-tries-go-on
+  (with-redefs [provider/doubt-ms 0]
+    (doseq [[status told] [[503 1] [429 0]]]
+      (with-provider :openai-chat (concat (repeat 4 (refuse status)) [(apply sse (:openai-chat text-turn))])
+        (fn [connection requests]
+          (let [events (atom [])]
+            (is (= "It is 3." (:content (complete (patient connection 0) prompt :observe #(swap! events conj %)))))
+            (is (= 5 (count @requests)))
+            (is (= told (count (filter #(re-find #"may be permanent.*stop the turn" (str (:text %))) @events))) status)))))))
 
 (deftest a-stop-ends-the-wait
   (with-provider :openai-chat [(refuse 429 "Retry-After" "3600")]
