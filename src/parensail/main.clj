@@ -137,6 +137,8 @@ The agent resumes on completion. (jobs) lists jobs, (jobs \"id\") shows output a
 (tools) or evaluation loads it. Opening or resuming a session does not run it.
 :executables lists additional absolute or ~/ tool paths. Only the named files are
 readable, not siblings or private libraries. System commands take precedence.
+On macOS, swift, swiftc and clang work in the sandbox. Swift code with macros needs
+-disable-sandbox there, because sandboxes cannot nest. Packages can need host/run.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
 Parensail configuration directory). By default ~/.agents/skills is also searched;
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance

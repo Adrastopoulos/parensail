@@ -48,13 +48,13 @@
 
 (defn developer-tools
   "Git and other tools that are not in a directory for installed programs:
-  :bin, a directory for the search path, and :readable paths."
+  :directories for the search path, :readable paths, and variables in :env."
   []
   ((:developer-tools system)))
 
 (defn program-directories
-  "Where installed programs are, in the order of a search path. developer is the
-  directory of the developer tools, or nil."
+  "Where installed programs are, in the order of a search path. developer has the
+  directories of the developer tools."
   [developer]
   ((:program-directories system) developer))
 
