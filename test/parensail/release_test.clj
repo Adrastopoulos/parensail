@@ -39,6 +39,32 @@
                                           (release/problem nil (build "b" identity))
                                           (release/problem running (assoc (build "b" identity) :files (delay {})))])))))
 
+(deftest a-version-that-a-chat-uses-stays-installed-until-the-chat-ends
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "versions" (make-array FileAttribute 0))))
+        version (fn [name] (doto (io/file root "versions" name) .mkdirs))
+        installed (fn [name] (spit (io/file (version name) ".parensail-install") "jdk") (version name))
+        [_ used own current] (mapv installed ["unused" "used" "own" "current"])
+        left #(set (.list (io/file root "versions")))
+        chat (.start (ProcessBuilder. ^java.util.List
+                      [(str (System/getProperty "java.home") "/bin/java") "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
+                       (str "(require 'parensail.release) (#'parensail.release/hold! (java.io.File. " (pr-str (str used)) ")) (println :ready) (read-line)")]))
+        before (System/getProperty "user.dir")]
+    (try
+      (version "incomplete")
+      (Files/createSymbolicLink (.toPath (io/file root "app")) (.toPath ^java.io.File current) (make-array FileAttribute 0))
+      (is (some #{":ready"} (line-seq (io/reader (.getInputStream chat)))))
+      (System/setProperty "user.dir" (str own))
+      (release/remove-unused!)
+      (is (= #{"used" "own" "current" "incomplete"} (left)))
+      (.close (.getOutputStream chat))
+      (.waitFor chat)
+      (release/remove-unused!)
+      (is (= #{"own" "current" "incomplete"} (left)))
+      (finally (System/setProperty "user.dir" before)
+               (.destroyForcibly chat)
+               (Files/delete (.toPath (io/file root "app")))
+               (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest a-running-repl-gets-new-functions-and-keeps-its-definitions
   (let [dir (.getCanonicalFile (.toFile (Files/createTempDirectory "adopt" (make-array FileAttribute 0))))
         op (fn [value] {:usage "help" :invoke (constantly value)})

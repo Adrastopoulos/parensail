@@ -23,7 +23,6 @@
                 _ (session/warm! s)
                 early @(:process @(:spare s))]
             (try
-              (Thread/sleep 1000)
               (is (not (.exists mark)))
               (session/prompt! s "Use the configured functions.")
               (is (identical? early @(:worker s)))

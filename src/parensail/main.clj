@@ -8,6 +8,7 @@
             [parensail.image :as image]
             [parensail.session.media :as media]
             [parensail.provider :as provider]
+            [parensail.release :as release]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox]
             [parensail.server :as server]
@@ -250,6 +251,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         (image/close! live)
         (when render! (render! nil))))))
 
+(defn- terminal? []
+  (boolean (some-> (System/console) .isTerminal)))
+
 (defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
             (and image-files (or action eval))
@@ -265,7 +269,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         location (when-not (#{:help :models :acp} action) (workspace/start cwd (:directory opts)))
         config (config/settings (config/read-config (:config opts)) opts env)
         direct? (or eval (= action :repl))
-        tty? (boolean (some-> (System/console) .isTerminal))
+        tty? (terminal?)
         interactive? (and tty? (not prompt) (not eval))
         settings (assoc (merge {:memory true :mouse true} config opts location) :tty? tty? :global-resume? (not= action :acp)
                         :file-mentions? (and (not action) (boolean (or prompt tty?)))
@@ -315,6 +319,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
   (try
     (let [opts (parse args)
           restart (System/getProperty "parensail.resume")]
+      (release/remember!)
       (cond
         (= :help (:action opts)) (println usage)
         (= :reload (run (if (seq restart)
