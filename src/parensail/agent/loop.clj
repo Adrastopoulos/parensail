@@ -147,15 +147,25 @@
         [tools answers] (context/budgets session (if capacity (capacity size) context/default-capacity) messages)]
     (assoc (fit tools answers) :tool-budget tools :answer-budget answers)))
 
+(defn- hand-in
+  "The last request of a caller with a request limit. The model reports what it
+  has, because an error here would lose all of it."
+  [{:keys [complete on-request turn-limit functions operations]} {:keys [messages projection] :as state}]
+  (let [ask {:role "user" :content (str "You have used all " turn-limit " requests of this task. Call no tool. Report now what you found"
+                                        " or did, how you checked it, and what is still open.")}
+        _ (when on-request (on-request (dissoc projection :messages)))
+        {:keys [tool_calls content] :as reply} (complete (tool (or functions operations)) (conj (:messages projection) ask))]
+    (assoc state :done? true
+           :messages (conj messages ask (if (seq tool_calls)
+                                          {:role "assistant" :content (if (str/blank? content) "The request limit was reached before a report." content)}
+                                          reply)))))
+
 (defn step
   "One round: a model reply, then its tool calls. Returns the next state. It has
   :done? when the reply made no call and so ends the turn."
-  [{:keys [complete on-request checkpoint! turn-limit functions operations] :as session}
+  [{:keys [complete on-request checkpoint! functions operations] :as session}
    {:keys [messages projection requests] :as state}]
   (when (Thread/interrupted) (throw (InterruptedException.)))
-  ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
-  (when (and turn-limit (>= requests turn-limit))
-    (throw (ex-info "Agent reached its request budget." {:turn-limit turn-limit})))
   (when on-request (on-request (dissoc projection :messages)))
   (let [{:keys [tool_calls] :as reply} (complete (tool (or functions operations)) (:messages projection))
         answered (conj messages reply)]
@@ -170,12 +180,16 @@
           (assoc state :messages round :requests (inc requests)
                  :projection (project session round #(context/advance projection messages round %1 %2))))))))
 
-(defn turn [session history prompt]
+(defn turn
+  "Runs rounds until the model answers, or until :stop? tells after a round that
+  the turn has to wait for someone. An agent that asked a question does."
+  [{:keys [stop? turn-limit] :as session} history prompt]
   (let [start (conj history (merge {:role "user"} (attachment/content prompt)))]
     (loop [state {:messages start :requests 0 :projection (project session start #(context/project start %1 %2))}]
-      (if (:done? state)
-        (:messages state)
-        (recur (step session state))))))
+      (cond
+        (or (:done? state) (and stop? (stop?))) (:messages state)
+        (and turn-limit (>= (:requests state) turn-limit)) (recur (hand-in session state))
+        :else (recur (step session state))))))
 
 (defn run
   "One user turn after earlier messages. Returns the whole transcript, in which
