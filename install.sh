@@ -16,7 +16,7 @@ case $(uname -s) in
     Linux) platform=linux ;;
     *) echo 'Parensail runs on macOS and Linux.' >&2; exit 1 ;;
 esac
-sh "resources/parensail/platform/$platform/check.sh"
+sh "src/parensail/platform/$platform/check.sh"
 if [ -x "$root/clojure/bin/clojure" ]; then
     PATH=$root/clojure/bin:$PATH
     export PATH
@@ -56,13 +56,13 @@ trap 'exit 1' HUP INT TERM
 # report the commit of a repository around it.
 checkout() { git --no-optional-locks --git-dir=.git --work-tree=. "$@" 2>/dev/null; }
 if commit=$(checkout rev-parse --verify HEAD) &&
-    changes=$(checkout status --porcelain --untracked-files=all -- deps.edn src resources bin install install.sh); then
+    changes=$(checkout status --porcelain --untracked-files=all -- deps.edn src bin install install.sh); then
     revision="\"$commit${changes:+-dirty}\""
 else
     revision=nil
 fi
 
-cp -R src resources "$version/"
+cp -R src "$version/"
 if [ -d "$app/.cpcache" ] && cmp -s deps.edn "$app/deps.edn"; then
     # The same libraries need no new search. Keep the times, which show that.
     cp -Rp "$app/deps.edn" "$app/.cpcache" "$version/"
@@ -71,10 +71,10 @@ else
     cp deps.edn "$version/"
     resolved=
 fi
-mkdir "$version/bin" "$version/classes"
+mkdir -p "$version/bin" "$version/classes/parensail"
 install -m 755 bin/parensail "$version/bin/parensail"
 printf '{:revision %s :built-at "%s"}\n' "$revision" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    > "$version/resources/parensail/build.edn"
+    > "$version/classes/parensail/build.edn"
 
 # Installed clients may be launched by an editor without the shell PATH, so
 # keep where Clojure is.
@@ -86,7 +86,7 @@ export CLJ_JVM_OPTS
 if [ -z "$resolved" ]; then clojure -Srepro -P -M:test; fi
 clojure -Srepro -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 -J-Dclojure.compile.path=classes \
     "-J-Dparensail.clojure=$cli" -M:compile "$source/install/build.clj"
-rm -rf src resources classes clojure.jvm
+rm -rf src classes clojure.jvm
 
 jdk=$(cat .jdk)
 run_trial() {

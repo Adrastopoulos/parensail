@@ -11,10 +11,15 @@
 
 ;; Package the sources as data. As .clj files in the JAR they could load in place
 ;; of the compiled classes.
-(spit "resources/parensail/sources.edn" (pr-str ((requiring-resolve 'parensail.agent.introspection/snapshot) "src")))
+(spit "classes/parensail/sources.edn" (pr-str ((requiring-resolve 'parensail.agent.introspection/snapshot) "src")))
 
 ;; Without compression, because a launch reads it each time.
-(let [args ["--create" "--no-compress" "--file" "parensail.jar" "-C" "classes" "." "-C" "resources" "."]]
+(let [src (.toPath (io/file "src"))
+      data (for [file (file-seq (io/file "src"))
+                 :when (and (.isFile file) (not (str/ends-with? (str file) ".clj")))
+                 arg ["-C" "src" (str (.relativize src (.toPath file)))]]
+             arg)
+      args (into ["--create" "--no-compress" "--file" "parensail.jar" "-C" "classes" "."] data)]
   (when-not (zero? (.run ^ToolProvider (.get (ToolProvider/findFirst "jar")) ^PrintStream System/out ^PrintStream System/err (into-array String args)))
     (throw (ex-info "Cannot create parensail.jar." {}))))
 

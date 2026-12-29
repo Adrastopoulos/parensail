@@ -9,10 +9,10 @@ JDK 25 or newer and the Clojure CLI are required. `bin/parensail` runs the check
 Linux also needs Bubblewrap 0.8 or newer and an AppArmor profile for the sandbox, so Ubuntu 24.04 or Debian 13 or newer. This prints the one `sudo` command that adds what is missing, and nothing if the machine is ready:
 
 ```sh
-sh resources/parensail/platform/linux/check.sh
+sh src/parensail/platform/linux/check.sh
 ```
 
-Run it again after a change of `resources/parensail/platform/linux/apparmor`.
+Run it again after a change of `src/parensail/platform/linux/apparmor`.
 
 ## Checks
 
