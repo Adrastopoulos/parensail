@@ -20,6 +20,8 @@
             [parensail.setup :as setup]
             [parensail.session.core :as session]
             [parensail.session.sessions :as sessions]
+            [parensail.ui.glass :as glass]
+            [parensail.ui.overview :as overview]
             [parensail.ui.terminal :as term]
             [parensail.workspace.directory :as workspace]
             [parensail.workspace.suggestions :as suggestions])
@@ -49,10 +51,13 @@ cell and host permissions apply before it runs, as for any other action.
                         With --resume ID it is the next message of that chat.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
+  --chats               Show all open chats on one screen, those that wait for you first.
+                        A question is answered in its chat. q leaves
   --status              Say for scripts what each open chat does, in one line of JSON each.
                         state is idle, works, asks (it waits for you), silent (it does not
                         answer) or unknown (an older release), and quietSeconds is the
-                        time since its last sign of work
+                        time since its last sign of work. title, question and said name the
+                        chat, what it asks you and how its last answer begins
   --no-history          Keep this conversation in memory only
   --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h), with
                         persistent reasoning if the model has it
@@ -237,7 +242,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       nil opts
       ("--help" "-h") {:action :help}
       "--version" {:action :version}
-      ("--models" "--repl" "--sessions" "--status" "--acp" "--setup")
+      ("--models" "--repl" "--sessions" "--chats" "--status" "--acp" "--setup")
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
@@ -410,6 +415,10 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         :help (do (println usage) 0)
         :version (let [{:keys [version revision]} (runtime/info)]
                    (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
+                   0)
+        :chats (do (if (and (terminal?) (glass/able?))
+                     (overview/show! #(peers/conditions {}))
+                     (println (term/display (overview/text (peers/conditions {})))))
                    0)
         :status (do (run! #(println (json/write-str % :escape-slash false)) (peers/conditions {})) 0)
         (if (= :reload (run (if (seq restart)

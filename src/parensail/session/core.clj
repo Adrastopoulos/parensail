@@ -781,13 +781,24 @@
                              nil steps)]
     (throw failure)))
 
+(defn- opening
+  "The start of a text, for a screen that has one line for it."
+  [text]
+  (when-let [text (re-find #"(?s)\S.{0,300}" (str text))] (str/replace text #"[\s\p{C}]+" " ")))
+
 (defn- condition
-  "What a chat does now, for a program that watches it from outside."
-  [state meter signs background]
+  "What a chat does now, for a program that watches it from outside. :question is what
+  the person is asked, and :said the start of the last answer of a chat that rests."
+  [state meter signs background asking]
   (let [{:keys [running]} @meter
-        busy? (some? (:running-effort @state))]
-    {:state (cond (some #{:approval} running) "asks" busy? "works" :else "idle")
+        {:keys [messages] :as now} @state
+        busy? (some? (:running-effort now))
+        asks? (some #{:approval} running)]
+    {:state (cond asks? "asks" busy? "works" :else "idle")
      :step (when busy? ({:provider "model" :tool "cell"} (peek running)))
+     :title (history/title now)
+     :question (when asks? (opening @asking))
+     :said (when-not (or busy? asks?) (opening (:content (peek messages))))
      :quietSeconds (quot (- (System/nanoTime) @signs) 1000000000)
      :jobs (jobs/running background)}))
 
@@ -886,10 +897,13 @@
     (try
       (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
+            asking (or (:asking kept) (atom nil))
             authorize! (partial permissions/authorize! policy
                                 (fn [action]
-                                  (let [open? (atom true)]
-                                    (hooks/waits! hooks-run {:reason "question" :text (approval/question action)} #(deref open?))
+                                  (let [open? (atom true)
+                                        text (approval/question action)]
+                                    (reset! asking text)
+                                    (hooks/waits! hooks-run {:reason "question" :text text} #(deref open?))
                                     (try (activity/during meter :approval #(approve action))
                                          (finally (reset! open? false))))))
             state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
@@ -991,7 +1005,7 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :signs signs :condition #(condition state meter signs background) :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :signs signs :condition #(condition state meter signs background asking) :asking asking :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary
