@@ -37,6 +37,7 @@ jobs:
           sh -n bin/build
           sh -n bin/model
           sh -n site/install
+          sh -n examples/lasting-chat.sh
           sh -n src/parensail/platform/macos/check.sh
           sh -n src/parensail/platform/linux/check.sh
       - name: Lint
