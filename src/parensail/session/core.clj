@@ -430,6 +430,14 @@
   {:type :notice
    :text (str (when refused? "The provider refused the request as too long, so I sent a shorter one. ") "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
 
+(defn- tell-cut! [{:keys [event!]} model {:keys [too-often?] :as cut}]
+  (event! (shortened cut))
+  (when too-often?
+    (event! {:type :notice
+             :text (str "This was the fourth summary within 20 minutes. That is a fault: a request to " model " has too little room for this work."
+                        " I go on with quotes of what was said, and the model writes no summaries until this is over. If " model
+                        " takes more text, set :context-windows {" (pr-str model) " TOKENS} in config.edn. If not, choose a model with a larger window.")})))
+
 (defn- tell-unlisted!
   "Says once in a chat that nobody tells the window of its model."
   [{:keys [state event!]} model]
@@ -496,7 +504,7 @@
                       :context #(:context @state) :update! #(swap! state update :context %) :job compaction
                       :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
                       :notice? #(or (= background-news %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
-                      :on-cut #(event! (shortened %))
+                      :on-cut #(tell-cut! session model %)
                       :complete (cuttable session
                                           (complete (assoc request :until end :deadline (when persistent? end)
                                                            :meter (:meter session) :measured measured :observe observe
