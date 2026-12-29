@@ -8,6 +8,7 @@
             [parensail.agent.worktree :as worktree]
             [parensail.provider.http :as http]
             [parensail.repl.host :as repl]
+            [parensail.session.activity :as activity]
             [parensail.session.history :as history]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
@@ -45,6 +46,24 @@
   (session/open-session (merge {:workspace (str repo) :connection connection :model "main-model" :agents true :commands true
                                 :state-dir (str (state repo))
                                 :interactive? true :event! identity :approve (constantly true)} options)))
+
+(deftest the-tokens-of-helpers-count-apart-and-stay-with-the-chat
+  (with-repository
+    (fn [_ repo]
+      (let [usage {:choices [] :usage {:prompt_tokens 1000 :completion_tokens 10}}
+            helper-answer (http/sse {:choices [{:delta {:content "Read."} :finish_reason "stop"}]} usage "[DONE]")]
+        (http/with-provider :openai-chat [(cell "(agent/await (agent/spawn {:task \"Read it.\" :model \"claude-opus-5-6\"}))") helper-answer (answer "Done.")]
+          (fn [connection _]
+            (let [s (open repo connection {:save? true})
+                  helpers #(:helpers (activity/snapshot (:meter %)))
+                  spent {:requests 1 :reports 1 :input 1000 :output 10 :cost 4200 :priced 1}]
+              (try ((:prompt! s) "Ask a helper.")
+                   (is (= spent (helpers s)))
+                   (is (nil? (:input (activity/snapshot (:meter s)))))
+                   (finally ((:close! s))))
+              (let [again (open repo connection {:save? true :resume (:id s)})]
+                (try (is (= spent (helpers again)))
+                     (finally ((:close! again))))))))))))
 
 (deftest a-writer-commits-on-its-own-branch-and-the-main-agent-merges-it
   (with-repository

@@ -17,6 +17,7 @@
             [parensail.agent.worktree :as worktree]
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
+            [parensail.session.activity :as activity]
             [parensail.session.history :as history]
             [parensail.session.ledger :as ledger]
             [parensail.session.transcript :as transcript]
@@ -43,7 +44,7 @@
   "Runs one turn after history and returns its :messages, and the :context that the
   next turn needs to send the same start. The loop runs in the core as released, so
   a live change to the main agent's loop cannot influence its reviewers."
-  [{:keys [connection guidance rules] :as settings}
+  [{:keys [connection guidance rules meter] :as settings}
    {:keys [model effort task workspace operations read-only? note requests history prepare context progress! checkpoint! steer! stop?]
     :or {history [] prepare identity progress! (constantly nil)} :as options}]
   (with-open [^Closeable worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
@@ -53,12 +54,14 @@
           notes (atom nil)
           now #(assoc @held :measured @measured)
           complete (fn [options]
-                     (let [complete (provider/completer (merge {:connection connection :model model :effort effort :emit (constantly nil)} options))]
+                     (let [complete (activity/beside meter [:helpers]
+                                                     #(provider/completer (merge {:connection connection :model model :effort effort
+                                                                                  :emit (constantly nil) :observe %} options)))]
                        (fn [tool messages] (complete tool (prepare messages)))))
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    ;; Only an agent's own transcript keeps its start.
-                   :context (when checkpoint! (select-keys context [:start :told]))
+                   :context (when checkpoint! (select-keys context [:start :told :cut]))
                    :on-request (fn [{:keys [start told]}]
                                  (when start (swap! held assoc :start start :told (when (not= start told) told)))
                                  (progress! nil))
