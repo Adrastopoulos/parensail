@@ -173,6 +173,16 @@
           problem (term/error! ui problem)
           :else (term/message! ui (str "→  " result)))))
 
+(defn- send-now!
+  "Sends a draft, if there is one, and all messages that wait. They end the reply
+  that the model is writing."
+  [{:keys [ui] :as app} line]
+  (when-not (str/blank? line)
+    (term/echo! ui line)
+    (interaction/enqueue! app line :steer #(client/prompt! line)))
+  (interaction/send-now! app)
+  true)
+
 (defn shortcut!
   "Handles one named key action. Returns true, or text for an empty draft."
   [action]
@@ -186,6 +196,7 @@
         (= action :escape) (let [unsent (interaction/dequeue! app)]
                              (interaction/end-turn! app)
                              unsent)
+        (and (not direct?) (vector? action)) (send-now! app (second action))
         (not direct?)
         (case action
           :chat? true
@@ -217,7 +228,8 @@
   (cond
     (nil? input) :exit
     (= input ::term/interrupt) (interaction/end-turn! app)
-    (str/blank? input) nil
+    ;; For a terminal that does not tell Ctrl+Enter from Enter.
+    (str/blank? input) (interaction/send-now! app)
     :else (submit-line! app input)))
 
 (defn- lazy-options [load!]

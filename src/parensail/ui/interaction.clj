@@ -145,6 +145,8 @@
   [{:keys [^ThreadPoolExecutor runner]}]
   (sort (.toArray (.getQueue runner))))
 
+(declare enqueue!)
+
 (defn- tell-waiting!
   "Tells the core whether a message waits for the turn. A cell that runs then goes
   on in the background, and the turn takes the message."
@@ -193,6 +195,19 @@
     (when (.remove (.getQueue runner) item)
       (tell-waiting! app)
       (if (= :follow-up (:kind item)) (str "(queue " (commands/quoted (:label item)) ")") (:label item)))))
+
+(defn send-now!
+  "Sends the messages that wait to the turn that runs, without waiting for the
+  end of what the model writes. Queued turns become messages too."
+  [{:keys [ui ^ThreadPoolExecutor runner] :as app}]
+  (let [waiting (vec (take-while #(not= :command (:kind %)) (queue app)))]
+    (doseq [{:keys [kind label] :as item} waiting
+            :when (and (= :follow-up kind) (.remove (.getQueue runner) item))]
+      (term/echo! ui label)
+      (enqueue! app label :steer #(client/prompt! label)))
+    (when (some #(#{:steer :follow-up} (:kind %)) waiting)
+      (client/tell! :now))
+    nil))
 
 (defn busy? [{:keys [^ThreadPoolExecutor runner]}]
   (or (pos? (.getActiveCount runner)) (not (.isEmpty (.getQueue runner)))))

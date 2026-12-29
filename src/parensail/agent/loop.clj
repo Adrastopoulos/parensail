@@ -167,16 +167,39 @@
                                           {:role "assistant" :content (if (str/blank? content) "The request limit was reached before a report." content)}
                                           reply)))))
 
+(defn- after-cut
+  "The state after the person ended a reply to send a message. What the model had
+  written stays, because the message can be about it."
+  [{:keys [steer! checkpoint!]} {:keys [messages] :as state} partial]
+  (if-let [input (when steer! (steer!))]
+    (let [round (cond-> messages
+                  (not (str/blank? partial)) (conj {:role "assistant" :content partial})
+                  true (conj (merge {:role "user"} (attachment/content input))))]
+      (when checkpoint! (checkpoint! round))
+      (assoc state :messages round))
+    ;; The person took the message back. Ask again.
+    state))
+
+(defn- answered
+  "The state with the :reply of the model, or with the text that it wrote before the
+  person :cut-off it."
+  [session state]
+  (try (send! session state nil)
+       (catch clojure.lang.ExceptionInfo e
+         (if (:redirected (ex-data e)) (assoc state :cut-off (str (:partial (ex-data e)))) (throw e)))))
+
 (defn step
   "One round: a model reply, then its tool calls. Returns the next state. It has
   :done? when the reply made no call and so ends the turn."
   [{:keys [checkpoint!] :as session} state]
   (when (Thread/interrupted) (throw (InterruptedException.)))
-  (let [{:keys [messages requests] {:keys [tool_calls] :as reply} :reply :as state} (send! session state nil)
-        answered (conj messages reply)]
-    (if-not (seq tool_calls)
-      (assoc state :messages answered :done? true)
-      (let [round (tools session answered tool_calls)]
+  (let [{:keys [messages requests cut-off] {:keys [tool_calls] :as reply} :reply :as state} (answered session state)
+        replied (conj messages reply)]
+    (cond
+      cut-off (after-cut session (dissoc state :cut-off) cut-off)
+      (empty? tool_calls) (assoc state :messages replied :done? true)
+      :else
+      (let [round (tools session replied tool_calls)]
         (when checkpoint! (checkpoint! round))
         ;; `tools` appends a user correction instead of leaving the last tool
         ;; at the tail when steering won. Never finish over that correction.

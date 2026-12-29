@@ -117,7 +117,12 @@
            #(when (zero? (.length buf))
               (let [message (shortcut! :dequeue)]
                 (when (string? message) (.write buf ^String message)))))
-    (bind! keys ["\021" "\033[13;5u" "\033[27;5;13~"]
+    (bind! keys ["\033[13;5u" "\033[27;5;13~"]
+           #(let [line (str buf)]
+              (when (and (or (str/blank? line) (= :message (first (commands/parse line))))
+                         (true? (shortcut! [:send-now line])))
+                (.clear buf))))
+    (bind! keys ["\021"]
            #(let [line (str buf)]
               (when (and (not (str/blank? line)) (= :message (first (commands/parse line)))
                          (true? (shortcut! :chat?)))
