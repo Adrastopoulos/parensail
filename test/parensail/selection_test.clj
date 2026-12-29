@@ -123,6 +123,7 @@
           (is (some? @(:inspector ui)))
           (send! "\033")
           (is (await! #(nil? @(:inspector ui))))
+          (is (await! #(not (str/includes? (shown app) "clj  (+ 1 2)"))) "the transcript is back in its place")
           (is (empty? @unhandled))
           (send! (drag (at app "transcript") (right (at app "transcript") 4)))
           (is (await! #(= ["trans"] (highlighted app))))
