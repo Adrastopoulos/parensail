@@ -61,12 +61,16 @@
         (doseq [cell (history/round-cells tool_calls (take-while #(= "tool" (:role %)) (subvec messages (inc i))))]
           (term/work! ui :step (views/step (update cell :title #(or % "REPL")))))))))
 
-(defn- resume-info [ui {:keys [id state]}]
+(defn- resume-info [ui {:keys [id state settings]}]
   (let [{:keys [messages pending interrupted?]} @state
         latest (rseq messages)
         request (when interrupted? (or pending (some #(when (= "user" (:role %)) (:content %)) latest)))]
     (restore-screen! ui messages)
     (term/note! ui (str "Resumed " (subs id 0 8) " · fresh REPL" (when interrupted? " · interrupted")))
+    (when-let [before (:worked-in @state)]
+      (when-not (= before (:workspace settings))
+        (let [path (ribbon/path before)]
+          (term/note! ui (str "This chat worked in " path " before. (cd " (pr-str path) ") goes back there.")))))
     (when request (term/trace! ui "  Unfinished  " request))))
 
 (defn- load-session!

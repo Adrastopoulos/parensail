@@ -428,7 +428,8 @@
   session; :latest, an ID, or the start of an ID resumes one from the same
   workspace. With :global-resume? an ID can be from any workspace. That session
   stays in its store, and later saves record this workspace as its directory.
-  :snapshot holds the last complete save of a resumed session. The error for a
+  :snapshot holds the last complete save of a resumed session, and :worked-in the
+  directory that this save names, as text for a person. The error for a
   session that does not exist has :not-found in its data."
   ^Closeable [{:keys [workspace] :as settings} selector]
   (let [{:keys [id ^File file]} (if selector
@@ -444,11 +445,12 @@
         (not (.exists lock-path)) (recover id file))
       (let [lock (lock! lock-path id)]
         (try
-          (let [{:keys [snapshot end]} (if selector (recover id file) {:end 0})]
+          (let [{:keys [snapshot end state]} (if selector (recover id file) {:end 0})]
             (when selector (private-store! dir))
             (run! private-file! [lock-path file])
-            (->Session id (.getPath (canonical workspace)) snapshot file (RandomAccessFile. file "rw") lock-path lock
-                       (volatile! {:messages (:messages snapshot) :context (:context snapshot) :end end})))
+            (assoc (->Session id (.getPath (canonical workspace)) snapshot file (RandomAccessFile. file "rw") lock-path lock
+                              (volatile! {:messages (:messages snapshot) :context (:context snapshot) :end end}))
+                   :worked-in (:workspace state)))
           (catch Throwable e (unlock! lock-path lock) (throw e))))
       (catch IOException e
         (throw (storage-error e))))))
