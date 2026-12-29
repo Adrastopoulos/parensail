@@ -298,13 +298,15 @@
       (seq images) (assoc :images images))))
 
 (def ^:private default-wait 10000)
+(def ^:private longest-wait 600000)
+(def ^:private short-wait "Such a wait does not look for news. It is over soon." 30000)
 
 (defn- wait-limit
   "How long a turn waits for a cell, in milliseconds. Without a limit where no
   later turn could tell the model the result."
   [{:keys [wakes?]} ms]
   (when (and wakes? (not permissions/*unattended*))
-    (if (int? ms) (max 250 (min 30000 ms)) default-wait)))
+    (if (int? ms) (max 250 (min longest-wait ms)) default-wait)))
 
 (def ^:private quiet-ms
   "How long a cell can show no sign of work where nobody could stop it."
@@ -367,7 +369,7 @@
         (binding [*cell* cell]
           (jobs/run-cell! background
                           {:id id :kind :cell :label label :output log :progress #(some-> @(:command cell) (output/ending 2000))
-                           :ms (wait-limit session ms) :quiet-left (quiet-left session cell log)
+                           :ms (wait-limit session ms) :patient? (and ms (< short-wait ms)) :quiet-left (quiet-left session cell log)
                            :paused #(paused cell)
                            :away! #(vreset! (:away? cell) true)
                            :ending #(ending % log)}
