@@ -138,7 +138,8 @@ readable, not siblings or private libraries. System commands take precedence.
 Global AGENTS.md and skills/NAME/SKILL.md live in :guidance-dir (defaults to the
 Parensail configuration directory). By default ~/.agents/skills is also searched;
 setting :guidance-dir explicitly replaces both user locations. Workspace guidance
-lives in AGENTS.md and .agents/skills/NAME/SKILL.md. Subdirectory guidance and
+lives in AGENTS.md and .agents/skills/NAME/SKILL.md. In a subdirectory of a
+repository, AGENTS.md of the directories above also applies. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
 Rules live in rules/NAME.md alongside skills. (rules) lists them. YAML front matter:
 alwaysApply: true adds instructions, description lists a rule for (rule/load name),
