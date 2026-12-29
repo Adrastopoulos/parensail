@@ -15,6 +15,7 @@
             [parensail.protocol.link :as link]
             [parensail.main :as main]
             [parensail.session.media :as media]
+            [parensail.setup :as setup]
             [support.pictures :refer [base64 huge-png picture]]
             [support.http :as http]
             [parensail.server :as server]
@@ -377,3 +378,26 @@
             (is (= ["TASK_STATE_COMPLETED" "Went on."] ((juxt :state :answer) @ended)))
             (let [turns (map #(:content (last (get-in % [:body :messages]))) (prompts @all-requests))]
               (is (= [false true] (map #(str/includes? (str %) "check what is already done") turns))))))))))
+
+(deftest the-first-message-from-the-command-line-is-sent-once-and-as-text
+  (with-files
+    (fn [_ settings]
+      (with-app (assoc settings :message "(+ 1 2) is a form. Explain it.") [:crash (answer "Went on.") (answer "Second answer.")]
+        (fn [type! shows? all-requests]
+          (is (shows? "Went on."))
+          (type! "And now?")
+          (is (shows? "Second answer."))
+          (let [messages (get-in (last (prompts @all-requests)) [:body :messages])]
+            (is (= 1 (count (filter #(= "(+ 1 2) is a form. Explain it." (:content %)) messages))))
+            (is (str/starts-with? (:content (last messages)) "And now?"))))))))
+
+(deftest a-chat-with-a-first-message-needs-the-message-a-terminal-and-no-budget
+  (let [run (fn [terminal? & args]
+              (with-redefs-fn {#'main/terminal? (constantly terminal?)
+                               #'main/work (fn [opts] (select-keys opts [:chat :prompt :resume]))
+                               #'setup/needed? (constantly false)}
+                #(#'main/run (#'main/parse args))))]
+    (is (= {:chat true :prompt "Fix it" :resume "abc"} (run true "--chat" "--resume" "abc" "Fix" "it")))
+    (is (thrown-with-msg? Exception #"Expected a prompt" (run true "--chat")))
+    (is (thrown-with-msg? Exception #"needs a terminal" (run false "--chat" "Fix it")))
+    (is (thrown-with-msg? Exception #"Incompatible" (run true "--chat" "--persist" "1h" "Fix it")))))

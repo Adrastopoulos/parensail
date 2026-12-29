@@ -635,7 +635,7 @@
         base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "")
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
-              :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome]) :mouse? (:mouse settings))}
+              :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}
         live (image/open settings (wiring server base))
         app (assoc base :image live)
         post (when-not (or (= :repl (:action settings)) (:read-only? settings) (:budget settings) (false? (:peers settings)))

@@ -209,6 +209,9 @@
           :effort (do (call! (context app) "effort" ["cycle"]) (term/refresh! ui))
           nil)))))
 
+(defn- send! [app text]
+  (interaction/enqueue! app text :steer #(client/prompt! text)))
+
 (defn- submit-line! [{:keys [ui direct?] :as app} input]
   (let [[kind line] (commands/parse input)
         form? (or direct? (= :form kind))
@@ -223,7 +226,7 @@
                 ;; The next line belongs to the session that this one opens.
                 (when (#{:idle :setting-idle} (:lane command)) @done))
       form? (interaction/form! app #(evaluate! app line))
-      :else (interaction/enqueue! app input :steer #(client/prompt! input)))
+      :else (send! app input))
     nil))
 
 (defn submit!
@@ -342,7 +345,7 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? colors draft attachments note again? resume welcome] :as options}]
+  [{:keys [action inline? mouse? colors draft attachments note again? resume welcome message] :as options}]
   (let [direct? (= :repl action)
         terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
@@ -371,6 +374,10 @@
     (when note (term/note! ui note))
     (when new? (term/prose! ui (:note welcome)))
     (when (seq draft) (.write (.getBuffer (:input ui)) ^String draft))
+    ;; Text from the command line is always for the model, also when it starts with (.
+    (when (and message (not again?))
+      (term/echo! ui message)
+      (send! opened message))
     (doto (Thread. ^Runnable #(read-loop opened) "console") .start)
     nil))
 
