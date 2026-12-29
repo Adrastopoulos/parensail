@@ -288,6 +288,6 @@
         start (or (:start context) now)]
     (turn (assoc session :facts now :start start)
           (into [{:role "system" :content (:system start)}] messages)
-          (with-notes prompt [(when (and restarted? (bindings-lost? messages)) fresh-repl)
+          (with-notes prompt [(when (and restarted? (bindings-lost? messages)) (str fresh-repl " Look whether your files in $TMPDIR are still there."))
                               (when interrupted? "The previous task was interrupted. Its actions may have partially completed.")
                               (changes (or (:told context) start) now)]))))
