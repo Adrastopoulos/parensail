@@ -154,6 +154,9 @@ cell once, so the model reads the rule before acting.
 function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
 Return a reason to refuse an action, or nil. This checks command helpers and
 workspace grants, not arbitrary code. Full access is not a sandbox.
+For a command it also gets :programs, what the line would run, also inside pipes, $(…)
+and sh -c: [{:program \"git\" :args [\"push\"] :env {}}]. Judge these, not the words of the
+line. :unclear? true means that a program can be missing, such as the one of $NAME.
 At 70% of the model's context window, the model writes a summary in the background.
 It then replaces the older messages between two turns, or at 80% of the window. Your
 own words stay beside it as quotes. The window comes from :context-windows or the
