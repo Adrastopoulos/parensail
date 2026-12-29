@@ -8,7 +8,19 @@
         com.fifesoft/rsyntaxtextarea    {:mvn/version "4.1.0"}
         org.jline/jline-reader          {:mvn/version "4.7.1"}
         org.jline/jline-terminal-ffm    {:mvn/version "4.7.1"}
-        io.modelcontextprotocol.sdk/mcp {:mvn/version "2.2.1"}}
+        io.modelcontextprotocol.sdk/mcp {:mvn/version "2.2.1"}
+        ;; Loaded with the first message between chats. It needs no container, and the
+        ;; excluded libraries have only annotations and types that nothing here loads.
+        org.a2aproject.sdk/a2a-java-sdk-transport-jsonrpc
+        {:mvn/version "1.6.0.Final"
+         :exclusions [jakarta.annotation/jakarta.annotation-api jakarta.el/jakarta.el-api jakarta.enterprise/jakarta.enterprise.lang-model
+                      jakarta.interceptor/jakarta.interceptor-api com.google.code.findbugs/jsr305
+                      com.google.errorprone/error_prone_annotations org.jspecify/jspecify]}
+        org.a2aproject.sdk/a2a-java-sdk-client-transport-jsonrpc
+        {:mvn/version "1.6.0.Final"
+         :exclusions [jakarta.annotation/jakarta.annotation-api jakarta.el/jakarta.el-api jakarta.enterprise/jakarta.enterprise.lang-model
+                      jakarta.interceptor/jakarta.interceptor-api com.google.code.findbugs/jsr305
+                      com.google.errorprone/error_prone_annotations org.jspecify/jspecify]}}
  :aliases
  {:compile {:extra-paths ["classes"]}
   :compiled {:extra-paths ["target/classes"]}

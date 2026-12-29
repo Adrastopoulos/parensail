@@ -73,7 +73,8 @@
     (media/persist! images (image-messages (merge @state changes)))
     (when store (history/save! store (assoc (merge @state changes) :workspace (:workspace settings)
                                             :activity (activity/snapshot meter))))
-    (swap! state merge changes)))
+    (swap! state merge changes))
+  (when (:messages changes) (some-> (:post settings) a2a/heard!)))
 
 (defn set-model! [session model]
   (when-not (and (string? model) (not (str/blank? model))) (throw (ex-info "Supply a model ID." {})))
@@ -572,18 +573,21 @@
 
 (defn receive!
   "Runs on the regular turn lane. Works on one message of another agent, whose
-  sender gets the final answer."
-  [{:keys [settings event! state] :as session} id]
+  sender gets the final answer. fallen? tells whether the interface that started
+  this has crashed. Then the person did not stop anything, and another turn goes on."
+  [{:keys [settings event! state] :as session} id fallen?]
   (when-let [post (:post settings)]
-    (when-let [message (a2a/claim! post id)]
-      (event! {:type :notice :text (str "Message from " (if-let [from (:from message)] (str "chat " (subs from 0 8)) "another program")
-                                        " · " (clipped (:text message)))})
+    (when-let [{:keys [caller messages] :as task} (a2a/claim! post id)]
+      (event! {:type :notice :text (str "Message from " (if (parse-uuid caller) (str "chat " (subs caller 0 8)) caller)
+                                        " · " (clipped (:text (peek messages))))})
       (try
-        (prompt! session (a2a/notification message))
-        (a2a/finish! post id :completed (:content (peek (:messages @state))))
-        (finally
-          ;; After an answer this changes nothing.
-          (a2a/finish! post id :failed "The turn ended without an answer."))))))
+        (prompt! session (a2a/notification task))
+        (a2a/finish-turn! post id :completed (:content (peek (:messages @state))))
+        (catch Throwable e
+          (if (fallen?)
+            (do (a2a/give-back! post id) (event! {:type :peer-message :id id}))
+            (a2a/finish-turn! post id :failed "The turn ended without an answer."))
+          (throw e))))))
 
 (def ^:private worker-functions
   "Functions that a worker defines itself, without a request to the host."

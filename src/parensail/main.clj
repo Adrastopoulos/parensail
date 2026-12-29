@@ -117,8 +117,11 @@ Memory keeps facts about each project on this computer: (memory) shows them, and
 It then receives your prompts and the answers, but no tool results.
 :agents {:limit 8} sets how many agents can run at a time.
 Open chats can message each other: (peer/list) and (peer/send \"id\" \"text\"). They use the
-Agent2Agent protocol 1.0 on this computer only, so other A2A programs can send too, with
-the address and token in the peers folder beside the saved chats. :peers false turns it off.
+Agent2Agent protocol 1.0 on this computer only. A message and its answer survive a crash or
+restart of either chat, but leaving a chat ends its open messages. After 50 messages in a
+row without a word of yours, the next one is refused. Another A2A program can send too: make
+a private folder NAME in the peers folder beside the saved chats. Each chat that you open
+then keeps a file there with its address and a token for NAME. :peers false turns it off.
 (file/view) shows the workspace with bounded previews of small files, samples
 of large files and up to four immediate subfolders. (file/view \"a\" \"b\") shows
 only the named files or folders. (file/lines path start end) reads a range.
