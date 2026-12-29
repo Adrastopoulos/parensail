@@ -155,11 +155,11 @@
             (recur (.read in) true))))))
 
 (defn lines
-  "Read an inclusive 1-based UTF-8 window, up to 100 lines and 512 units per
+  "Read an inclusive 1-based UTF-8 window, up to 500 lines and 512 units per
   line. Stop at EOF. A start past EOF is an error."
   [path start end]
-  (when-not (and (integer? start) (integer? end) (<= 1 start end) (< (- end start) 100))
-    (throw (ex-info "Use positive line numbers, first <= last, at most 100 lines." {})))
+  (when-not (and (integer? start) (integer? end) (<= 1 start end) (< (- end start) 500))
+    (throw (ex-info "Use positive line numbers, first <= last, at most 500 lines." {})))
   (with-open [in (Files/newBufferedReader (target path))]
     (loop [n 1, rows []]
       (if-let [line (when (<= n end) (read-line! in (>= n start)))]
