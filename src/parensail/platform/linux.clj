@@ -218,6 +218,7 @@
    :developer-tools (constantly nil)
    :program-directories (constantly ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"])
    :language-server-directories ["/usr/local/bin" "/usr/bin"]
+   :terminal {:request 0x5422}
    :locale "C.UTF-8"
    :shared-parent? (fn [path] (boolean (re-matches #"/home|/mnt|(?:/run)?/media(?:/[^/]+)?" path)))
    :clipboard-image (fn [file] {:argv ["/bin/sh" "-c" clipboard-script "sh" file]
