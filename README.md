@@ -62,6 +62,8 @@ How much it may do without asking is up to you:
 
 `--full` is not a sandbox. Saved chats contain your prompts and the results as plain text on your computer. `--no-history` keeps a chat in memory only.
 
+The example [lasting-chat.sh](examples/lasting-chat.sh) opens a chat again after a restart of the computer.
+
 ## Contributing
 
 [AGENTS.md](AGENTS.md) explains the architecture and its rules. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks and the style.
