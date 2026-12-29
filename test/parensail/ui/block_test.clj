@@ -94,3 +94,7 @@
   (let [quoted (str/join (map theme/ansi (block/rows :reply "> see `code` there" 40 (nth themes 2))))]
     (is (re-find #"\033\[36mcode\033\[0m" quoted))
     (is (re-find #"\033\[38;2;\d+;\d+;\d+m there" quoted))))
+
+(deftest a-long-line-of-output-goes-on-below-its-start-and-loses-nothing
+  (is (= ["  →  abcdefg" "  hijklmnopq" "  rs" "  next"]
+         (map str (block/rows :styled "  →  abcdefghijklmnopqrs\n  next" 12 nil)))))
