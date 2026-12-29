@@ -62,6 +62,31 @@
         (session/prompt! s "Once more.")
         (is (str/includes? (get-in @requests [4 :body :tools 0 :function :description]) "LIVE STEP"))))))
 
+(deftest a-chat-of-64-million-characters-runs-a-turn-and-resumes-in-a-new-process
+  (with-session [(cell "a" "(+ 40 2)") (answer "First.") (answer "Second.") (answer "Third.")]
+    {:save? true :context-windows {"m" 200000}}
+    (fn [s _ requests]
+      ;; Characters outside Latin-1 take the most memory, in the image and on the way there.
+      (let [text (.repeat "→ 1234567" 11112)
+            old (into [] (mapcat (fn [i] [{:role "user" :content (str "Question " i)} {:role "assistant" :content (str i text)}])) (range 640))
+            spoken (fn [messages] (map :content (take-last 2 messages)))]
+        (session/prompt! s "Start.")
+        (swap! (:state s) update :messages into old)
+        (session/prompt! s "Go on.")
+        ((:close! s))
+        (let [live-again (image/open (:settings s))
+              resumed (session/open-session (assoc (:settings s) :image live-again :resume (:id s)))]
+          (try
+            (let [{:keys [messages]} @(:state resumed)]
+              (is (= "Start." (:content (first messages))))
+              (is (= ["Go on." "Second."] (spoken messages)))
+              (is (< 64000000 (reduce + (map (comp count :content) messages)))))
+            (session/prompt! resumed "Finish.")
+            (is (= ["Finish." "Third."] (spoken (:messages @(:state resumed)))))
+            (is (= "Finish." (:content (last (sent requests 3)))))
+
+            (finally ((:close! resumed)) (image/close! live-again))))))))
+
 (deftest a-change-that-fails-the-test-turn-never-reaches-the-running-loop
   (with-session [(answer "Still here.")] {}
     (fn [s live _]

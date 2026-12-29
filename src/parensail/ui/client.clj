@@ -33,6 +33,11 @@
 (defn- mirror! [f]
   (reset! current (session (swap! mirror f))))
 
+(defn messages
+  "The conversation as the core last sent it."
+  []
+  (:messages @mirror))
+
 (def updates
   "State from the core. The link applies each one before a later reply."
   {:session (fn [view] (mirror! #(assoc % :view view)))
@@ -79,7 +84,7 @@
 (defn move! [path] (call! :move path))
 (defn chats [] (call! :chats))
 (defn find-chat [selector] (call! :find-chat selector))
-(defn read-chat [selector] (call! :read-chat selector))
+(defn read-chat [selector what] (call! :read-chat selector what))
 (defn diff [path] (call! :diff path))
 (defn candidates [] (call! :candidates))
 (defn git-status [dir] (call! :git-status dir))
