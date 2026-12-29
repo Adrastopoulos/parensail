@@ -313,8 +313,8 @@
         texts (when (vector? prompt) (mapv render prompt))]
     (when (or (some nil? texts) (str/blank? (str/join texts)))
       (fail! -32602 "Expected nonblank prompt with text, image, resource_link or resource blocks."))
-    (when (> (count @images) attachment/request-limit)
-      (fail! -32602 (str "A prompt can have up to " attachment/request-limit " images.")))
+    (when (> (count @images) attachment/result-limit)
+      (fail! -32602 (str "A prompt can have up to " attachment/result-limit " images.")))
     {:text (str/join "\n" texts) :images @images}))
 
 (defn- fork-source [sessions id]

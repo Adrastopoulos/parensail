@@ -40,9 +40,11 @@
 
 (defn- view [{:keys [image windows]} {:keys [settings state policy paths] :as session}]
   {:id (:id session) :saved? (boolean (:store session))
-   :state (dissoc @state :messages) :policy @policy :paths @paths
+   :state (-> @state (dissoc :messages) (update :context select-keys [:through :summary])
+              (update-in [:context :summary] some?))
+   :policy @policy :paths @paths
    :settings (assoc (select-keys settings [:workspace :scratch-origin :save? :switched? :read-only? :context-windows
-                                           :tool-history-chars :answer-history-chars :executables])
+                                           :executables])
                     :init? (boolean (:init settings))
                     :profile (select-keys (:profile settings) [:context-windows]))
    :meter (activity/snapshot (:meter session))

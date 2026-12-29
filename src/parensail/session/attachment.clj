@@ -4,7 +4,8 @@
   editor can also embed a file in the text of a prompt."
   (:require [clojure.string :as str]))
 
-(def request-limit "The most images in one model request." 20)
+(def request-limit "The most images in one model request." 100)
+(def result-limit "The most images in one prompt or result." 20)
 
 (def char-cost
   "What one image counts in a history budget. A full-size image takes about 1,600

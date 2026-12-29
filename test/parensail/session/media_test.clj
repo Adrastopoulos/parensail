@@ -85,14 +85,14 @@
 (defn- message [store color]
   {:role "user" :content (str "Shade " color) :images [(media/add! (:own store) (media/prepare (picture "png" 4 4 color)))]})
 
-(deftest a-request-holds-the-newest-twenty-images-and-says-what-is-missing
+(deftest images-beyond-the-limit-are-an-error-that-the-model-sees
   (let [store (media/open-store nil nil)
-        messages (into [] (mapcat (fn [i] [(message store i) (with-meta {:role "assistant" :content "ok"} {:native i})])) (range 23))
+        messages (into [] (mapcat (fn [i] [(message store i) (with-meta {:role "assistant" :content "ok"} {:native i})])) (range 103))
         sent (media/resolve-images store messages)]
-    (is (= (mapv #(base64 (picture "png" 4 4 %)) (range 3 23)) (mapv :data (mapcat :images sent))))
+    (is (= (mapv #(base64 (picture "png" 4 4 %)) (range 3 103)) (mapv :data (mapcat :images sent))))
     (is (= (count messages) (count sent)))
     (doseq [i (range 3)]
-      (is (str/includes? (:content (nth sent (* 2 i))) "Omitted 1 older image")))
+      (is (str/includes? (:content (nth sent (* 2 i))) "[ERROR: 1 image of this message was not sent.")))
     (is (= "Shade 3" (:content (nth sent 6))))
     (testing "reasoning is valid only after unchanged messages"
       (is (empty? (keep (comp :native meta) sent))))

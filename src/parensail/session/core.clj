@@ -9,6 +9,7 @@
             [parensail.session.attachment :as attachment]
             [parensail.capabilities :as capabilities]
             [parensail.agent.capacity :as capacity]
+            [parensail.agent.compaction :as compaction]
             [parensail.workspace.code :as code]
             [parensail.workspace.git :as git]
             [parensail.security.grants :as grants]
@@ -71,7 +72,8 @@
 (defn set-model! [session model]
   (when-not (and (string? model) (not (str/blank? model))) (throw (ex-info "Supply a model ID." {})))
   (when-not (= model (:model @(:state session)))
-    (checkpoint! session {:model model :usage nil :previous-input nil :projection nil})))
+    (swap! (:state session) update :context dissoc :start :told)
+    (checkpoint! session {:model model :usage nil :previous-input nil})))
 
 (defn set-effort! [session effort]
   (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply an effort level." {})))
@@ -375,7 +377,18 @@
   (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
        ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
 
-(defn- turn! [{:keys [event! state settings operations paths images measured] :as session} prompt time-budget]
+(defn- shortened [{:keys [through summary]}]
+  {:type :notice
+   :text (str "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
+
+(defn- keep-facts!
+  "Keeps how the requests of this chat start, together with the messages that followed."
+  [{:keys [state measured]} {:keys [start told]}]
+  (swap! state update :context merge
+         {:measured @measured}
+         (when start {:start start :told (when (not= start told) told)})))
+
+(defn- turn! [{:keys [event! state settings operations paths images measured compaction] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
                      (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
@@ -391,26 +404,41 @@
                       (swap! (:meter session) assoc :usage usage)
                       (swap! state assoc :usage usage)))
                   (event! event))
-        params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :tool-history-chars :answer-history-chars
-                                             :executables :guidance :steer!])
+        facts (volatile! nil)
+        request {:connection (:connection settings) :model model :effort effort
+                 :long-cache? (not (:prompt settings)) :emit (constantly nil)}
+        spent (volatile! nil)
+        params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))
-                      :model model :effort effort :operations operations :capacity (capacity/of settings model measured)
+                      :model model :effort effort :operations operations :context (:context @state)
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy) :mode (:mode @policy) :shared? (some? (:controls settings))
                       ;; A live loop calls back on another thread. Keep a timed turn's
                       ;; permission and lifetime restrictions there too.
                       :evaluate (bound-fn [code title ms] (evaluate-cell session code title ms))
                       :known-image? (partial media/known? images)
-                      :complete (complete {:connection (:connection settings) :model model :effort effort
-                                           :until end :deadline (when persistent? end)
-                                           :meter (:meter session) :measured measured :observe observe
-                                           :emit #(event! {:type :delta :text %})})
-                      :on-request (fn [projection]
-                                    (swap! state #(assoc % :projection projection :usage nil
-                                                         :previous-input (get-in % [:usage :input])))
-                                    (event! {:type :status :text "Thinking"}))
-                      :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil :pending-images nil}))]
+                      :on-request (fn [now]
+                                    (vreset! facts now)
+                                    (swap! state #(assoc % :usage nil :previous-input (get-in % [:usage :input])))
+                                    (event! {:type :status :text "Thinking"})))
+        in-window (fn [prompt]
+                    (compaction/keep-in-window
+                     {:messages (conj messages (merge {:role "user"} (attachment/content prompt)))
+                      :context #(:context @state) :update! #(swap! state update :context %) :job compaction
+                      :capacity (capacity/of settings model measured) :images #(media/room-used images %) :recall? true
+                      :on-cut #(event! (shortened %))
+                      :complete (complete (assoc request :until end :deadline (when persistent? end)
+                                                 :meter (:meter session) :measured measured :observe observe
+                                                 :emit #(event! {:type :delta :text %})))
+                      :summarize (let [write (complete (assoc request :observe #(when (= :usage (:type %)) (vreset! spent (dissoc % :type)))))]
+                                   (fn [tool messages]
+                                     (let [notes (write tool messages)]
+                                       (some->> @spent (activity/add! (:meter session)))
+                                       notes)))
+                      :checkpoint! (fn [all]
+                                     (keep-facts! session @facts)
+                                     (checkpoint! session {:messages (subvec all 1) :pending nil :pending-images nil}))}))]
     (when persistent? (event! {:type :notice :text (str "Persistent reasoning · up to " limit)}))
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.
@@ -421,7 +449,7 @@
           prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
-          completed (try (run-turn! session params messages prompt)
+          completed (try (run-turn! session (merge params (in-window prompt)) messages prompt)
                          (catch Exception e
                            (give-again!)
                            ;; Persist the time spent on a failed or cancelled call. Never
@@ -429,6 +457,7 @@
                            (when-not (:storage (ex-data e)) (checkpoint! session {}))
                            (throw e))
                          (finally (swap! state dissoc :running-effort :previous-input)))]
+      (keep-facts! session @facts)
       (try (checkpoint! session {:messages (subvec completed 1) :interrupted? false :pending nil :pending-images nil
                                  :restarted? false})
            (catch Exception e (give-again!) (throw e)))
@@ -477,8 +506,8 @@
   (when-not (and (string? question) (not (str/blank? question)))
     (throw (ex-info "Ask a question, such as (btw \"Where is the retry code?\")." {})))
   (when-not aside (throw (ex-info "A side question needs a model." {})))
-  (let [{:keys [messages pending pending-images model effort running-effort]} @state]
-    (aside {:task question :model model :effort effort
+  (let [{:keys [messages pending pending-images model effort running-effort context]} @state]
+    (aside {:task question :model model :effort effort :context (dissoc context :start :told)
             :history (cond-> (vec messages)
                        pending (conj (cond-> {:role "user" :content pending} (seq pending-images) (assoc :images pending-images))))
             :prepare #(media/resolve-images images (mapv attachment/expand %))
@@ -636,7 +665,7 @@
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         ledger (ledger/open store)
         id (or (:id previous) (:id store) (str (random-uuid)))
-        snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage])
+        snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage :context])
                      (or branch (:snapshot store)))
         closed? (or (:closed? kept) (volatile! false))
         memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
@@ -650,16 +679,18 @@
                                                 (throw e)))))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
+        compaction (or (:compaction kept) (atom nil))
         attach! (fn [image]
                   (let [{:keys [attached away?]} *cell*]
                     (when @away? (throw (ex-info "No turn waits for this cell any more. Attach the image in a new cell." {})))
-                    (when (>= (count @attached) attachment/request-limit)
-                      (throw (ex-info (str "One result can have up to " attachment/request-limit " images.") {})))
+                    (when (>= (count @attached) attachment/result-limit)
+                      (throw (ex-info (str "One result can have up to " attachment/result-limit " images.") {})))
                     (let [ref (media/add! (:own images) image)]
                       (swap! attached conj ref)
                       ref)))
         close! (fn []
                  (each! #(delegate/cancel! jobs)
+                        #(compaction/stop! compaction)
                         #(jobs/cancel! background true)
                         #(stop-worker! worker)
                         #(drop-spare! spare)
@@ -762,7 +793,7 @@
                          (into (delegate/operations (assoc broker :operations-in inspect-in :model-now #(:model @state)) jobs)))
             operations (cond-> operations memory (into (memory/operations memory)))
             session {:id id :ledger ledger :memory memory :clients clients :state state :store store :meter meter
-                     :measured (or (:measured previous) (atom nil))
+                     :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
                      :jobs jobs :background background :wakes? wakes? :cancel-work! cancel-work! :navigation navigation
@@ -795,7 +826,7 @@
           (doseq [text (delegate/leftovers settings @project)] (event! {:type :notice :text text})))
         (assoc session :prompt! #(prompt! session % (:budget settings))
                :add-image! #(media/add! (:own images) (media/from-base64 %))
-               :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted?])
+               :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted? :context])
                                       :image-directory (:directory images)
                                       :workspace (:workspace settings) :id (:id session))))
       (catch Exception e (when-not kept (close!)) (throw e)))))

@@ -7,6 +7,7 @@
             [clojure.string :as str]
             [parensail.agent.loop :as agent]
             [parensail.agent.capacity :as capacity]
+            [parensail.agent.compaction :as compaction]
             [parensail.workspace.git :as git]
             [parensail.agent.guidance.rules :as rules]
             [parensail.session.history :as history]
@@ -32,22 +33,27 @@
   its sandbox is available. Its loop runs in the core as released, so a live
   change to the main agent's loop cannot influence its reviewers."
   [{:keys [connection guidance progress! rules] :as settings}
-   {:keys [model effort task workspace operations read-only? note requests history prepare]
+   {:keys [model effort task workspace operations read-only? note requests history prepare context]
     :or {history [] prepare identity} :as options}]
   (with-open [worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
     (let [due (rules/watcher rules)
-          measured (atom nil)
-          complete (provider/completer {:connection connection :model model :effort effort :measured measured
-                                        :emit (constantly nil)})
+          measured (atom (:measured context))
+          held (atom context)
+          notes (atom nil)
+          complete (fn [options]
+                     (let [complete (provider/completer (merge {:connection connection :model model :effort effort :emit (constantly nil)} options))]
+                       (fn [tool messages] (complete tool (prepare messages)))))
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    :on-request (fn [_] (progress! nil))
-                   :capacity (capacity/of settings model measured)
-                   :complete (fn [tool messages] (complete tool (prepare messages)))
                    :evaluate (fn [code title _]
                                (when title (progress! title))
-                               (or (:text (due code)) (repl/evaluate worker code)))}]
-      (:content (peek (agent/run session history task))))))
+                               (or (:text (due code)) (repl/evaluate worker code)))}
+          window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
+                                             :job notes :capacity (capacity/of settings model measured)
+                                             :complete (complete {:measured measured}) :summarize (complete nil)})]
+      (try (:content (peek (agent/run (merge session window) history task)))
+           (finally (compaction/stop! notes))))))
 
 (defn- read-task [{:keys [workspace operations-in] :as settings} request]
   (answer settings (assoc request :workspace workspace :read-only? true :operations (operations-in workspace) :requests reader-requests)))

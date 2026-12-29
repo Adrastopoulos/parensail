@@ -5,7 +5,7 @@
             [parensail.ui.views :as views]))
 
 (defn- details [{:keys [sources skills state meter]} window]
-  (let [{:keys [messages usage projection model]} @state
+  (let [{:keys [messages usage context model]} @state
         input (:input usage)
         limit (window model)
         {:keys [reports requests] :as totals} (activity/snapshot meter)]
@@ -16,12 +16,9 @@
          (when usage (str "\nLast request (tokens): " (views/token-summary usage)))
          (when reports (str "\nReported tokens (" reports "/" requests " calls): "
                             (views/token-summary totals)))
-         (when-let [{:keys [kept-tool-chars tool-budget kept-rounds omitted-rounds
-                            kept-answer-chars answer-budget omitted-answers]} projection]
-           (str "\nTool history: " kept-tool-chars " / " tool-budget " characters · "
-                kept-rounds " rounds kept · " omitted-rounds " omitted"
-                "\nAnswers: " kept-answer-chars " characters kept · " omitted-answers " omitted · "
-                answer-budget " plus latest"))
+         (when-let [through (:through context)]
+           (str "\nMessages 1 to " through " are sent as " (if (:summary context) "a summary" "short quotes")
+                ", the rest word for word"))
          "\nInstructions: " (if (seq sources) (str/join ", " sources) "none")
          "\nSkills: " (if (seq skills) (str/join ", " (keys skills)) "none"))))
 

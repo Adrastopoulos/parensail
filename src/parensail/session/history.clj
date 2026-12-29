@@ -5,7 +5,8 @@
   of the state as a JSON object on the next line. The object's :keep counts the
   earlier messages that remain. A save counts only when its object line is
   complete, so a crash loses at most the save in progress. The object is small,
-  so a list of sessions reads only the end of each file."
+  so a list of sessions reads only the end of each file. Its :context has only what
+  changed there since the save before."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -205,25 +206,42 @@
       (seq reported) (assoc :usage reported)
       (:activity state) (assoc :activity (activity/totals (:activity state))))))
 
+(defn- merge-context [context change]
+  (not-empty (into {} (filter (comp some? val)) (merge context change))))
+
+(defn- context-change [before now]
+  (into {} (for [k (distinct (mapcat keys [before now])) :when (not= (get before k) (get now k))]
+             [k (get now k)])))
+
+(def ^:private native
+  "The metadata of `parensail.provider/complete`, which a resumed chat must send again."
+  :parensail.provider/native)
+
+(defn- restored [{turn :native :as message}]
+  (cond-> (dissoc message :native)
+    turn (with-meta {native (update-in turn [:source 0] keyword)})))
+
 (defn- replay [file]
   ;; A live session only changes what follows its last complete save. So a reader
   ;; without the lock stops there. Each ASCII record ends in one LF.
   (let [end (:end (last-record file) 0)]
     (with-open [^BufferedReader in (io/reader (input file) :encoding "US-ASCII")]
-      (loop [offset 0, messages [], state nil, added nil]
+      (loop [offset 0, messages [], state nil, added nil, context nil]
         (if (< offset end)
           (let [text (.readLine in)
                 offset (+ offset (count text) 1)]
             (if (str/starts-with? text "[")
               ;; Don't apply a message array without its following state record.
-              (recur offset messages state text)
+              (recur offset messages state text context)
               (let [state (parse text)
                     prefix (retain-prefix messages (:keep state))]
-                (recur offset (if added (reduce conj prefix (parse added)) prefix) state nil))))
+                (recur offset (if added (into prefix (map restored) (parse added)) prefix) state nil
+                       (merge-context context (:context state))))))
           (do
             (when-not (and (string? (:model state)) (every? valid-message? messages))
               (throw (ex-info "Unexpected session state." {})))
-            {:end end :state state :snapshot (assoc (session-fields state) :messages messages)}))))))
+            {:end end :state state :snapshot (cond-> (assoc (session-fields state) :messages messages)
+                                               context (assoc :context context))}))))))
 
 (defn- recover [id file]
   (try (replay file)
@@ -282,6 +300,10 @@
     (assoc :tool_calls (mapv #(update (select-keys % [:id :type :function])
                                       :function select-keys [:name :arguments])
                              tool_calls))))
+
+(defn- line-of [saved]
+  (let [turn (native (meta saved))]
+    (cond-> (message saved) turn (assoc :native turn))))
 
 (defrecord Session [id workspace snapshot ^File path ^RandomAccessFile file ^File lock-path ^FileChannel lock saved]
   Closeable
@@ -426,7 +448,7 @@
             (when selector (private-store! dir))
             (run! private-file! [lock-path file])
             (->Session id (.getPath (canonical workspace)) snapshot file (RandomAccessFile. file "rw") lock-path lock
-                       (volatile! {:messages (:messages snapshot) :end end})))
+                       (volatile! {:messages (:messages snapshot) :context (:context snapshot) :end end})))
           (catch Throwable e (unlock! lock-path lock) (throw e))))
       (catch IOException e
         (throw (storage-error e))))))
@@ -469,9 +491,10 @@
     (throw (ex-info "No such session in this workspace." {:not-found true})))
   (let [snapshot (or source (with-open [store (open-session (dissoc settings :global-resume?) id)]
                               (assoc (:snapshot store) :image-directory (image-directory store))))]
-    (-> (select-keys snapshot [:model :effort :pending :pending-images :interrupted? :image-directory])
-        (assoc :messages (if source (mapv #(with-meta (message %) nil) (:messages source))
-                             (:messages snapshot))))))
+    (-> (select-keys snapshot [:model :effort :pending :pending-images :interrupted? :image-directory :context])
+        ;; The facts at the start of a request belong to one session.
+        (update :context dissoc :start :told)
+        (assoc :messages (mapv #(with-meta (message %) nil) (:messages snapshot))))))
 
 (defn- common-prefix [previous messages]
   ;; Equal lengths or a shared last message don't rule out an earlier edit.
@@ -487,16 +510,17 @@
   "Replaces the session's saved state. Writes only the messages after the first
   one that differs from the last save. A session without a prompt has no file.
   The :workspace of a session that moved replaces the one that opened it."
-  [{:keys [^RandomAccessFile file workspace saved]} {:keys [messages pending interrupted?] :as snapshot}]
+  [{:keys [^RandomAccessFile file workspace saved]} {:keys [messages pending interrupted? context] :as snapshot}]
   (locking saved
-    (let [{:keys [end] previous :messages} @saved
+    (let [{:keys [end] previous :messages known :context} @saved
           messages (if (vector? messages) messages (vec messages))
           kept (common-prefix previous messages)
           suffix (subvec messages kept)
           _ (when-not (and (string? (:model snapshot)) (every? valid-message? suffix))
               (throw (ex-info "A session needs a model, and only user, assistant and tool messages." {})))
-          added (mapv message suffix)
-          state (assoc (session-fields snapshot) :keep kept :title (title snapshot)
+          added (mapv line-of suffix)
+          change (context-change known context)
+          state (assoc (cond-> (session-fields snapshot) (seq change) (assoc :context change)) :keep kept :title (title snapshot)
                        :interrupted? (boolean interrupted?)
                        :workspace (or (:workspace snapshot) workspace))
           data (.getBytes (str (when (seq added) (line added)) (line state)) StandardCharsets/US_ASCII)]
@@ -509,5 +533,5 @@
           (.sync (.getFD file))
           (catch IOException e
             (throw (ex-info (str "Unable to save the session: " e) {:storage true} e))))
-        (vreset! saved {:messages messages :end (+ end (alength data))}))))
+        (vreset! saved {:messages messages :context context :end (+ end (alength data))}))))
   nil)

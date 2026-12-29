@@ -46,9 +46,8 @@
   (str "(self/redefine! " (pr-str name) " " (pr-str source) ")"))
 
 (deftest the-agent-changes-its-own-loop-and-the-same-turn-continues-with-the-new-code
-  (let [step (changed "parensail.agent.loop/step" "(complete (tool (or functions operations))"
-                      "(complete (update (tool (or functions operations)) :description str \"\\nLIVE STEP\")")]
-    (with-session [(cell "a" "(def kept 41)") (cell "b" (redefine "parensail.agent.loop/step" step))
+  (let [send (changed "parensail.agent.loop/send!" "(:description start)" "(str (:description start) \"\\nLIVE STEP\")")]
+    (with-session [(cell "a" "(def kept 41)") (cell "b" (redefine "parensail.agent.loop/send!" send))
                    (cell "c" "(inc kept)") (answer "Done.") (answer "Again.")]
       {}
       (fn [s live requests]
@@ -58,7 +57,7 @@
         (is (= "42" (:content (last (sent requests 3)))))
         (is (= ["private-a" "private-b" "private-c"] (keep :reasoning_content (sent requests 3))))
         (is (= "Done." (:content (peek (:messages @(:state s))))))
-        (is (= ["parensail.agent.loop/step"] (:definitions (image/status live))))
+        (is (= ["parensail.agent.loop/send!"] (:definitions (image/status live))))
         (session/prompt! s "Once more.")
         (is (str/includes? (get-in @requests [4 :body :tools 0 :function :description]) "LIVE STEP"))))))
 
@@ -83,8 +82,7 @@
               (is (< 64000000 (reduce + (map (comp count :content) messages)))))
             (session/prompt! resumed "Finish.")
             (is (= ["Finish." "Third."] (spoken (:messages @(:state resumed)))))
-            (is (= "Finish." (:content (last (sent requests 3)))))
-
+            (is (str/starts-with? (:content (last (sent requests 3))) "Finish."))
             (finally ((:close! resumed)) (image/close! live-again))))))))
 
 (deftest a-change-that-fails-the-test-turn-never-reaches-the-running-loop
@@ -109,7 +107,7 @@
   ;; Both changes pass the short test turn. The second one fails in this chat.
   (let [good (changed "parensail.agent.loop/instructions" "(def instructions" "(def instructions \"Short.\") (def old-instructions")
         broken (changed "parensail.agent.loop/step" "(when (Thread/interrupted)"
-                        "(when (= \"Third.\" (:content (peek messages))) (System/exit 3)) (when (Thread/interrupted)")]
+                        "(when (= \"Third.\" (:content (peek (:messages state)))) (System/exit 3)) (when (Thread/interrupted)")]
     (with-session [(answer "One.") (answer "Two.") (answer "Four.")] {}
       (fn [s live requests]
         (session/prompt! s "First.")
@@ -121,10 +119,11 @@
         (is (= ["parensail.agent.loop/instructions"] (:definitions (image/status live))))
         (is (= "Third." (:pending @(:state s))))
         (session/prompt! s "Fourth.")
-        (let [[system & conversation] (sent requests 2)]
-          (is (= ["First." "One." "Second." "Two." "Fourth."] (mapv :content conversation)))
-          (is (str/starts-with? (:content system) "Short."))
-          (is (str/includes? (:content system) "rolled back")))))))
+        (let [[system & conversation] (sent requests 2), conversation (vec conversation)]
+          (is (= ["First." "One." "Second." "Two." "Fourth."] (mapv #(first (str/split-lines (:content %))) conversation)))
+          (is (= (:content (first (sent requests 0))) (:content system)) "The start stays the same for the prompt cache.")
+          (is (str/includes? (:content (nth conversation 2)) "Valid now:\nShort."))
+          (is (str/includes? (:content (peek conversation)) "rolled back")))))))
 
 (deftest live-code-has-no-credentials-files-or-network-and-cannot-widen-access
   (with-session [(cell "a" (redefine "parensail.agent.loop/initial-history"
@@ -214,9 +213,8 @@
                  (run! io/delete-file (reverse (file-seq dir))))))))
 
 (deftest undoing-a-change-during-a-turn-does-not-end-that-turn-and-a-later-reset-removes-evaluated-code
-  (let [step (changed "parensail.agent.loop/step" "(complete (tool (or functions operations))"
-                      "(complete (update (tool (or functions operations)) :description str \"LIVE STEP\")")]
-    (with-session [(cell "a" "(self/eval \"(def leftover 1)\")") (cell "b" (redefine "parensail.agent.loop/step" step))
+  (let [send (changed "parensail.agent.loop/send!" "(:description start)" "(str (:description start) \"LIVE STEP\")")]
+    (with-session [(cell "a" "(self/eval \"(def leftover 1)\")") (cell "b" (redefine "parensail.agent.loop/send!" send))
                    (cell "c" "(self/undo!)") (answer "Done.")] {}
       (fn [s live requests]
         ((:prompt! s) "Try it")

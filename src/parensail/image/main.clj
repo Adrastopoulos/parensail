@@ -71,8 +71,8 @@
                                    (transfer/send! requested (vec messages))
                                    (first (transfer/unpack [(link/call! link :complete tool)])))
                        :evaluate (fn [code title & [wait]] (link/call! link :cell code title wait))
-                       :on-request (fn [projection] (link/call! link :on-request projection))
-                       :capacity (fn [size] (link/call! link :capacity size))
+                       :on-request (fn [facts] (link/call! link :on-request (select-keys facts [:start :told])))
+                       :compact (fn [] (link/call! link :compact))
                        :checkpoint! (fn [messages]
                                       (transfer/send! transcript (vec messages))
                                       (link/call! link :checkpoint))
