@@ -132,6 +132,27 @@
     (is (str/includes? (:content base) (str "[3] user: " order)))
     (is (< (count (:content base)) 30000))))
 
+(deftest cuts-that-follow-each-other-too-fast-are-told-once-and-get-no-more-notes
+  (let [asked (atom 0) told (atom []) job (atom nil)
+        {:keys [held turn]} (chat {:job job :on-cut #(swap! told conj (boolean (:too-often? %)))
+                                   :summarize (fn [_ _] (swap! asked inc) {:content "Notes."})})
+        work (fn [messages n]
+               (let [messages (into messages (exchange n 1000))
+                     {:keys [complete] :as now} (turn messages)]
+                 (complete nil (sent now messages))
+                 (is (until #(nil? @job)))
+                 messages))
+        messages (reduce work [] (range 100))
+        before @asked]
+    (is (< 10 (:cut @held)))
+    (is (= [false false false true] (take 4 @told)))
+    (is (= 1 (count (filter true? @told))))
+    (is (<= 1 before 5))
+    (testing "after a quiet time the model writes notes again"
+      (swap! held update :cuts (partial mapv #(- % (* 21 60 1000))))
+      (reduce work messages (range 100 110))
+      (is (< before @asked)))))
+
 (deftest a-request-that-the-provider-refuses-as-too-long-is-cut-once-and-sent-again
   ;; The first two are the answers of real endpoints.
   (doseq [error [{:type "invalid_request_error" :message "prompt is too long: 30000 tokens > 20000 maximum"}
