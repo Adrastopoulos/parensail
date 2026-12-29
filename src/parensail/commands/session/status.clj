@@ -1,7 +1,9 @@
 (ns parensail.commands.session.status
   (:require [parensail.session.activity :as activity]
             [parensail.commands.access.permissions :as permissions]
-            [parensail.ui.terminal :as term]))
+            [parensail.ui.ribbon :as ribbon]
+            [parensail.ui.terminal :as term])
+  (:import [java.util Locale]))
 
 (defn- work [meter]
   (let [{:keys [provider tool approval requests cells] :or {provider 0 tool 0 approval 0 cells 0 requests 0}}
@@ -12,15 +14,27 @@
            " · tools " (term/duration tool) " (" cells (if (= cells 1) " cell)" " cells)")
            (when (pos? approval) (str "\nWaiting for approval: " (term/duration approval)))))))
 
+(defn- spent [meter]
+  (let [{:keys [input output cache-read cost requests priced]} (activity/snapshot meter)]
+    (when input
+      (str "Tokens: " (ribbon/tokens input) " input"
+           (when cache-read (str " (" (ribbon/percent cache-read input) "% from the cache)"))
+           (when output (str " · " (ribbon/tokens output) " output"))
+           (when cost
+             (str "\nCost: " (String/format Locale/ROOT "$%.2f" (object-array [(/ cost 1e6)])) " at list prices"
+                  (when (< (or priced 0) requests) (str ", for " (or priced 0) " of " requests " calls"))))))))
+
 (defn- facts [{:keys [id state store meter settings] :as session} active? trace]
   (let [{:keys [model effort interrupted? messages pending]} @state
-        work (work meter)]
+        work (work meter)
+        spent (spent meter)]
     (cond-> {:session id :saved (boolean store) :workspace (:workspace settings) :permissions (permissions/facts session)
              :turns (+ (if pending 1 0) (count (filter #(= "user" (:role %)) messages)))}
       model (assoc :model model)
       effort (assoc :effort effort)
       trace (assoc :trace trace)
       work (assoc :work work)
+      spent (assoc :spent spent)
       (or active? interrupted?) (assoc :state (if active? "active" "unfinished")))))
 
 (def command
@@ -28,10 +42,10 @@
    :run (fn [{:keys [session busy? trace direct? bench]}]
           ((:workspace! bench))
           (facts session busy? (when-not direct? @trace)))
-   :show (fn [{:keys [ui]} {:keys [session saved workspace permissions turns model effort trace work state]}]
+   :show (fn [{:keys [ui]} {:keys [session saved workspace permissions turns model effort trace work spent state]}]
            (term/prose! ui (str (when model (str "Model: " model (when effort (str " · " effort)) "\n"))
                                 "Session: " session (when-not saved " (not saved)") " · " turns (if (= turns 1) " turn" " turns")
-                                (when state (str " · " state)) (when work (str "\n" work))
+                                (when state (str " · " state)) (when work (str "\n" work)) (when spent (str "\n" spent))
                                 "\n" (permissions/text permissions)
                                 (when trace (str "\nTrace: " trace))
                                 "\nWorkspace: " workspace)))})
