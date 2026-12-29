@@ -113,11 +113,16 @@
   [jobs]
   (boolean (:closed? @jobs)))
 
+(defn- gentle
+  "How the model hears of a success that need not wake it, or nil for any other end."
+  [{:keys [on-success state]}]
+  (when (= :finished state) on-success))
+
 (defn ready
-  "The IDs of the news that nobody has told the model."
+  "The IDs of the news that nobody has told the model, and that wake it."
   [jobs]
   (let [{:keys [notes entries]} @jobs]
-    (into (vec (keys notes)) (keep (fn [[id entry]] (when (:pending? entry) id))) entries)))
+    (into (vec (keys notes)) (keep (fn [[id entry]] (when (and (:pending? entry) (not (gentle entry))) id))) entries)))
 
 (defn- tell-event! [jobs id text]
   (when-let [event! (:event! @jobs)] (event! {:type :job-ready :id id :wake? true :text text})))
@@ -222,19 +227,21 @@
 
 (defn end!
   "Ends an entry once, with :state :finished, :failed or :stopped and what else
-  there is: :exit, :out, :errors, or the :cause of a failure. The model hears of it unless quiet?."
+  there is: :exit, :out, :errors, or the :cause of a failure. The model hears of it unless quiet?.
+  :on-success of the entry can be :later, so that a success waits for the next turn, or
+  :silent. Every other end wakes the chat."
   ([jobs id result] (end! jobs id result false))
   ([jobs id result quiet?]
    (when-let [entry (locking jobs
                       (let [entry (get-in @jobs [:entries id])]
                         (when (= :running (:state entry))
-                          (let [final (-> entry (dissoc :progress :stop! :kill!) (merge (with-text result id))
-                                          (assoc :pending? (not quiet?) :ended (System/nanoTime)))]
+                          (let [final (-> entry (dissoc :progress :stop! :kill!) (merge (with-text result id)))
+                                final (assoc final :pending? (not (or quiet? (= :silent (gentle final)))) :ended (System/nanoTime))]
                             (swap! jobs #(-> % (assoc-in [:entries id] final) (update :notes dissoc (str "silent-" id))))
                             (signal! jobs)
                             final))))]
      (when-let [event! (:event! @jobs)]
-       (event! (cond-> {:type :job-ready :id id :wake? (not quiet?)}
+       (event! (cond-> {:type :job-ready :id id :wake? (not (or quiet? (gentle entry)))}
                  ;; An agent tells of its end itself.
                  (not= :agent (:kind entry))
                  (assoc :ended (assoc (select-keys entry [:label :state :exit]) :nanos (- (:ended entry) (:started entry))
@@ -371,11 +378,13 @@
         argv (host/argv (if options (butlast args) args))
         dir (host/directory session (get options "dir"))
         outside? (get options "host" false)
+        end (get options "end" "act")
         id (new-id)
         log (output/open id)]
     (when-not (boolean? outside?) (throw (ex-info "Use :host true or false." {:argument true})))
+    (when-not (#{"act" "know"} end) (throw (ex-info "Use :end :act or :know." {:argument true})))
     (when (and outside? (not commands)) (throw (ex-info "Host commands are disabled." {})))
-    (start! session {:id id :kind :command :label (command-line/text argv) :output log}
+    (start! session {:id id :kind :command :label (command-line/text argv) :output log :on-success (when (= "know" end) :later)}
             (fn []
               (let [run (if outside?
                           (do (host/approve! approve {:outside-sandbox argv :cwd dir})
@@ -396,7 +405,7 @@
   (cond-> (result-operation background)
     wakes? (assoc "job/start" {:usage (str "(job/start \"shell line\") or (job/start program arg ...) starts a sandboxed command and returns :id."
                                            " Optional final map {:dir path" (when commands " :host true") "}."
-                                           " Its end is told to you. Jobs end with the session.")
+                                           " Its end is told to you and wakes you. With :end :know a success waits for your next turn. Jobs end with the session.")
                                :invoke (fn [& args] (start-command! session args))}
                   "job/list" {:usage "(job/list) long cells, commands and agents of this session, also the last that ended"
                               :invoke #(listing background)}

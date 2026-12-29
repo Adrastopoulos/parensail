@@ -57,6 +57,21 @@
                 (let [output (edn/read-string (:content (peek (get-in @requests [3 :body :messages]))))]
                   (is (= [7 "Result 714\n" "failed"] ((juxt :exit :out :state) output))))))))))))
 
+(deftest a-success-can-wait-for-the-next-turn-but-a-failure-always-wakes
+  (let [wakes (atom {})]
+    (with-room {:event! #(when (= :job-ready (:type %)) (swap! wakes assoc (:id %) (:wake? %)))}
+      (fn [s _ _]
+        (let [table (:background s)
+              ;; A turn runs while the job starts.
+              start! #(do (swap! (:state s) assoc :running-effort "default")
+                          (:id (edn/read-string (session/evaluate! s (str "(job/start " (pr-str %) " {:end :know})")))))
+              good (start! "echo fine") bad (start! "exit 3")]
+          (loop [n 300] (when (and (pos? n) (< (count @wakes) 2)) (Thread/sleep 20) (recur (dec n))))
+          (is (= {good false bad true} @wakes))
+          (is (= [bad] (jobs/ready table)))
+          (let [news (jobs/news! table)]
+            (is (and (str/includes? news good) (str/includes? news bad)) "The next turn hears of both.")))))))
+
 (deftest a-job-that-brings-nothing-for-a-long-time-says-so-and-wakes-the-chat
   (let [wakes (atom 0)]
     (with-redefs [jobs/silent-ms 1000]

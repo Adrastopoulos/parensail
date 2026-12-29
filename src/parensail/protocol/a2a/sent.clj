@@ -71,9 +71,9 @@
   "Sends what the other chat has not confirmed. A repeat has the same ID there."
   [outbox id peer]
   (loop []
-    (let [{:keys [to task unsent chain]} (entry outbox id)]
+    (let [{:keys [to task unsent chain kind]} (entry outbox id)]
       (when-let [{:keys [text] message-id :id} (first unsent)]
-        (let [{task :id} (sdk "send!" peer {:message-id message-id :task-id task :context to :text text :chain chain})]
+        (let [{task :id} (sdk "send!" peer {:message-id message-id :task-id task :context to :text text :chain chain :kind kind})]
           (change! outbox id #(-> % (assoc :task task) (update :unsent subvec 1)))
           (recur))))))
 
@@ -170,17 +170,22 @@
         (forget! outbox id))
       (throw e))))
 
-(defn- job! [{:keys [background] :as session} outbox {:keys [id to wake?]} prepare]
-  (jobs/start! (assoc session :wake? (constantly wake?)) {:id id :kind :message :label (str "Message to chat " (subs to 0 8))}
+(defn- job! [{:keys [background] :as session} outbox {:keys [id to wake? kind]} prepare]
+  (jobs/start! (assoc session :wake? (constantly wake?))
+               (if (= :know kind)
+                 ;; Nobody waits for its answer. Only a note that did not arrive is news.
+                 {:id id :kind :message :label (str "Note to chat " (subs to 0 8)) :on-success :silent}
+                 {:id id :kind :message :label (str "Message to chat " (subs to 0 8))})
                (fn [] (prepare) (partial run-job! outbox background id))))
 
 (defn send!
-  "Sends a message to an open chat after approve! has returned. Returns the job."
-  [{:keys [wake?] :as session} {:keys [chain] :as outbox} {to :id :keys [workspace]} text approve!]
+  "Sends a message to an open chat after approve! has returned. kind is :act, which
+  starts a turn there and brings its answer, or :know. Returns the job."
+  [{:keys [wake?] :as session} {:keys [chain] :as outbox} {to :id :keys [workspace]} kind text approve!]
   (let [id (jobs/new-id)
         message {:id (str (random-uuid)) :from :you :text text}
         {:keys [person] place :count} @chain
-        entry {:id id :to to :workspace workspace :unsent [message] :messages [message] :chain (inc place) :person person :wake? (boolean (wake?))}]
+        entry {:id id :kind kind :to to :workspace workspace :unsent [message] :messages [message] :chain (inc place) :person person :wake? (boolean (wake?))}]
     (job! session outbox entry (fn [] (approve!) (change! outbox id (constantly entry))))))
 
 (defn reply!
