@@ -20,9 +20,37 @@
   [^Throwable e]
   (or (when (instance? clojure.lang.ExceptionInfo e) (ex-message e)) (.getSimpleName (class e))))
 
-(defn- end-descendants! [^ProcessHandle proc]
-  (with-open [children (.descendants proc)]
-    (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children)))))
+(defn- offspring [^ProcessHandle proc]
+  (with-open [started (.descendants proc)]
+    (vec (iterator-seq (.iterator started)))))
+
+(defn- freeze!
+  "Pauses processes, which Java cannot do. One that has ended does no harm."
+  [procs]
+  (try
+    (let [command (into ["/bin/sh" "-c" "kill -STOP \"$@\"" "sh"] (map #(str (.pid ^ProcessHandle %))) procs)
+          proc (.start (doto (ProcessBuilder. ^java.util.List command)
+                         (.redirectError ProcessBuilder$Redirect/DISCARD)
+                         (.redirectOutput ProcessBuilder$Redirect/DISCARD)))]
+      ;; Not waitFor, because an interrupt must not leave the processes paused.
+      (-> (.onExit proc) (.completeOnTimeout nil 1 TimeUnit/SECONDS) .join))
+    ;; The computer can have no room for one more process. They still have to end.
+    (catch IOException _ nil)))
+
+(def ^:private freeze-limit
+  "How many times to look for new processes. Each level of a tree needs one or two."
+  20)
+
+(defn- end-trees!
+  "Kills processes with all that they started. A process that ends while it starts
+  another one leaves it without a parent, where nobody finds it. So all of them
+  are paused first, until no new one appears."
+  [roots]
+  (loop [found #{} looks freeze-limit]
+    (let [fresh (into #{} (comp (mapcat #(cons % (offspring %))) (remove found)) (into (set roots) found))]
+      (if (and (seq fresh) (pos? looks))
+        (do (freeze! fresh) (recur (into found fresh) (dec looks)))
+        (run! #(.destroyForcibly ^ProcessHandle %) (into found fresh))))))
 
 (defn end-children!
   "Kills what a sandboxed program started, but neither the program nor the
@@ -30,10 +58,7 @@
   these started."
   [proc keep]
   (with-open [children (or (some-> (platform/program proc) .children) (Stream/empty))]
-    (doseq [^ProcessHandle child (iterator-seq (.iterator children)) :when (not (contains? keep (platform/inner-id child)))]
-      (with-open [started (.descendants child)]
-        ;; Parents first. A shell whose command ends would go on with its next one.
-        (run! #(.destroyForcibly ^ProcessHandle %) (cons child (vec (iterator-seq (.iterator started)))))))))
+    (end-trees! (into [] (remove #(contains? keep (platform/inner-id %))) (iterator-seq (.iterator children))))))
 
 (defn bounded
   "Runs f on a thread of its own and returns its value, or late after ms. Then f
@@ -46,7 +71,7 @@
 
 (defn- kill! [^Process proc]
   (when (.isAlive proc)
-    (end-descendants! (.toHandle proc))
+    (end-trees! [(.toHandle proc)])
     (.destroyForcibly proc)))
 
 (defn- stop! [^Process proc]
