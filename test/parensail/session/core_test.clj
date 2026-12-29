@@ -30,10 +30,10 @@
 (defn- scripted
   "Gives the replies in order to the requests of the work. The model list and the
   notes for a long chat are asked for beside it, at any time."
-  [requests replies listed]
+  [replies listed]
   (let [replies (atom replies)]
     (repeat (fn [exchange]
-              (let [request (peek @@requests)]
+              (let [request http/*request*]
                 ((cond (nil? (:body request)) (or listed (http/respond 200 {} "{\"data\":[]}"))
                        (notes? request) (answer "Notes.")
                        :else (ffirst (swap-vals! replies rest)))
@@ -76,11 +76,9 @@
                                   [{} {:id "m" :context_window 1000000} ["a" "b" "c"]]
                                   [{:context-windows {"m" 20000}} nil ["c"]]
                                   [{:model-window (constantly 18000)} nil ["c"]]]
-          :let [reads (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"])
-                sent (promise)]]
-    (http/with-provider :openai-chat (scripted sent (conj reads (answer "done")) (when listed (listing listed)))
+          :let [reads (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"])]]
+    (http/with-provider :openai-chat (scripted (conj reads (answer "done")) (when listed (listing listed)))
       (fn [connection requests]
-        (deliver sent requests)
         (let [s (session/open-session (merge {:connection connection :workspace "." :model "m"
                                               :interactive? true :event! identity} opts))]
           (try
@@ -93,16 +91,14 @@
 
 (deftest the-token-count-of-a-reply-decides-how-much-text-the-window-takes
   (doseq [[chars-per-token expected] [[4 ["a" "b" "c"]] [1 ["c"]]]]
-    (let [sent (promise)
-          read-one (fn [id]
+    (let [read-one (fn [id]
                      (fn [exchange]
-                       (let [chars (transduce (map (comp count :content)) + (get-in (peek @@sent) [:body :messages]))]
+                       (let [chars (transduce (map (comp count :content)) + (get-in http/*request* [:body :messages]))]
                          ((http/sse {:choices [{:delta {:tool_calls [(cell id "(.repeat \"x\" 14000)")]} :finish_reason "tool_calls"}]}
                                     {:choices [] :usage {:prompt_tokens (quot chars chars-per-token)}} "[DONE]")
                           exchange))))]
-      (http/with-provider :openai-chat (scripted sent (conj (mapv read-one ["a" "b" "c"]) (answer "done")) nil)
+      (http/with-provider :openai-chat (scripted (conj (mapv read-one ["a" "b" "c"]) (answer "done")) nil)
         (fn [connection requests]
-          (deliver sent requests)
           (let [s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 20000}
                                          :interactive? true :event! identity})]
             (try
@@ -114,18 +110,16 @@
   (let [root (.toFile (Files/createTempDirectory "recall" (make-array FileAttribute 0)))
         workspace (doto (io/file root "project") .mkdir)
         settings {:workspace workspace :model "m" :interactive? true :save? true
-                  :state-dir (io/file root "sessions") :event! identity :context-windows {"m" 6000}}
-        sent (promise)]
+                  :state-dir (io/file root "sessions") :event! identity :context-windows {"m" 6000}}]
     (try
       (http/with-provider :openai-chat
-        (scripted sent
-                  [(calls (cell "a" "(do (spit \"counter\" \"1\" :append true) (print \"trace T92\"))"))
-                   (calls (cell "b" "(.repeat \"x\" 10000)"))
-                   (answer "Found a trace.")
-                   (calls (cell "c" "(-> (session/recall \"trace\" {:before 4 :role \"tool\"}) first :index session/recall :content)"))
-                   (answer "T92")] nil)
+        (scripted
+         [(calls (cell "a" "(do (spit \"counter\" \"1\" :append true) (print \"trace T92\"))"))
+          (calls (cell "b" "(.repeat \"x\" 10000)"))
+          (answer "Found a trace.")
+          (calls (cell "c" "(-> (session/recall \"trace\" {:before 4 :role \"tool\"}) first :index session/recall :content)"))
+          (answer "T92")] nil)
         (fn [connection requests]
-          (deliver sent requests)
           (let [opts (assoc settings :connection connection)
                 first-session (session/open-session opts)]
             (try (session/prompt! first-session "Trace the write")
@@ -270,8 +264,8 @@
                             (deref outcome 10000 :timeout)))]
         (try
           (session/evaluate! s "(defn price [c] (* 2 c))")
-          (doseq [code ["(do (sh \"touch started; sleep 2; touch survived\") (spit \"next\" \"\"))"
-                        "(doall (pmap (fn [_] (sh \"touch started; sleep 2; touch survived\")) (range 3)))"
+          (doseq [code ["(do (sh \"touch started; until [ -e go ]; do sleep 0.1; done; touch survived\") (spit \"next\" \"\"))"
+                        "(doall (pmap (fn [_] (sh \"touch started; until [ -e go ]; do sleep 0.1; done; touch survived\")) (range 3)))"
                         "(do (spit \"started\" \"\") (Thread/sleep 60000))"
                         ;; This form ignores its interrupt and then waits for the host.
                         "(do (spit \"started\" \"\") (try (Thread/sleep 60000) (catch Throwable _)) (session/info))"]]
@@ -280,6 +274,7 @@
           (let [agent-form (future (session/evaluate! s "(do (Thread/sleep 1500) :agent)"))]
             (is (= :stopped (stop-during "person" "(do (spit \"started\" \"\") (Thread/sleep 60000))")))
             (is (= ":agent" (deref agent-form 10000 :timeout))))
+          (spit (io/file workspace "go") "")
           (Thread/sleep 1500)
           (is (not-any? #(.exists (io/file workspace %)) ["survived" "next"]))
           (is (empty? @notices))

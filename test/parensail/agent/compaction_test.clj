@@ -114,7 +114,7 @@
         workspace (doto (io/file root "work") .mkdir)
         requests (promise)
         reply (fn [exchange]
-                (let [{:keys [body] :as request} (peek @@requests)
+                (let [{:keys [body] :as request} http/*request*
                       last-message (peek (:messages body))
                       n (count @@requests)
                       ;; Four characters for each token, as in English text.

@@ -11,6 +11,11 @@
 
 ;;; A local HTTP provider. Each request takes the next responder.
 
+(def ^:dynamic *request*
+  "What a responder answers. Requests can arrive at the same time, so the last one of
+  the list can be another."
+  nil)
+
 (defn write! [^HttpExchange exchange ^String text]
   (doto (.getResponseBody exchange) (.write (.getBytes text "UTF-8")) .flush))
 
@@ -41,13 +46,14 @@
                     (reify HttpHandler
                       (handle [_ exchange]
                         (let [body (slurp (.getRequestBody exchange))
-                              [[responder]] (swap-vals! remaining rest)]
-                          (swap! requests conj
-                                 {:target (str (.getRequestMethod exchange) " " (.getRequestURI exchange))
-                                  :headers (into {} (for [[k v] (.getRequestHeaders exchange)]
-                                                      [(str/lower-case k) (first v)]))
-                                  :body (when (seq body) (json/read-str body :key-fn keyword))})
-                          (try (responder exchange)
+                              [[responder]] (swap-vals! remaining rest)
+                              request
+                              {:target (str (.getRequestMethod exchange) " " (.getRequestURI exchange))
+                               :headers (into {} (for [[k v] (.getRequestHeaders exchange)]
+                                                   [(str/lower-case k) (first v)]))
+                               :body (when (seq body) (json/read-str body :key-fn keyword))}]
+                          (swap! requests conj request)
+                          (try (binding [*request* request] (responder exchange))
                                (finally (.close exchange)))))))
     (.setExecutor server executor)
     (.start server)

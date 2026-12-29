@@ -194,10 +194,13 @@
     (fn [_ repo]
       (let [events (atom [])]
         (http/with-provider :openai-chat
-          ;; The main agent answers while the writer still prepares its worktree.
-          [(cell "(agent/spawn {:task \"Change it.\" :write true})")
-           (answer "Started.")
-           (cell "(do (file/write \"half\" \"kept\\n\") (Thread/sleep 60000))")]
+          (repeat (fn [exchange]
+                    ;; Both agents ask at the same time.
+                    (let [{:keys [role content]} (peek (get-in http/*request* [:body :messages]))]
+                      ((cond (= "tool" role) (answer "Started.")
+                             (str/starts-with? content "Change it.") (cell "(do (file/write \"half\" \"kept\\n\") (Thread/sleep 60000))")
+                             :else (cell "(agent/spawn {:task \"Change it.\" :write true})"))
+                       exchange))))
           (fn [connection _]
             (let [s (open repo connection {:event! #(swap! events conj %)})]
               ((:prompt! s) "Delegate it.")
