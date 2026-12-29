@@ -39,17 +39,19 @@
 
 (defn- text [& blocks] {:content (for [block blocks] {:type "text" :text block})})
 
-(defn- exa-search
-  "Runs a search against a local stand-in for Exa that returns result."
+(def ^:private named {:search {:server :engine :tool "find"}})
+
+(defn- found
+  "Runs a search against a local server that returns result."
   [result & args]
   (with-endpoint (constantly result)
     (fn [url _]
-      (with-open [clients (mcp/open-session {::web/exa {:url url}})]
-        (apply (get-in (web/operations {:web true :clients clients :approve (constantly true)})
+      (with-open [clients (mcp/open-session {:engine {:url url}})]
+        (apply (get-in (web/operations {:web named :mcp {:engine {:url url}} :clients clients :approve (constantly true)})
                        ["web/search" :invoke])
                args)))))
 
-(def ^:private exa-text
+(def ^:private listed-text
   (str "Note: No results matched the site restriction.\n\n"
        "Title: Clojure -  Transducers\nURL: https://clojure.org/reference/transducers\n"
        "Published: 2026-12-21T00:00:00.000Z\nAuthor: N/A\nHighlights:\n(whatever, input -> whatever)\n\n---\n\n"
@@ -61,12 +63,12 @@
        "\n\n---\n\nTitle: Bare\nURL: http://example.org/a?q=1\nPublished: N/A\nAuthor: N/A"))
 
 (deftest a-search-reaches-the-provider-only-after-approval-of-exactly-what-is-sent
-  (with-endpoint (constantly (text exa-text))
+  (with-endpoint (constantly (text listed-text))
     (fn [url requests]
-      (with-open [clients (mcp/open-session {::web/exa {:url url}})]
+      (with-open [clients (mcp/open-session {:engine {:url url}})]
         (let [asked (atom [])
               search (fn [answer & args]
-                       (apply (get-in (web/operations {:web true :clients clients
+                       (apply (get-in (web/operations {:web named :mcp {:engine {:url url}} :clients clients
                                                        :approve #(do (swap! asked conj %) answer)})
                                       ["web/search" :invoke])
                               args))]
@@ -76,11 +78,10 @@
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declined" (search false "é \"q\"\n\u202ex")))
           (is (empty? @requests))
           (search true "é \"q\"\n\u202ex" 2)
-          (is (= [{:search "é \"q\" x" :provider "Exa" :limit 5}
-                  {:search "é \"q\" x" :provider "Exa" :limit 2}]
+          (is (= [{:search "é \"q\" x" :provider "engine/find" :limit 5}
+                  {:search "é \"q\" x" :provider "engine/find" :limit 2}]
                  @asked))
-          (is (= [{"name" "web_search_exa"
-                   "arguments" {"query" "é \"q\" x" "objective" "Find relevant sources" "numResults" 2}}]
+          (is (= [{"name" "find" "arguments" {"query" "é \"q\" x"}}]
                  (filter map? @requests))))))))
 
 (deftest search-text-becomes-distinct-citable-sources
@@ -89,22 +90,22 @@
                  {:title "https://example.org/%E6%97%A5%E6%9C%AC" :url "https://example.org/%E6%97%A5%E6%9C%AC"
                   :snippet "plain"}
                  {:title "Bare" :url "http://example.org/a?q=1" :snippet ""}]]
-    (is (= sources (exa-search (text exa-text) "q")))
-    (is (= (take 2 sources) (exa-search (text exa-text) "q" 2)))))
+    (is (= sources (found (text listed-text) "q")))
+    (is (= (take 2 sources) (found (text listed-text) "q" 2)))))
 
 (deftest no-results-differ-from-failed-and-malformed-searches
   (doseq [result [(text "No search results found. Please try a different query.")
                   (text "Note: Relaxed.\n\nNo search results found. Please try a different query.")
                   (text "[]")
                   {:content [] :structuredContent {:results []}}]]
-    (is (= [] (exa-search result "q"))))
-  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"^Exa search failed: Rate limit reached$"
-                        (exa-search (assoc (text "Rate\u202e limit\nreached") :isError true) "q")))
+    (is (= [] (found result "q"))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"^engine/find search failed: Rate limit reached$"
+                        (found (assoc (text "Rate\u202e limit\nreached") :isError true) "q")))
   (doseq [result [{:content []} (text "") (text "Sorry") (text "[{") (text "{\"results\":5}") (text "[1]")
                   (text "[{\"title\":\"No address\"}]") (text "[]" "Sorry")]]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"malformed" (exa-search result "q")) (pr-str result)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"malformed" (found result "q")) (pr-str result)))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no usable"
-                        (exa-search (text "[{\"url\":\"file:///etc/passwd\"}]") "q"))))
+                        (found (text "[{\"url\":\"file:///etc/passwd\"}]") "q"))))
 
 (deftest the-largest-result-reaches-the-worker-whole
   (let [rows (for [i (range 9)]
@@ -112,8 +113,8 @@
                 :url (str "https://example.org/" i (apply str (repeat 1000 "a")))})]
     (with-endpoint (constantly {:content [] :structuredContent {:results rows}})
       (fn [url _]
-        (with-open [clients (mcp/open-session {::web/exa {:url url}})
-                    worker (repl/start "." {:operations (web/operations {:web true :clients clients
+        (with-open [clients (mcp/open-session {:engine {:url url}})
+                    worker (repl/start "." {:operations (web/operations {:web named :mcp {:engine {:url url}} :clients clients
                                                                          :approve (constantly true)})})]
           (let [printed (repl/evaluate worker "(web/search \"q\" 8)")
                 sources (edn/read-string printed)]
@@ -131,7 +132,7 @@
                   (let [servers {:engine {:url url :token-env "HOME"}}
                         web {:search {:server :engine :tool "find" :arguments {:max 8 :query "mine"}}}
                         asked (atom [])]
-                    (with-open [clients (mcp/open-session (web/servers web servers))]
+                    (with-open [clients (mcp/open-session servers)]
                       (let [search (get-in (web/operations {:web web :mcp servers :clients clients
                                                             :approve #(swap! asked conj %)})
                                            ["web/search" :invoke])
@@ -152,30 +153,23 @@
              (run #(assoc (text (str "bad " %)) :isError true)))))))
 
 (deftest an-optional-search-header-is-redacted-even-in-encoded-result-text
-  (let [web {:api-key-env "HOME"}
-        servers (web/servers web nil)
-        result (text (json/write-str [{:url "https://example.org/" :text (System/getenv "HOME")}]))]
+  (let [result (text (json/write-str [{:url "https://example.org/" :text (System/getenv "HOME")}]))]
     (with-endpoint (constantly result)
       (fn [url _]
-        (with-open [clients (mcp/open-session (assoc-in servers [::web/exa :url] url))]
-          (let [run (get-in (web/operations {:web web :clients clients :approve (constantly true)})
-                            ["web/search" :invoke])]
-            (is (= "[redacted]" (:snippet (first (run "query")))))))))
-    (doseq [options [{:search false} {:search {:server :local :tool "search"}} {:api-key-env ""}]]
-      (is (thrown? clojure.lang.ExceptionInfo (web/servers (merge web options) {:local {}}))))))
+        (let [servers {:engine {:url url :api-key-env "HOME"}}]
+          (with-open [clients (mcp/open-session servers)]
+            (let [run (get-in (web/operations {:web named :mcp servers :clients clients :approve (constantly true)})
+                              ["web/search" :invoke])]
+              (is (= "[redacted]" (:snippet (first (run "query"))))))))))))
 
 (deftest search-uses-only-the-server-that-the-configuration-selects
   (let [mcp {:engine {:command "/unavailable"}}]
-    (doseq [web [nil false {:search false} {:search nil}]]
-      (is (= mcp (web/servers web mcp)))
+    (doseq [web [nil false {:search false} {:search nil} true {} {:search true} {:api-key-env "OLD"}]]
       (is (= {} (web/operations {:web web :mcp mcp}))))
-    (doseq [web [true {} {:search true}]]
-      (is (= (assoc mcp ::web/exa {:url "https://mcp.exa.ai/mcp"}) (web/servers web mcp))))
-    (is (= mcp (web/servers {:search {:server :engine :tool "find"}} mcp)))
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"reserved" (web/servers true {::web/exa {:command "/x"}})))
+    (is (nil? (web/check! named mcp)))
     (doseq [web ["exa" {:search "exa"} {:search {:server :other :tool "find"}} {:search {:server :engine}}
                  {:search {:server :engine :tool "find" :arguments "max"}} {:search {:server :engine :tool " "}} {:search {:server "engine" :tool "find"}}]]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected :web" (web/servers web mcp))))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected :web" (web/check! web mcp))))))
 
 (deftest reading-source-windows-never-repeats-requests-or-follows-redirects
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)

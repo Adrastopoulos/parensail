@@ -119,8 +119,8 @@ and --persist and (persist \"8h\" \"goal\") use persistent reasoning for a model
 :web {:search {:server :name :tool \"search\"}} enables direct reads by approval, and search
 with this tool of a server in :mcp. The tool gets {:query text}, and with
 :arguments {:max 8} beside :tool also these. Use :web {:search false} for reads only and
-(open \"url\") to read a page without searching. :web true still searches with Exa, but a
-later version will need the name of the server. (web/search \"words\") sends your query;
+(open \"url\") to read a page without searching. :web true is the same, because a search
+needs the name of its server. (web/search \"words\") sends your query;
 (web :on) allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.
@@ -331,8 +331,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         ;; A :prompt in the settings means one answer and no chat.
         settings (if chat (-> settings (dissoc :prompt) (assoc :message prompt)) settings)
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
-    (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
-      (throw (ex-info "Enable search with :web true or a named search provider first." {})))
+    (when (and (:allow-search opts) (not (map? (:search (:web settings)))))
+      (throw (ex-info "Name a search server in the settings first. See :web in --help." {})))
     (when (and image-files interactive?)
       (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))

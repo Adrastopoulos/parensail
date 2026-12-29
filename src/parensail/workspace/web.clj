@@ -8,17 +8,12 @@
             [parensail.ui.page :as page])
   (:import [java.net URI]))
 
-(def ^:private exa
-  {:server ::exa :label "Exa" :tool "web_search_exa"
-   :arguments (fn [query limit]
-                {:query query :objective "Find relevant sources" :numResults limit})})
-
 (defn- provider [web mcp]
   (let [search (if (map? web) (get web :search true) web)
         {:keys [server tool arguments]} (when (map? search) search)]
     (cond
-      (not search) nil
-      (true? search) exa
+      ;; Without the name of a server there are only pages.
+      (or (not search) (true? search)) nil
       (and (keyword? server) (contains? mcp server) (string? tool) (not (str/blank? tool))
            (or (nil? arguments) (and (map? arguments) (every? keyword? (keys arguments)))))
       {:server server :label (str (symbol server) "/" tool) :tool tool
@@ -29,24 +24,15 @@
                                  " :arguments {:name value} that the tool needs beside the query.") {})))))
 
 (defn unnamed?
-  "Whether these settings search without the name of a server."
-  [web mcp]
-  (= ::exa (:server (provider web mcp))))
+  "Whether these settings want a search but name no server for it."
+  [web]
+  (true? (if (map? web) (get web :search true) web)))
 
-(defn servers
-  "Returns the servers for mcp/open-session: the configured ones, and Exa when
-  :web uses it. Give the mcp/* operations the configured map instead."
+(defn check!
+  "Throws if the settings name a search that cannot work."
   [web mcp]
-  (let [exa? (= ::exa (:server (provider web mcp)))
-        key-env (:api-key-env web)]
-    (when (and (some? key-env)
-               (not (and exa? (string? key-env) (re-matches #"[A-Za-z_][A-Za-z_0-9]*" key-env))))
-      (throw (ex-info ":web :api-key-env must name an environment variable for Exa search." {})))
-    (cond
-      (not exa?) mcp
-      (contains? mcp ::exa) (throw (ex-info (str "The MCP server name " ::exa " is reserved.") {}))
-      :else (assoc mcp ::exa (cond-> {:url "https://mcp.exa.ai/mcp"}
-                               key-env (assoc :api-key-env key-env))))))
+  (provider web mcp)
+  nil)
 
 (defn- clean [text]
   ;; Format characters include bidi controls and invisible tags. Joiners are
@@ -181,8 +167,7 @@
   "Returns the web/search operation, or {} when search is off."
   [{:keys [web mcp] :as session}]
   (if-let [{:keys [server label] :as provider} (provider web mcp)]
-    (let [config (if (= ::exa server) web (get mcp server))
-          redact #(mcp/redact config %)
+    (let [redact #(mcp/redact (get mcp server) %)
           run (partial search session provider redact)]
       {"web/search"
        {:example "(web/search \"clojure transducers guide\" 3)" :usage (str "(web/search query [limit]) searches the web with " label ". Returns up to limit (1-8, default 5)"

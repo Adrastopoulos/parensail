@@ -154,11 +154,14 @@
       (is (re-find #"declined" (try-run (open "a" false))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(def ^:private named {:web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}})
+
 (deftest only-writable-web-enabled-sessions-can-access-search-and-page-operations
   (doseq [[options expected] [[{:web false} #{}]
-                              [{:web true :read-only? true :allow-search true} #{}]
+                              [(assoc named :read-only? true :allow-search true) #{}]
                               [{:web {:search false}} #{"web/read" "web/page"}]
-                              [{:web true} #{"web/read" "web/page" "web/search" "web/results"}]]]
+                              [{:web true} #{"web/read" "web/page"}]
+                              [named #{"web/read" "web/page" "web/search" "web/results"}]]]
     (let [s (session/open-session (assoc options :workspace "." :event! identity :auto true))]
       (try
         (is (= expected (set (filter #(re-find #"^web/" %) (keys (:operations s))))))
