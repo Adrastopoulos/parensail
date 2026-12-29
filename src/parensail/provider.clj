@@ -575,5 +575,5 @@
       (try (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages))
            (catch ExceptionInfo e
              (when-let [refused (when measured (:too-long (ex-data e)))]
-               (reset! measured (merge {:model model :chars @size} (or (not-empty refused) {:refused? true}))))
+               (swap! measured context/refused (merge {:model model :chars @size} refused)))
              (throw e))))))
