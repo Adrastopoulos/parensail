@@ -7,7 +7,9 @@
             [parensail.session.history :as history]
             [parensail.image :as image]
             [parensail.session.media :as media]
+            [parensail.platform :as platform]
             [parensail.provider :as provider]
+            [parensail.provider.access :as access]
             [parensail.release :as release]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox]
@@ -16,13 +18,19 @@
             [parensail.setup :as setup]
             [parensail.session.core :as session]
             [parensail.session.sessions :as sessions]
+            [parensail.ui.glass :as glass]
             [parensail.ui.terminal :as term]
-            [parensail.workspace.directory :as workspace])
+            [parensail.workspace.directory :as workspace]
+            [parensail.workspace.suggestions :as suggestions])
   (:import [org.jline.terminal TerminalBuilder]))
 
 (def ^:private usage
   "Usage: parensail [options] [PROMPT]
-       parensail --resume [ID] | --sessions | --repl | --eval FORM | --acp
+       parensail --setup | --resume [ID] | --sessions | --repl | --eval FORM | --acp
+
+The first start asks for a model service. It offers a key from your environment and a
+model server on this computer first. (setup) in a chat, or --setup without one, adds
+another service, signs in again, changes the model or removes a service.
 
 Interactive work runs in the workspace sandbox. Host operations require consent.
 Piped text is one prompt and cannot answer a permission request.
@@ -31,6 +39,7 @@ For an exact calculation the agent can return a checked string directly. Your
 cell and host permissions apply before it runs, as for any other action.
 
   -C, --workspace DIR   Work in DIR instead of the launch directory
+  --setup               Choose or change your model services, also with a pipe
   --model ID            Select a model; --models lists available IDs
   --provider NAME       Select a configured endpoint
   --effort LEVEL        Set reasoning effort
@@ -86,7 +95,11 @@ Example config.edn:
  :web true :commands true :agents true}
 
 A profile can set :api-key-env to the name of a credential variable, or :api-key-file
-to a file beside config.edn that has only the key.
+to a file beside config.edn that has only the key. Without either, no key is sent.
+:sign-in :openrouter uses your account there in place of a key, and (setup) signs you in.
+For another service with OAuth and PKCE, :sign-in is a map with :authorization-endpoint,
+:token-endpoint, :scope and the :client-id that you registered there, and :port or
+:redirect-uri if fixed. (login) and (logout \"name\") work for these services too.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
 Set :prices {\"model-id\" {:input 3 :output 15 :cache-read 0.3}} in the same places, for a
@@ -199,7 +212,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       nil opts
       ("--help" "-h") {:action :help}
       "--version" {:action :version}
-      ("--models" "--repl" "--sessions" "--acp")
+      ("--models" "--repl" "--sessions" "--acp" "--setup")
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
@@ -277,17 +290,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
 (defn- terminal? []
   (boolean (some-> (System/console) .isTerminal)))
 
-(defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
-  (when (or (> (count (filter some? [action eval prompt])) 1)
-            (and image-files (or action eval))
-            (and resume (or action eval no-history)) (and ask (or yes auto full budget))
-            (and full (or auto (:read-only? opts)))
-            (and (:allow-search opts) (:read-only? opts))
-            (and (:inline opts) (:mouse opts))
-            (and no-history (= action :sessions)))
-    (throw (ex-info "Incompatible options. See parensail --help." {})))
-  (when (and (terminal?) (not eval) (contains? #{nil :models} action) (setup/needed? (:config opts) #(System/getenv %)))
-    (setup/run! #(System/getenv %)))
+(defn- work [{:keys [action eval prompt resume no-history budget image-files first?] :as opts}]
   (when-not (or eval (#{:models :sessions} action)) (image/prepare!))
   (let [env #(System/getenv %)
         cwd (System/getProperty "parensail.workspace" ".")
@@ -305,13 +308,15 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
       (throw (ex-info "Enable search with :web true or a named search provider first." {})))
+    (when (and interactive? (nil? action) (not (glass/able?)))
+      (throw (ex-info "This terminal cannot show a chat, because it cannot move its cursor (TERM is dumb or not set). Use another terminal, or give the prompt on the command line: parensail \"Explain this project\"" {})))
     (when (and image-files interactive?)
       (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
       (throw (ex-info "Choose quiet, compact or full for --trace." {})))
     (if (= action :sessions)
       (println (term/display (sessions/listing (history/all-recent settings))))
-      (let [connection (when-not direct? (provider/connect (config/connection-options config env)))
+      (let [connection (when-not direct? (access/connect (merge config location) env))
             settings (assoc settings :connection connection)]
         (cond
           (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
@@ -332,13 +337,37 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                                                              (:workspace (workspace/start cwd (:directory opts))))]
                                               (map #(assoc % :cwd folder)
                                                    (history/recent (assoc settings :workspace folder))))))
-          interactive? (let [outcome (server/run settings)]
+          interactive? (let [outcome (server/run (cond-> settings
+                                                   first? (assoc :welcome {:note setup/rights :starters (suggestions/for-folder (:workspace settings))})))]
                          (if (= :reload outcome) outcome (when outcome (println outcome))))
           (and tty? prompt) (with-open [tty (-> (TerminalBuilder/builder) (.system true) (.nativeSignals false) .build)]
                               (script settings (term/stdout-stream tty)))
           (or prompt direct?) (script settings nil)
           :else (let [text (slurp *in*)]
                   (when-not (str/blank? text) (script (assoc settings :prompt text) nil))))))))
+
+(defn- choose-service!
+  "Asks for a model service in this terminal. Returns what to tell the person."
+  [opts]
+  (platform/check!)
+  (:text (setup/start! {:env #(System/getenv %) :file (config/settings-file (:config opts))
+                        :settings (workspace/start (System/getProperty "parensail.workspace" ".") (:directory opts))
+                        :forms? (terminal?)})))
+
+(defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
+  (when (or (> (count (filter some? [action eval prompt])) 1)
+            (and image-files (or action eval))
+            (and resume (or action eval no-history)) (and ask (or yes auto full budget))
+            (and full (or auto (:read-only? opts)))
+            (and (:allow-search opts) (:read-only? opts))
+            (and (:inline opts) (:mouse opts))
+            (and no-history (= action :sessions)))
+    (throw (ex-info "Incompatible options. See parensail --help." {})))
+  (let [first? (and (terminal?) (not eval) (contains? #{nil :models} action) (setup/needed? (:config opts) #(System/getenv %)))]
+    (if (= :setup action)
+      (some->> (choose-service! opts) println)
+      (do (when first? (println (choose-service! opts)))
+          (work (cond-> opts (and first? (nil? action) (not prompt)) (assoc :first? true)))))))
 
 (defn start
   "Runs the application with these arguments and returns the exit code."
@@ -353,7 +382,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                    (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
                    0)
         (if (= :reload (run (if (seq restart)
-                              (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
+                              (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?]))
                               opts)))
           75
           0)))

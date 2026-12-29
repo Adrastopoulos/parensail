@@ -76,6 +76,8 @@
               (when-let [job (load! true)] @job)
               (when-let [e (:error @entries)] (throw e))
               (:ids @entries))
+     ;; Another service has other models.
+     :forget! #(locking flight (reset! entries nil) (reset! flight nil))
      :close! (fn []
                (reset! closed? true)
                ((:close! repository))

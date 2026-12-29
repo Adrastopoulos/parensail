@@ -9,7 +9,7 @@
 
 (def command
   {:repl? true :args "[server]"
-   :help "List the sign-ins of your MCP servers, or sign in to one through the browser"
+   :help "List the sign-ins of your MCP servers and model services, or sign in to one through the browser"
    :run (fn ([_] (vec (client/logins)))
           ([_ server] (client/login! server) [{:server server :state :signed-in}]))
    :show (fn [{:keys [ui]} logins]
@@ -17,4 +17,4 @@
              (term/message! ui (if (seq logins)
                                  (str/join "\n" (for [{:keys [server state]} logins]
                                                   (format (str "%-" width "s  %s") server (states state))))
-                                 "No MCP servers over HTTP are configured."))))})
+                                 "No MCP server over HTTP and no model service with a sign-in is configured."))))})

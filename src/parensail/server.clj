@@ -26,10 +26,12 @@
             [parensail.security.permissions :as permissions]
             [parensail.workspace.project :as project]
             [parensail.provider :as provider]
+            [parensail.provider.access :as access]
             [parensail.release :as release]
             [parensail.runtime :as runtime]
             [parensail.security.sandbox :as sandbox]
             [parensail.session.core :as session]
+            [parensail.setup :as setup]
             [parensail.session.sessions :as sessions]
             [parensail.session.transcript :as transcript]
             [parensail.workspace.directory :as workspace])
@@ -113,6 +115,8 @@
   [{:keys [id settings]}]
   (spit (System/getProperty "parensail.restart")
         (pr-str (cond-> {:resume id}
+                  ;; The model of this chat belongs to the service that the person chose here.
+                  (:provider-changed? settings) (assoc :provider (name (:provider settings)) :provider-changed? true)
                   (:switched? settings) (assoc :directory (:workspace settings) :switched? true)))))
 
 (defn- begin-turn!
@@ -183,6 +187,9 @@
                           ;; An update takes only what is installed, which full access can change anyway.
                           (or (and (= "(reload)" (:control request)) (= :full (:mode @(:policy @current))))
                               (glass/ask! glass request)))})))))
+
+(defn- model-window [{:keys [windows]} settings]
+  #(or (config/context-window settings %) (get @windows %)))
 
 (defn- open! [{:keys [settings] :as server} options]
   (let [opened (session/open-session (merge settings options))]
@@ -283,6 +290,58 @@
     (when action (reset! confirmed #{}))
     (push! server)
     result))
+
+;; Model services
+
+(defn- service
+  "The settings of a chat with a service of the settings file, and its connection."
+  [{:keys [current]} {:keys [provider model]}]
+  (let [{:keys [settings state]} @current
+        env #(System/getenv %)
+        fresh (config/settings (config/read-config (:config settings))
+                               {:provider (name provider) :model (or model (:model @state))} env)
+        fresh (merge settings {:model-override nil}
+                     (select-keys fresh [:provider :profile :providers :model :private-files])
+                     (when-not (= (keyword (:provider settings)) (keyword provider)) (select-keys fresh [:effort])))]
+    (assoc fresh :connection (access/connect fresh env) :provider-changed? true)))
+
+(defn- setup!
+  "The person's own act: the core shows the questions and takes the keys."
+  [{:keys [current glass settings chosen] :as server}]
+  (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
+  (confirm! server "Open the settings of your model services?")
+  (let [{:keys [settings]} @current
+        {:keys [text use]} (try (glass/converse! glass #(setup/converse! {:env (fn [name] (System/getenv name)) :file (config/settings-file (:config settings))
+                                                                          :settings settings :running (some-> (:provider settings) keyword)} %))
+                                (catch clojure.lang.ExceptionInfo e (if (setup/quit? e) {:text (ex-message e)} (throw e))))]
+    (when use (reset! chosen (service server use)))
+    {:text text :change? (some? use)}))
+
+(defn- use-service!
+  "Goes on with the service that the person chose. For the idle lane."
+  [{:keys [current chosen offered windows] :as server}]
+  (when-let [{:keys [model effort] :as settings} (first (reset-vals! chosen nil))]
+    (reset! windows {})
+    (let [session (session/renew! @current (assoc settings :model-window (model-window server settings)))]
+      (watch! server session)
+      (reset! current session)
+      (when-let [post (:post (:settings server))] (a2a/serve! post session))
+      (reset! offered nil)
+      (session/set-model! session model)
+      (session/set-effort! session effort)))
+  nil)
+
+(defn- account
+  "The service with this name that signs the person in, or nil if an MCP server has it."
+  [{:keys [current]} name]
+  (let [{:keys [settings]} @current
+        profile (get-in settings [:providers (keyword name)])]
+    (when (and (:sign-in profile) (not (contains? (:mcp settings) (keyword name))))
+      profile)))
+
+(defn- accounts [{:keys [current] :as server}]
+  (for [id (sort (keys (get-in @current [:settings :providers]))) :let [profile (account server (name id))] :when profile]
+    {:server (name id) :state (if (access/signed-in? (access/lasting @current) id profile) :signed-in :needed)}))
 
 (declare take-over!)
 
@@ -396,15 +455,21 @@
                          (throw (ex-info "Memory is off in this session." {}))))
       :logins (fn []
                 (confirm! server "Let changed live code list your connected services?" :logins)
-                (mcp/logins (:clients (session))))
+                (into (mcp/logins (:clients (session))) (accounts server)))
+      :setup (fn [] (setup! server))
+      :use-service (fn [] (use-service! server))
       :login (fn [name]
                (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
                (confirm! server (str "Sign in to " (pr-str name) " in your browser?"))
-               (mcp/sign-in! (:clients (session)) (keyword name)))
+               (if-let [profile (account server name)]
+                 (access/sign-in! (assoc (access/lasting (session)) :event! #(event! server (dissoc % :address))) (keyword name) profile)
+                 (mcp/sign-in! (:clients (session)) (keyword name))))
       :logout (fn [name]
                 (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
                 (confirm! server (str "Remove the stored sign-in for " (pr-str name) "?"))
-                (mcp/sign-out! (:clients (session)) (keyword name)))
+                (if-let [profile (account server name)]
+                  (access/sign-out! (access/lasting (session)) (keyword name) profile)
+                  (mcp/sign-out! (:clients (session)) (keyword name))))
       :forget-memory (fn [id] (memory/forget! (:memory (session)) id))
       :diff (fn [path] (project/diff (workspace) path))
       :candidates (fn [] (project/candidates (workspace)))
@@ -413,7 +478,7 @@
                      (confirm! server "Let changed live code list your directories?" :directories)
                      (workspace/directories (or (get-in (session) [:settings :scratch-origin]) (workspace)) prefix))
       :catalog (fn []
-                 (let [models (provider/catalog (:connection settings))]
+                 (let [models (provider/catalog (get-in (session) [:settings :connection]))]
                    (reset! windows (into {} (keep (fn [{:keys [id context-window]}] (when context-window [id context-window]))) models))
                    models))
       :reloadable (fn [] (session/reloadable? (session)))
@@ -500,7 +565,7 @@
   [self {:keys [glass notes finished] :as base}]
   {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
                              :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
-                             :memories :forget-memory :logins :login :logout
+                             :memories :forget-memory :logins :login :logout :setup :use-service
                              :candidates :git-status :directories :catalog :reloadable :cancel-work
                              :jobs :job-result :stop-job :wake :receive :aside :update :updated :live :copy :finish]]
                      [op (fn [& args] (apply (get (:operations @self) op) args))]))
@@ -521,7 +586,9 @@
   "Gives everything that runs to the code that is loaded now. Changes nothing
   before the new release has passed its test turn."
   [{:keys [self current image settings offered] :as server} note]
-  (let [image (image/rewire image (wiring self server))
+  (let [;; The release before can have had no such entry.
+        server (merge {:chosen (atom nil)} server)
+        image (image/rewire image (wiring self server))
         server (assoc server :image image :settings (assoc settings :image image))
         server (assoc server :operations (operations server))]
     (image/try-release! image)
@@ -564,16 +631,16 @@
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "")
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
-              :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
+              :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome]) :mouse? (:mouse settings))}
         live (image/open settings (wiring server base))
         app (assoc base :image live)
         post (when-not (or (= :repl (:action settings)) (:read-only? settings) (:budget settings) (false? (:peers settings)))
                (a2a/open settings #(event! base %)))
         settings (assoc settings :post post :image live :interactive? true :background? (not (:budget settings))
-                        :model-window #(or (config/context-window settings %) (get @(:windows base) %))
+                        :model-window (model-window base settings)
                         :staged (:staged base)
                         :controls #(controls @server)
                         :approve #(glass/ask! glass %)
