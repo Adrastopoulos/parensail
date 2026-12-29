@@ -67,6 +67,18 @@
     (doseq [[kind body] blocks]
       (term/work! ui kind (cond-> body (and single (= kind :change)) (assoc :bare? true))))))
 
+(defn- command-text
+  "A command as the person reads it: without a change to the directory where it
+  starts anyway, and with ~ for the home directory."
+  [args]
+  (let [workspace (get-in @client/current [:settings :workspace])
+        home (or (System/getProperty "parensail.home") (System/getProperty "user.home"))
+        text (str/join " " args)
+        start (when workspace
+                (some #(when (str/starts-with? text %) %)
+                      (for [quote ["" "'" "\""], end [" && " "; "]] (str "cd " quote workspace quote end))))]
+    (str/replace (subs text (count start)) (str home "/") "~/")))
+
 (defn handle-event!
   "Shows one event of the running job. Called for each event by name, so a new
   definition applies to the next one."
@@ -96,12 +108,12 @@
                 (let [change (dissoc event :type :cell)]
                   (cond full? (term/work! ui :change change)
                         compact? (record! events cell-id :change change))))
-      :command (let [label (str/join " " args)
+      :command (let [label (command-text args)
                      short (term/compact-label label 240)]
                  (if cell
                    (update-cell! events cell-id #(-> % (assoc :command short) (update :commands (fnil inc 0))))
                    (vreset! command short))
-                 (term/status! ui (str "Running " (first args)))
+                 (term/status! ui (str "Running " label))
                  (when (and compact? (not cell)) (term/trace! ui "  $  " label)))
       :output (when-not (= "quiet" @trace) (term/progress! ui text))
       :sources (when (or (nil? cell) (not= "quiet" @trace))
