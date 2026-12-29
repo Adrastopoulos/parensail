@@ -12,6 +12,7 @@
             [parensail.config :as config]
             [parensail.agent.controls :as controls]
             [parensail.ui.glass :as glass]
+            [parensail.hooks :as hooks]
             [parensail.session.history :as history]
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
@@ -53,6 +54,7 @@
    :functions (update-vals (session/functions session) :usage)
    :jobs (update-vals @(:jobs session) #(select-keys % [:model :task :write? :requests :doing :state :question]))
    :running (jobs/running (:background session))
+   :hooks (:hooks session)
    :worker? (some? @(:worker session))
    :search? (:search? session) :open-page? (some? (:open-page! session))
    :windows @windows :build (runtime/info) :live (image/status image)})
@@ -293,15 +295,34 @@
   (reload! @current)
   (deliver finished :reload))
 
+(defn- read-hooks
+  "The hooks as their file has them now."
+  [file]
+  (try (hooks/read-hooks file)
+       (catch clojure.lang.ExceptionInfo e
+         (throw (ex-info (str "Nothing was reloaded, and your earlier hooks stay active. " (ex-message e)) {} e)))))
+
+(defn- replace-hooks! [{:keys [current offered] :as server} hooks]
+  (let [session (session/renew! @current {:hooks hooks})]
+    (watch! server session)
+    (reset! current session)
+    (reset! offered nil)
+    (event! server {:type :notice :text (str "Loaded your hooks again: " (str/join ", " (:hooks session)) ".")})))
+
 (defn- update!
-  "Loads the installed release into this process."
-  [server]
+  "Loads the installed release and the person's hooks into this process."
+  [{:keys [settings] :as server}]
   (confirm! server "Update Parensail to the release that is installed now?")
   (let [running (release/running)
         installed (release/installed)
-        {:keys [text restart?]} (release/problem running installed)]
+        {:keys [text restart? current?]} (release/problem running installed)
+        file (:hooks-file settings)
+        ;; First, because a new process does not start with a wrong file.
+        hooks (when file (read-hooks file))
+        server (cond-> server file (assoc-in [:settings :hooks] hooks))]
     (cond
       restart? (restart! server text)
+      (and current? file) (replace-hooks! server hooks)
       text (throw (ex-info text {}))
       :else (let [revision (str (:revision (:build installed)))
                   note (str "Updated Parensail to " (subs revision 0 (min 7 (count revision))) ".")]
@@ -327,7 +348,7 @@
       :helpers (fn [] (session/helpers! (session)))
       :invoke (fn [name & args]
                 (when-not (operator-operations name) (throw (ex-info "Unavailable operation." {})))
-                (apply (get-in (session) [:operations name :invoke]) args))
+                (binding [session/*lane* "person"] (apply (get-in (session) [:operations name :invoke]) args)))
       :set-model (fn [model] (session/set-model! (session) model) nil)
       :set-effort (fn [effort] (session/set-effort! (session) effort) nil)
       :permit (fn [mode]
@@ -488,7 +509,7 @@
         server (assoc server :image image :settings (assoc settings :image image))
         server (assoc server :operations (operations server))]
     (image/try-release! image)
-    (let [session (session/renew! @current {:image image})]
+    (let [session (session/renew! @current {:image image :hooks (:hooks settings)})]
       (watch! server session)
       (reset! current session)
       (reset! self server)

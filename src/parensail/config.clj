@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.hooks :as hooks]
             [parensail.protocol.mcp.config :as mcp-config]
             [parensail.security.policy :as policy]))
 
@@ -41,9 +42,12 @@
         (let [beside #(io/file (.getParentFile (.getAbsoluteFile file)) %)
               private (cond-> [file]
                         (:policy-file config) (conj (beside (:policy-file config)))
+                        (:hooks-file config) (conj (beside (:hooks-file config)))
                         (:mcp-file config) (conj (mcp-config/source (:mcp-file config))))]
           (cond-> config
-            (or (:mcp-file config) (:policy-file config)) (assoc :private-files private)
+            (or (:mcp-file config) (:policy-file config) (:hooks-file config)) (assoc :private-files private)
+            (:hooks-file config) (as-> config (let [file (beside (:hooks-file config))]
+                                                (assoc config :hooks-file file :hooks (hooks/read-hooks file))))
             (:init-file config) (assoc :init (slurp (beside (:init-file config))))
             (:policy-file config) (assoc :command-policy (policy/read-policy (beside (:policy-file config))))
             (:mcp-file config) (assoc :mcp (mcp-config/servers (:mcp-file config) (:mcp config {}))))))

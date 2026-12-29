@@ -468,16 +468,21 @@
   place of an :effort. That needs a connection and model that are `persistent?`.
 
   :long-cache? asks the provider to keep the prompt for an hour, where the protocol
-  offers that. It is for a chat that often waits longer than some minutes."
+  offers that. It is for a chat that often waits longer than some minutes.
+
+  :before-request of the connection is a function of the model and the body that can
+  return another body. It must give the same for messages that it had before, because
+  a change near the start makes the provider read the whole chat again."
   [{:keys [connection model effort deadline emit observe tool long-cache?] :as request} messages]
-  (let [connection (if deadline (:codex connection) connection)
+  (let [before-request (:before-request connection (fn [_ body] body))
+        connection (if deadline (:codex connection) connection)
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        payload (body {:model model :effort effort :deadline deadline :tool tool :long-cache? long-cache?} wire)]
+        payload (before-request model (body {:model model :effort effort :deadline deadline :tool tool :long-cache? long-cache?} wire))]
     (with-retries connection request
       (fn [shown!]
         (let [{:keys [wire] :as turn}

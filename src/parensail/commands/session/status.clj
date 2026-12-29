@@ -33,7 +33,7 @@
                                   (when (:input helpers)
                                     (str "Helper agents: " (str/join " · " (remove nil? [(tokens helpers) (price helpers)]))))])))))
 
-(defn- facts [{:keys [id state store meter settings] :as session} active? trace]
+(defn- facts [{:keys [id state store meter settings hooks] :as session} active? trace]
   (let [{:keys [model effort interrupted? messages pending]} @state
         work (work meter)
         spent (spent meter)]
@@ -42,6 +42,7 @@
       model (assoc :model model)
       effort (assoc :effort effort)
       trace (assoc :trace trace)
+      (seq hooks) (assoc :hooks hooks)
       work (assoc :work work)
       spent (assoc :spent spent)
       (or active? interrupted?) (assoc :state (if active? "active" "unfinished")))))
@@ -51,10 +52,11 @@
    :run (fn [{:keys [session busy? trace direct? bench]}]
           ((:workspace! bench))
           (facts session busy? (when-not direct? @trace)))
-   :show (fn [{:keys [ui]} {:keys [session saved workspace permissions turns model effort trace work spent state]}]
+   :show (fn [{:keys [ui]} {:keys [session saved workspace permissions turns model effort trace work spent state hooks]}]
            (term/prose! ui (str (when model (str "Model: " model (when effort (str " · " effort)) "\n"))
                                 "Session: " session (when-not saved " (not saved)") " · " turns (if (= turns 1) " turn" " turns")
                                 (when state (str " · " state)) (when work (str "\n" work)) (when spent (str "\n" spent))
                                 "\n" (permissions/text permissions)
+                                (when (seq hooks) (str "\nYour hooks: " (str/join ", " hooks)))
                                 (when trace (str "\nTrace: " trace))
                                 "\nWorkspace: " workspace)))})
