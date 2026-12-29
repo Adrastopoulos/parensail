@@ -1,6 +1,7 @@
 (ns parensail.workspace.process-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.platform :as platform]
             [parensail.repl.host :as repl]
             [parensail.workspace.output :as output]
             [parensail.workspace.process :as process])
@@ -40,6 +41,20 @@
                 (.waitFor proc)
                 (left text)
                 (finally (run! #(.destroyForcibly ^ProcessHandle %) (running text)))))))
+
+(deftest a-process-is-known-again-until-it-ends-whatever-the-clock-says
+  (let [proc (.start (ProcessBuilder. ["sleep" "100"]))
+        pid (.pid proc) other (.pid (ProcessHandle/current))
+        mark (platform/started pid)]
+    (try
+      (is (process/runs? pid mark))
+      (is (process/runs? pid (str (.get (.startInstant (.info (.toHandle proc)))))) "An older release has written this.")
+      (is (not (process/runs? other mark)))
+      (is (not (process/runs? pid nil)))
+      (when (= "Linux" (System/getProperty "os.name"))
+        (is (re-matches #"[0-9a-f-]{36}/\d+" mark) "No time of day, which changes with the clock."))
+      (finally (.destroyForcibly proc) (.waitFor proc)))
+    (is (not (process/runs? pid mark)))))
 
 (deftest nothing-that-a-repl-started-outlives-it
   (let [dir (.toFile (.toRealPath (Files/createTempDirectory "group" (make-array FileAttribute 0)) (make-array java.nio.file.LinkOption 0)))]

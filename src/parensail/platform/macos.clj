@@ -115,6 +115,8 @@
    :program (fn [^Process proc] (.toHandle proc))
    :end-group (fn [id] ["/bin/sh" "-c" "kill -KILL -- \"-$1\"" "sh" (str id)])
    :inner-id (fn [^ProcessHandle child] (.pid child))
+   ;; macOS notes the time once, when the process starts.
+   :started (fn [pid] (-> (ProcessHandle/of pid) (.flatMap #(.startInstant (.info ^ProcessHandle %))) (.map str) (.orElse nil)))
    :developer-tools developer-tools
    ;; What the user installed comes first, as in a shell. The developer tools must
    ;; precede their stubs in /usr/bin.

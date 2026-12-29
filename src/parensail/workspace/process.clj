@@ -11,10 +11,14 @@
            [java.util.concurrent TimeUnit]
            [java.util.stream Stream]))
 
-(defn started
-  "When a process started. With its number this tells it from a later one."
-  [pid]
+(defn- start-time [pid]
   (-> (ProcessHandle/of pid) (.flatMap #(.startInstant (.info ^ProcessHandle %))) (.map str) (.orElse nil)))
+
+(defn runs?
+  "Whether the process still runs for which `platform/started` gave this text. A process
+  of an older release has noted its start as a time."
+  [pid started]
+  (boolean (and pid started (or (= started (platform/started pid)) (= started (start-time pid))))))
 
 (defn explain
   "An error in words for a reader."
