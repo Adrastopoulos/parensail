@@ -52,8 +52,8 @@
 (def ^:private ^:dynamic *cell*
   "The evaluation that this thread serves: whether the person :denied? a request,
   the images :attached, the :command that runs, :away? when no turn waits for it
-  any more, the :clock that stops while the person is asked, and the :shown ID of
-  the cell on the screen."
+  any more, the :clock that stops while the person is asked, the :shown ID of the
+  cell on the screen, and the failure of a command that the cell left :unhandled."
   nil)
 
 (defn- tagged
@@ -62,7 +62,7 @@
   (if-let [id (:shown *cell*)] (assoc event :cell id) event))
 
 (defn- new-cell [shown]
-  {:shown shown :denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
+  {:shown shown :unhandled (volatile! nil) :denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
 
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
@@ -113,7 +113,9 @@
   "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
   [{:keys [settings operations attach! event!]} {:keys [paths dirs]}]
   (let [{:keys [workspace read-only? executables git home]} settings]
-    (repl/start workspace {:operations operations :read-paths paths :event! #(event! (tagged %))
+    (repl/start workspace {:operations operations :read-paths paths :event! #(if (= :unhandled (:type %))
+                                                                               (vreset! (:unhandled *cell*) (select-keys % [:exit :cause]))
+                                                                               (event! (tagged %)))
                            :read-only? read-only? :executables executables :git git :home home :dirs dirs
                            :image! #(attach! (media/prepare %))})))
 
@@ -269,11 +271,8 @@
 (defn- background
   "What the model gets beside a prompt or a result: facts, what the person ran,
   and what happened in the background."
-  [{:keys [event! background] :as session} found]
-  (let [ids (jobs/ready background)
-        news (jobs/news! background)]
-    (when news (event! {:type :notice :text (str "Told the agent: " (str/join ", " ids) " · (jobs)")}))
-    (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session)) news])))))
+  [{:keys [background] :as session} found]
+  (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session)) (jobs/news! background)]))))
 
 (defn- evaluation
   "Runs a cell of the agent and returns a map: the :content of its result, whether
@@ -285,8 +284,9 @@
                       (if (:reset-worker (ex-data e))
                         {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
                         (throw e))))
-        images (first (reset-vals! (:attached *cell*) []))]
-    (cond-> (if (string? result) {:content result} (select-keys result [:content :failed]))
+        images (first (reset-vals! (:attached *cell*) []))
+        unhandled @(:unhandled *cell*)]
+    (cond-> (if (string? result) (cond-> {:content result} unhandled (assoc :failed unhandled)) (select-keys result [:content :failed]))
       (seq images) (assoc :images images))))
 
 (def ^:private default-wait 10000)
@@ -313,13 +313,15 @@
   [{{:keys [failed]} :value error :error} log]
   (cond
     (instance? InterruptedException error) {:state :stopped}
-    error (do (output/append-text! log (str "\n" (or (ex-message error) error))) {:state :failed})
-    failed (merge {:state :failed} (select-keys failed [:exit]))
+    error (let [text (str (or (ex-message error) error))]
+            (output/append-text! log (str "\n" text))
+            {:state :failed :cause text})
+    failed (merge {:state :failed} (select-keys failed [:exit :cause]))
     :else {:state :finished}))
 
 (defn- run-cell!
   "Runs a cell. Returns its result, or what tells the model that it goes on."
-  [{:keys [background event!] :as session} shown code title ms]
+  [{:keys [background] :as session} shown code title ms]
   (let [id (jobs/new-id)
         log (output/open id)
         cell (new-cell shown)
@@ -334,8 +336,8 @@
                            :ending #(ending % log)}
                           #(evaluation session code log)))]
     (cond
-      (nil? outcome) (do (event! {:type :notice :text (str "Goes on in the background · (jobs \"" id "\")")})
-                         {:content (went-away id cell log)})
+      ;; Whether it fails is not known yet.
+      (nil? outcome) {:content (went-away id cell log) :failed nil :running id}
       error (throw error)
       :else (do (when (output/cut? log repl/shown-limit)
                   (jobs/add! background {:id id :kind :cell :label label :output log :state (if (:failed value) :failed :finished)}))
@@ -357,12 +359,12 @@
                             {:declined true})))
           (event! {:type :status :text "Evaluating" :cell id})
           (if-let [reason (hooks/refusal (:hooks-run session) "repl" [code])]
-            (do (event! {:type :result :id id :text reason})
+            (do (event! {:type :result :id id :text reason :error? true})
                 reason)
             (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
-              (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
+              (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images :running])))
               (let [context (background session nil)]
-                (cond-> result context (assoc :context context)))))))
+                (cond-> (dissoc result :running) context (assoc :context context)))))))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))

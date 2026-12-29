@@ -53,18 +53,24 @@
       (concat [(band AttributedString/EMPTY)] rows [(band AttributedString/EMPTY)])
       rows)))
 
-(def ^:private marks {:good "✓" :bad "✗" :stopped "–" :open "·"})
+(def ^:private marks {:running "▸" :good "✓" :bad "✗" :stopped "–" :open "·"})
 
-(defn- step [theme width {:keys [mark title detail note]}]
+(defn- muted-lines [theme width lines]
+  (for [line lines]
+    (theme/line theme ["    "] [(theme/clip (one-line line) (max 1 (- width 4))) :muted])))
+
+(defn- step [theme width {:keys [mark title detail note lines]}]
   (let [note (theme/clip (str note) (quot width 2))
         room (max 1 (- width 4 (if (seq note) (+ 2 (theme/columns note)) 0)))
         title (theme/clip (one-line title) room)
         left (- room (theme/columns title) 2)
         detail (when (and detail (>= left 8)) (theme/clip (one-line detail) left))
         used (+ (theme/columns title) (if detail (+ 2 (theme/columns detail)) 0))]
-    [(theme/line theme ["  "] [(marks mark) ({:good :good :bad :bad :open :accent} mark :dim)] [" "] [title]
+    (cons
+     (theme/line theme ["  "] [(marks mark) ({:good :good :bad :bad :open :accent :running :accent} mark :dim)] [" "] [title]
                  [(when detail "  ")] [detail (if (= mark :bad) :muted :dim)]
-                 [(when (seq note) (.repeat " " (int (+ 2 (- room used)))))] [note :dim])]))
+                 [(when (seq note) (.repeat " " (int (+ 2 (- room used)))))] [note :dim])
+     (muted-lines theme width lines))))
 
 (defn- change [theme width {:keys [path line added removed hunks bare?] :as event}]
   (let [language (highlight/language path)
@@ -89,10 +95,12 @@
      (when (pos? hidden)
        [(theme/line theme [(str "    … " hidden " more " (if (= 1 hidden) "line" "lines")) :dim])]))))
 
-(defn- failure [theme width {:keys [command exit lines]}]
-  (cons (first (step theme width {:mark :bad :title command :note (str "exit " exit)}))
-        (for [line lines]
-          (theme/line theme ["    "] [(theme/clip (one-line line) (max 1 (- width 4))) :muted]))))
+(defn- failure
+  "A command that failed inside a step, or one that its step dealt with."
+  [theme width {:keys [command exit lines handled?]}]
+  (step theme width (if handled?
+                      {:mark :open :title command :note (str "exit " exit)}
+                      {:mark :bad :title command :note (str "exit " exit) :lines lines})))
 
 (defn- output
   "Plain output. The rest of a long line stays below its start."

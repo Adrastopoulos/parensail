@@ -7,7 +7,8 @@
             [clojure.walk :as walk]
             [parensail.repl.files :as files]
             [parensail.repl.shell :as shell]
-            [parensail.repl.wire :as wire])
+            [parensail.repl.wire :as wire]
+            [parensail.workspace.failure :as failure])
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]
            [java.util Base64]
@@ -119,11 +120,38 @@
              ^Process process (:processes @state) :when (.isAlive process)]
          (.pid process))))
 
+(defn- returned!
+  "Remembers the last command of a form, and all that failed. A command that failed
+  and printed nothing is an answer, such as that of a search without a match."
+  [{:keys [exit out err] :as result}]
+  (when-let [{:keys [state]} *run*]
+    (let [failed? (not (or (= 0 exit) (and (empty? out) (empty? err))))]
+      (swap! state #(cond-> (assoc % :last-failed (when failed? result)) failed? (update :failures (fnil conj []) result))))))
+
+(defn- unhandled
+  "The failed command that a form did not deal with: the value passes its result on,
+  or there is no value, only output, after it. Any other value is an answer of the
+  form itself."
+  [{:keys [last-failed failures]} value]
+  (let [value (if (and (var? value) (bound? value)) @value value)
+        from? (fn [x {:keys [exit out err] :as failure}]
+                (or (identical? x failure)
+                    (and (map? x) (= exit (:exit x)))
+                    (and (string? x) (seq x) (or (= x out) (= x err)))))
+        found (if (nil? value)
+                last-failed
+                (some (fn [failure] (when (some #(from? % failure) (cons value (cond (map? value) (take 100 (vals value))
+                                                                                     (sequential? value) (take 100 value))))
+                                      failure))
+                      (rseq (or failures []))))]
+    (when found {:exit (:exit found) :cause (failure/cause found)})))
+
 (defn- host-function [out op view?]
   (with-meta
     (fn [& args]
       (let [value (walk/keywordize-keys
                    (request! #(send! out (:lane *run*) "call" {:id % :op op :args (mapv argument args)})))]
+        (when (#{"host/run" "project/run"} op) (returned! value))
         (if (and view? (instance? clojure.lang.IObj value))
           (vary-meta value assoc ::view op)
           value)))
@@ -217,6 +245,7 @@
                 *print-length* 100 *print-level* 12
                 shell/*start!* start-process!
                 shell/*go-on!* go-on!
+                shell/*returned!* returned!
                 shell/*check!* (when (contains? operations "policy/check")
                                  (fn [& args] (apply (find-var 'policy/check) args)))
                 files/*changed!* (fn [change] (when (:open? @(:state run)) (send! out lane "edit" change)))
@@ -228,7 +257,9 @@
             (= kind "init") ["result" (helpers)]
             ;; The prompt shows such a value as a list or a table. The agent reads data.
             (and view (str/starts-with? lane "person")) ["view" [view value]]
-            :else (do (pr value) ["result" nil])))))))
+            :else (do (pr value)
+                      (when-let [failure (unhandled @(:state run) value)] (send! out lane "unhandled" failure))
+                      ["result" nil])))))))
 
 (defn- run-form! [out operations lane form]
   (let [run {:lane lane :printed (StringBuilder.) :state (atom {:open? true :calls {} :processes #{}})}]

@@ -233,6 +233,12 @@
     (catch clojure.lang.ExceptionInfo _ true)
     (catch InterruptedException _ false)))
 
+(defn- tell-unhandled!
+  "The form ended, but a command in it failed and nothing in the form dealt with that."
+  [{:keys [event!]} {:strs [exit cause]}]
+  (when (and event! (int? exit) (string? cause))
+    (event! {:type :unhandled :exit exit :cause cause})))
+
 (defn- await-result [worker lane log on-error calls]
   (let [images (volatile! {})
         printed #(output/excerpt log shown-limit)]
@@ -249,6 +255,7 @@
                     (output/append-text! log (str "\n" problem))
                     (on-error failed))
           "edit" (do (show-edit! worker payload) (recur))
+          "unhandled" (do (tell-unhandled! worker payload) (recur))
           "image" (do (receive-image! worker lane images payload) (recur))
           "call" (do (respond! worker lane calls payload) (recur))
           (throw (ex-info "Malformed REPL message." {:reset-worker true})))))))

@@ -43,7 +43,11 @@
 
 (deftest a-step-names-the-cause-of-a-failure-and-never-marks-one-as-done
   (doseq [[cell expected] [[{:title "Run" :result "…" :failed {:cause "def discount(x):\n  ...\nAssertionError\n" :exit 1}}
-                            {:mark :bad :title "Run" :detail "AssertionError" :note "exit 1"}]
+                            {:mark :bad :title "Run" :detail nil :note "exit 1" :lines ["def discount(x):" "  ..." "AssertionError"]}]
+                           [{:title "Run" :result "…" :failed {:cause "Not found" :exit 4}}
+                            {:mark :bad :title "Run" :detail nil :note "exit 4" :lines ["Not found"]}]
+                           [{:title "Check" :result "Still running as ab12." :failed false :running "ab12" :note "9.0s"}
+                            {:mark :running :title "Check" :detail "goes on · (jobs \"ab12\")" :note "9.0s"}]
                            [{:title "Run" :result "…" :failed {:cause "Divide by zero"} :note "1.2s"}
                             {:mark :bad :title "Run" :detail "Divide by zero" :note "1.2s"}]
                            [{:title "Read a log" :result "Error: Command exited 1: an old line\nnil" :failed false :note "1.2s"}

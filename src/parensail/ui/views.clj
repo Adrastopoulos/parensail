@@ -32,26 +32,38 @@
                         :let [n (counts key)] :when n]
                     (str n " " label))))
 
-(defn- cause-line [{:keys [cause exit]}]
+(defn- cause-lines [{:keys [cause exit]}]
   ;; A command prints its own cause last, after what it did before.
-  ((if exit last first) (remove str/blank? (str/split-lines cause))))
+  ((if exit #(take-last 4 %) #(take 1 %)) (remove str/blank? (str/split-lines (str cause)))))
 
 (defn step
-  "A finished cell as a :step block. The result is the text that the model got.
-  :failed is false for a cell that ran to its end. Without it that is unknown."
-  [{:keys [title code result stopped? failed change command note]}]
-  (let [exit (when-not stopped? (:exit failed))
+  "A cell as a :step block. The result is the text that the model got. :failed is
+  false for a cell that ran to its end. Without it that is unknown. :running is the
+  ID under which a cell goes on in the background."
+  [{:keys [title code result stopped? failed running change command note]}]
+  (let [lines (when (and failed (not stopped?)) (seq (cause-lines failed)))
+        ;; The words of a command stand below the step, as the command wrote them.
+        below? (and lines (:exit failed))
+        exit (when-not stopped? (:exit failed))
         result (when-not (contains? #{"nil" "\"\""} result) (not-empty (str/trim (str result))))]
-    {:mark (cond stopped? :stopped failed :bad (false? failed) :good :else :open)
-     :title (or title (str "clj " code))
-     :detail (cond stopped? result
-                   failed (cause-line failed)
-                   change (str (:path change) ":" (:line change))
-                   command command
-                   (and result (or (not title) (< (count result) 60))) (str "→ " result))
-     :note (str/join "  " (remove nil? [(when change (str "+" (:added change) " −" (:removed change)))
-                                        (when exit (str "exit " exit))
-                                        note]))}))
+    (cond-> {:mark (cond stopped? :stopped running :running failed :bad (false? failed) :good :else :open)
+             :title (or title (str "clj " code))
+             :detail (cond stopped? result
+                           running (str "goes on · (jobs \"" running "\")")
+                           failed (when-not below? (first lines))
+                           change (str (:path change) ":" (:line change))
+                           command command
+                           (and result (or (not title) (< (count result) 60))) (str "→ " result))
+             :note (str/join "  " (remove nil? [(when change (str "+" (:added change) " −" (:removed change)))
+                                                (when exit (str "exit " exit))
+                                                note]))}
+      below? (assoc :lines (vec lines)))))
+
+(defn ended
+  "The end of a job in the background as a :step block."
+  [{:keys [label state exit cause note]}]
+  (step {:title label :stopped? (= :stopped state) :note note
+         :failed (if (= :failed state) (cond-> {:cause (or cause "")} exit (assoc :exit exit)) false)}))
 
 (defn turn-summary
   "Compact completion line: elapsed time, steps, distinct files and line counts."
