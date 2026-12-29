@@ -1,5 +1,5 @@
 """Opens Parensail in a terminal for the first time, answers its questions, and
-gets the first answer of a model. first_start.py PROGRAM HOME"""
+gets the first answer of a model. Then it adds a second service. first_start.py PROGRAM HOME"""
 import fcntl, json, os, pty, re, select, struct, sys, termios, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,8 +21,8 @@ class Model(BaseHTTPRequestHandler):
         self.reply("application/json", json.dumps({"data": [{"id": "old-1", "created": 1}, {"id": "new-2", "created": 2}]}).encode())
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        answer = {"choices": [{"delta": {"content": "Hello, stranger."}, "finish_reason": "stop"}]}
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        answer = {"choices": [{"delta": {"content": f"Hello from {asked['model']}."}, "finish_reason": "stop"}]}
         self.reply("text/event-stream", f"data: {json.dumps(answer)}\n\ndata: [DONE]\n\n".encode())
 
 
@@ -35,9 +35,12 @@ def main(program, home):
                                        "PATH": "/usr/bin:/bin", "TERM": "xterm-256color"})
     fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     started = time.time()
-    for wanted, answer in [("Service: ", "address"), ("/v1: ", f"http://127.0.0.1:{server.server_address[1]}/v1"),
-                           ("not shown", ""), ("Model: ", "1"), ("Ask anything", "hello"), ("Hello, stranger.", "(+ 40 2)"),
-                           ("42", "(exit)")]:
+    for wanted, answer in [("Which service", "another"), ("Address of", f"127.0.0.1:{server.server_address[1]}"),
+                           ("How do you sign in", ""), ("Which API", ""), ("Which model", ""), ("Ask anything", "hello"), ("Hello from new-2.", "(+ 40 2)"),
+                           # The same chat goes on with a service that the person adds.
+                           ("42", "(setup)"), ("Models and services", "add"), ("Which service", "another"),
+                           ("Address of", f"127.0.0.1:{server.server_address[1]}"), ("How do you sign in", ""), ("Which API", ""),
+                           ("Which model", "old-1"), ("from now on", ""), ("Added", "again"), ("Hello from old-1.", "(exit)")]:
         shown, end = b"", time.time() + 60
         while wanted not in re.sub(r"\x1b\[[0-9;:?]*[a-zA-Z]", "", shown.decode(errors="replace")):
             if time.time() > end:
