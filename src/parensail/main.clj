@@ -201,7 +201,7 @@ text) shows you a line, (mcp \"server\" \"tool\" {...}) calls a tool of a server
 (status) lists what is active. (reload) loads the file again. See examples/hooks.clj.
 At 70% of the model's context window, the model writes a summary in the background.
 It then replaces the older messages between two turns, or at 80% of the window. Your
-own words stay beside it as quotes. The window comes from :context-windows or the
+own words and those of other agents stay beside it as quotes. The window comes from :context-windows or the
 endpoint. If neither tells it, the chat says so and assumes 128000 tokens until the
 endpoint refuses a request as too long. An image counts as 6400 characters, and a
 request has up to 100 images. The latest exchange always stays intact.

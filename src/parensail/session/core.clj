@@ -495,6 +495,7 @@
                      {:messages (conj messages (merge {:role "user"} (attachment/content prompt)))
                       :context #(:context @state) :update! #(swap! state update :context %) :job compaction
                       :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
+                      :notice? #(or (= background-news %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
                       :on-cut #(event! (shortened %))
                       :complete (cuttable session
                                           (complete (assoc request :until end :deadline (when persistent? end)
