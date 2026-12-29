@@ -64,11 +64,11 @@
   another directory that the user opened."
   [workspace dirs directory]
   (when-not (and (string? directory) (<= (count directory) 1024))
-    (throw (ex-info "Expected a workspace-relative directory." {})))
+    (throw (ex-info "Expected a workspace-relative directory." {:argument true})))
   (let [absolute? (str/starts-with? directory "/")
         root (if absolute?
                (or (some (fn [dir] (when (or (= dir directory) (str/starts-with? directory (str dir "/"))) dir)) (some-> dirs deref))
-                   (throw (ex-info "Expected a workspace-relative directory, or a path in an added directory." {})))
+                   (throw (ex-info "Expected a workspace-relative directory, or a path in an added directory." {:argument true})))
                workspace)
         parts (parts (if absolute? (subs directory (count root)) directory))
         text (str/join "\n\n" (remove nil? (concat (when absolute? (root-guidance root)) (nested root parts))))]

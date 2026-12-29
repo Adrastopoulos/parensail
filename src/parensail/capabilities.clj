@@ -95,10 +95,10 @@
     (and (:git session) (:writes session)) (into (commit/operations session))
     (seq mcp) (into (mcp-operations session))
     web (into (web-operations session))
-    web (assoc "web/read" {:usage "(web/read url) raw GET: :status, response :headers, the HTML or other :body, and any :location"
+    web (assoc "web/read" {:example "(web/read \"https://example.org\")" :usage "(web/read url) raw GET: :status, response :headers, the HTML or other :body, and any :location"
                            :invoke (partial host/fetch approve)}
-               "web/page" {:usage (str "(web/page url) GET and extract readable source text. Continue with (web/page url :next-value)"
-                                       " on the last page without another request. Redirects require separate approval. Cite the URL.")
+               "web/page" {:example "(web/page \"https://example.org\")" :usage (str "(web/page url) GET and extract readable source text. Continue with (web/page url :next-value)"
+                                                                                     " on the last page without another request. Redirects require separate approval. Cite the URL.")
                            :invoke (web/page-reader approve)})
     commands (assoc "project/home" {:usage "(project/home) returns the host home path (not the worker's user.home)"
                                     :invoke (fn [] (System/getProperty "user.home"))}

@@ -81,7 +81,7 @@
           ;; The middle of an extreme output is gone.
           from (if (and (nat-int? from) (<= limit from (- total limit))) (- total limit) from)]
       (when-not (and (nat-int? from) (<= from total))
-        (throw (ex-info (str "Give an offset within the output, from 0 to " total ".") {})))
+        (throw (ex-info (str "Give an offset within the output, from 0 to " total ".") {:argument true})))
       (let [to (min total (+ from size) (if (and (< from limit) (> total (* 2 limit))) limit total))
             data (slice output from to)
             [_ end :as part] (whole data (zero? from) (= to total))]
