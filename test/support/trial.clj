@@ -1,4 +1,4 @@
-(ns trial
+(ns support.trial
   "Opens the application that is in this directory and works through one short
   chat, as a person would. That shows that the release works, and the JVM of each
   process writes a cache with the classes and profiles that this needed.
@@ -127,3 +127,5 @@
     (main/start "--config" (str config) "--provider" "trial" "--model" "trial"))
   (.stop server 0)
   (spit (io/file home "processes") (str/join " " (map Process/.pid @ended))))
+;; Its idle threads would hold this process for a minute.
+(shutdown-agents)
