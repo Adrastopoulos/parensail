@@ -61,7 +61,7 @@
                          " need a separate host run, never an automatic retry.")
             :reload? (boolean reload?)
             :reload (if reload?
-                      "(reload) restarts the app and resumes this conversation. REPL bindings and grants made in this session are lost."
+                      "(reload) loads the installed release into this process. The conversation, REPL, grants and jobs stay. A release with other libraries or another JDK restarts the app instead."
                       "(reload) is unavailable. It needs the interactive terminal launcher and a saved conversation.")
             :update (case mode
                       :installed (str (when (not= match :same-head)

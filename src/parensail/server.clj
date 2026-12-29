@@ -22,6 +22,7 @@
             [parensail.permissions :as permissions]
             [parensail.project :as project]
             [parensail.provider :as provider]
+            [parensail.release :as release]
             [parensail.runtime :as runtime]
             [parensail.sandbox :as sandbox]
             [parensail.session :as session]
@@ -132,19 +133,23 @@
 (defn- controls
   "The functions that the interface offers to the REPL. A new image, or a change to
   the running one, can have others."
-  [{:keys [peer glass current offered]}]
+  [{:keys [peer glass current offered again]}]
   (or @offered
       (when-let [{:keys [link]} @peer]
         (reset! offered
                 (controls/functions
                  (link/call! link :controls)
                  {:run! (fn [name args]
+                          ;; The agent goes on after an update that it asked for.
+                          (when (and (= "reload" name) (= "agent" session/*lane*)) (reset! again true))
                           (link/call! (or (:link @peer) (throw (ex-info "The interface is restarting. Try again." {})))
                                       :control name args))
                   :ask! (fn [request]
                           (when (and (= "agent" session/*lane*) (permissions/unattended? (:policy @current)))
                             (throw (ex-info "Not run: this needs the user, who is away. Continue other work and report it." {})))
-                          (glass/ask! glass request))})))))
+                          ;; An update takes only what is installed, which full access can change anyway.
+                          (or (and (= "(reload)" (:control request)) (= :full (:mode @(:policy @current))))
+                              (glass/ask! glass request)))})))))
 
 (defn- open! [{:keys [settings] :as server} options]
   (let [opened (session/open-session (merge settings options))]
@@ -234,6 +239,36 @@
     (when action (reset! confirmed #{}))
     (push! server)
     result))
+
+(declare take-over!)
+
+(defn- updated-note []
+  (str "Background notification, not a new instruction: Parensail now runs revision " (:revision (runtime/info))
+       ". This chat and its REPL went on. Continue only the requested work."))
+
+(defn- restart!
+  "Ends this process. The launcher starts the installed release and resumes the chat."
+  [{:keys [current finished]} reason]
+  (when (some (complement realized?) (map :job (vals @(:jobs @current))))
+    (throw (ex-info (str reason " That takes a restart, and agents are running. Wait for them, or use (stop), which keeps their work. Then (reload).") {})))
+  (reload! @current)
+  (deliver finished :reload))
+
+(defn- update!
+  "Loads the installed release into this process."
+  [server]
+  (confirm! server "Update Parensail to the release that is installed now?")
+  (let [running (release/running)
+        installed (release/installed)
+        {:keys [text restart?]} (release/problem running installed)]
+    (cond
+      restart? (restart! server text)
+      text (throw (ex-info text {}))
+      :else (let [revision (str (:revision (:build installed)))
+                  note (str "Updated Parensail to " (subs revision 0 (min 7 (count revision))) ".")]
+              (release/replace! running installed
+                                ;; The var has the new code by then.
+                                #(#'take-over! server note))))))
 
 (defn- operations [{:keys [current glass settings windows finished] :as server}]
   (let [session #(deref current)
@@ -327,16 +362,18 @@
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [id] (lasting! server nil #(session/wake! (session) id)))
       :receive (fn [id] (session/receive! (session) id) nil)
+      :update (fn []
+                (try (update! server)
+                     ;; Nothing was replaced, so no later interface may go on because of it.
+                     (catch Throwable e (reset! (:again server) false) (throw e)))
+                nil)
+      :updated (fn [] (lasting! server nil #(session/prompt! (session) (updated-note))))
       :live (fn [action] (live! server action))
       :copy (fn [text]
               (when (and (image/modified? (:image server)) (not (glass/recent-key? glass)))
                 (throw (ex-info "Changed live code can copy only right after a key." {})))
               (glass/copy! glass text))
       :finish (fn [outcome]
-                (when (= :reload outcome)
-                  ;; The launcher runs the code that is on disk, on the host.
-                  (confirm! server "Restart Parensail with the code that is on disk now?")
-                  (reload! (session)))
                 (deliver finished outcome)
                 nil)}
      op)))
@@ -365,6 +402,7 @@
   (link/tell! link :size (glass/region glass))
   (locking peer (swap! peer #(when % (assoc % :ready? true))))
   (continue-lost! server)
+  (when (first (reset-vals! (:again server) false)) (link/tell! link :event {:type :updated}))
   ;; An image may have stopped between a completion event and its queued turn.
   (when-let [pool (:background @(:current server))]
     (doseq [id (jobs/ready pool)] (link/tell! link :event {:type :job-ready :id id :wake? true})))
@@ -373,11 +411,49 @@
   (run! #(event! server %) (first (reset-vals! (:unsent server) [])))
   (show-status! glass (image/status image)))
 
+(defn- wiring
+  "What the live image can call and tell. self is an atom with the server."
+  [self {:keys [glass notes finished] :as base}]
+  {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
+                             :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
+                             :memories :forget-memory :logins :login :logout
+                             :candidates :git-status :directories :catalog :reloadable :cancel-work
+                             :jobs :job-result :stop-job :wake :receive :update :updated :live :copy :finish]]
+                     [op (fn [& args] (apply (get (:operations @self) op) args))]))
+   :tells (tells base)
+   :start! (fn [link] (start-interface! @self @self link))
+   :on-note (fn [note] (reset! notes note))
+   :show-note! (fn []
+                 (when-let [note (first (reset-vals! notes nil))]
+                   (event! base {:type :notice :text note})))
+   :on-change (fn [status]
+                (reset! (:confirmed base) #{})
+                (reset! (:offered base) nil)
+                (show-status! glass status))
+   :on-fatal (fn [message] (deliver finished {:fatal message}))
+   :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
+
+(defn- take-over!
+  "Gives everything that runs to the code that is loaded now. Changes nothing
+  before the new release has passed its test turn."
+  [{:keys [self current image settings offered] :as server} note]
+  (let [image (image/rewire image (wiring self server))
+        server (assoc server :image image :settings (assoc settings :image image))
+        server (assoc server :operations (operations server))]
+    (image/try-release! image)
+    (let [session (session/renew! @current {:image image})]
+      (watch! server session)
+      (reset! current session)
+      (reset! self server)
+      (reset! offered nil)
+      (image/update! image note))))
+
 (defn run
   "Serves one interactive terminal until the person leaves. Returns :reload, or a
   command line that resumes the conversation, or nil."
   [settings]
-  (let [server (promise)
+  (release/remember!)
+  (let [server (atom nil)
         peer (atom nil)
         tries (atom 0)
         ;; Reading an image takes a moment. The keys after it must wait, but the
@@ -402,29 +478,11 @@
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}
-        live (image/open settings
-                         {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
-                                                    :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
-                                                    :memories :forget-memory :logins :login :logout
-                                                    :candidates :git-status :directories :catalog :reloadable :cancel-work
-                                                    :jobs :job-result :stop-job :wake :receive :live :copy :finish]]
-                                            [op (fn [& args] (apply (get (:operations @server) op) args))]))
-                          :tells (tells base)
-                          :start! (fn [link] (start-interface! @server @server link))
-                          :on-note (fn [note] (reset! notes note))
-                          :show-note! (fn []
-                                        (when-let [note (first (reset-vals! notes nil))]
-                                          (event! base {:type :notice :text note})))
-                          :on-change (fn [status]
-                                       (reset! (:confirmed base) #{})
-                                       (reset! (:offered base) nil)
-                                       (show-status! glass status))
-                          :on-fatal (fn [message] (deliver finished {:fatal message}))
-                          :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
+        live (image/open settings (wiring server base))
         app (assoc base :image live)
         post (when-not (or (= :repl (:action settings)) (:read-only? settings) (:budget settings) (false? (:peers settings)))
                (a2a/open settings #(event! base %)))
@@ -436,7 +494,7 @@
                         :event! #(event! base %))
         app (assoc app :settings settings)
         app (assoc app :operations (operations app))]
-    (deliver server app)
+    (reset! server app)
     (try
       (reset! (:current app) (open! app {}))
       (when post (a2a/address! post @(:current app)))

@@ -592,32 +592,16 @@
       (apply f args)
       (fail "No turn is running."))))
 
-(defn open
-  "Prepares an image. Its process starts with the first use, or with start!.
-  An interactive client adds the :calls and :tells of its interface. :start! gets
-  the link of each new process. :on-note receives text for the next one to show,
-  and nil when the user has seen it. :show-note! shows it in the running one.
-  :on-change receives the status after a change, :on-fatal a reason to give up."
-  [settings & [{:keys [calls tells] :as interface}]]
-  (let [storage (select-keys settings [:state-dir :no-history])
-        self (promise)
-        active (atom nil)
-        loaded (if (:clean settings)
-                 {:entries []}
-                 (try (store/load-profile storage)
-                      (catch clojure.lang.ExceptionInfo e {:entries [] :problem (ex-message e)})))
-        ;; The release changed below a saved definition. Its author has not seen
-        ;; the new text, so do not silently undo that release's work.
-        {current true stale false} (group-by #(= (:base %) (base (:name %))) (:entries loaded))
-        entries (vec current)]
+(defn rewire
+  "The same image with the interface functions of the code that is loaded now."
+  [{:keys [active] :as image} {:keys [calls tells] :as interface}]
+  (let [self (promise)]
     @(doto self
        (deliver
         (merge
+         (select-keys image [:storage :active :natives :state])
          (select-keys interface [:start! :on-note :show-note! :on-change :on-fatal :confirm-continue!])
-         {:storage storage :active active :natives (atom {})
-          :state (atom {:entries entries :proven [] :saved (vec (:entries loaded)) :versions [] :stale stale
-                        :revision (:revision loaded) :problem (:problem loaded)})
-          :options {:calls (into (or calls {})
+         {:options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
                                                   :capacity :capacity :checkpoint :checkpoint}]
                                    [op (forward active name)]))
@@ -627,6 +611,48 @@
                                      #(when (roll-back! @self (str text))
                                         (when-let [show! (:show-note! @self)] (show!))))
                                     nil))}})))))
+
+(defn- divide
+  "Definitions by whether the release still has the text that they replaced. The
+  author of the others has not seen the new text, so they must not undo it."
+  [entries]
+  (let [{current true stale false} (group-by #(= (:base %) (base (:name %))) entries)]
+    [(vec current) stale]))
+
+(defn open
+  "Prepares an image. Its process starts with the first use, or with start!.
+  An interactive client adds the :calls and :tells of its interface. :start! gets
+  the link of each new process. :on-note receives text for the next one to show,
+  and nil when the user has seen it. :show-note! shows it in the running one.
+  :on-change receives the status after a change, :on-fatal a reason to give up."
+  [settings & [interface]]
+  (let [storage (select-keys settings [:state-dir :no-history])
+        loaded (if (:clean settings)
+                 {:entries []}
+                 (try (store/load-profile storage)
+                      (catch clojure.lang.ExceptionInfo e {:entries [] :problem (ex-message e)})))
+        [entries stale] (divide (:entries loaded))]
+    (rewire {:storage storage :active (atom nil) :natives (atom {})
+             :state (atom {:entries entries :proven [] :saved (vec (:entries loaded)) :versions [] :stale stale
+                           :revision (:revision loaded) :problem (:problem loaded)})}
+            interface)))
+
+(defn try-release!
+  "Runs the test turn in a process of the release that is installed now."
+  [{:keys [state]}]
+  (try-out! (first (divide (:entries @state)))))
+
+(defn update!
+  "Replaces the running process with one of the release that is installed now."
+  [{:keys [state on-note] :as image} note]
+  (completely
+   #(locking state
+      (let [[entries stale] (divide (:entries @state))]
+        (stop-image! image)
+        (swap! state assoc :entries entries :proven entries :versions [] :stale stale :evaluated? false :falls [])
+        (when on-note (on-note note))
+        (run-or-release! image)
+        (changed! image)))))
 
 (defn close! [{:keys [state] :as image}]
   (when image

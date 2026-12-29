@@ -121,7 +121,7 @@
 
 (defn- call! [{:keys [registry busy?] :as context} name args]
   (let [{:keys [lane]} (registry name)]
-    (when (and busy? (or (= lane :idle) (and (seq args) (= lane :setting-idle))))
+    (when (and busy? (or (#{:idle :after} lane) (and (seq args) (= lane :setting-idle))))
       (throw (ex-info "Session busy." {})))
     (controls/plain (commands/run! context name args))))
 
@@ -140,7 +140,8 @@
                             (show! context name (call! context name args))))))
 
 (defn- waits? [{:keys [registry busy?]} name args]
-  (and busy? (seq args) (= :setting (:lane (registry name)))))
+  (let [{:keys [lane]} (registry name)]
+    (and busy? (or (= :after lane) (and (seq args) (= :setting lane))))))
 
 (defn- typed! [{:keys [ui] :as app} name args]
   (let [context (context app)]
@@ -161,7 +162,7 @@
   (let [app (or @app (throw (ex-info "The interface is not open." {})))
         {:keys [registry] :as context} (context app)
         {:keys [lane]} (registry name)]
-    (if (or (= :idle lane) (and (= :setting-idle lane) (seq args)) (waits? context name args))
+    (if (or (#{:idle :after} lane) (and (= :setting-idle lane) (seq args)) (waits? context name args))
       (do (later! app name args) "This runs when the current evaluation has ended.")
       (call! context name args))))
 
@@ -273,6 +274,7 @@
       nil)
     (case (:type event)
       :peer-message (interaction/enqueue! app "Message from another agent" :background #(client/receive! (:id event)))
+      :updated (interaction/enqueue! app "Continue after the update" :background client/updated!)
       :continue (do (term/note! (:ui app) "Continuing the task.")
                     (interaction/enqueue! app "Continue" :background
                                           #(client/continue! (some-> (:seconds event) Duration/ofSeconds))))
