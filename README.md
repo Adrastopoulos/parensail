@@ -16,34 +16,22 @@ It also has saved chats, side questions, background jobs, helper agents, web sea
 
 ## Install
 
-Parensail runs on macOS and Linux (Ubuntu 24.04 or newer, Debian 13 or newer). It needs JDK 25 or newer and the [Clojure CLI](https://clojure.org/guides/install_clojure).
-
 ```sh
-git clone https://github.com/gabeql/parensail
-cd parensail
-./install.sh
+curl -fsSL parensail.org/install | sh
 ```
 
-This installs the command `parensail` in `~/.local/bin`.
+It runs on Macs with Apple silicon, and on Linux with x86-64 or ARM64 (Ubuntu 24.04 or newer, Debian 13 or newer). Nothing else has to be installed first. On Linux, the first start prints one command that prepares the sandbox.
+
+The [script](site/install) puts Parensail in `~/.local/share/parensail` and the command `parensail` in `~/.local/bin`. The same line updates it, and open chats go on. Each archive has a checksum, which the script compares, and an [attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations) of the commit that it was built from: `gh attestation verify parensail-macos-arm64.tar.gz --repo gabeql/parensail`.
 
 ## Start
-
-Name a model endpoint in `~/.config/parensail/config.edn`:
-
-```clojure
-{:provider :local
- :model "model-id"
- :providers {:local {:protocol :openai-chat
-                     :base-url "http://localhost:8000/v1"}}
- :web true :commands true :agents true}
-```
-
-A hosted service takes its key from a variable that you name with `:api-key-env`. Then open your project:
 
 ```sh
 cd my-project
 parensail
 ```
+
+The first start asks for your model: Anthropic, OpenAI, Ollama or LM Studio on your computer, or any other address with an OpenAI-compatible API. It writes the answers to `~/.config/parensail/config.edn`, where you can add more services.
 
 `parensail --help` explains every option and setting.
 
