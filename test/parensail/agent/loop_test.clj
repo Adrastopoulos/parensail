@@ -50,7 +50,7 @@
     (http/with-provider :openai-chat [(call "a") (call "b") (call "c") (call "d") reply]
       (fn [connection requests]
         (let [session {:complete (provider/completer {:connection connection :model "model-a" :emit identity})
-                       :tool-history-chars 32 :evaluate (fn [_ _] "1")}
+                       :tool-history-chars 32 :evaluate (fn [& _] "1")}
               completed (agent/turn session [{:role "system" :content "Keep it short."}] "Investigate.")
               sent #(get-in @requests [% :body :messages])
               ids #(mapv :tool_call_id (filter :tool_call_id %))]

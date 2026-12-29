@@ -45,12 +45,14 @@
             (is (= :running (:state (first (jobs/listing (:background s))))))
             (with-open [writer (java.io.RandomAccessFile. gate "rw")]
               (.writeBytes writer "Result 714\n")
-              (let [{:keys [id wake?]} (deref ready 8000 nil)]
+              (let [{:keys [wake?]} (deref ready 8000 nil)]
                 (is (true? wake?))
-                (session/wake! s id)
-                (session/wake! s id)
+                (session/wake! s)
+                (session/wake! s)
                 (is (= 4 (count @requests)))
-                (is (not (str/includes? (:content (peek (get-in @requests [2 :body :messages]))) "Result 714")))
+                (is (= 1 (count (re-seq #"Result 714" (str (get-in @requests [2 :body :messages]))))))
+                ;; Output must not count as the person's words, which can authorize a web page.
+                (is (not-any? #(str/includes? (:content %) "Result 714") (filter #(= "user" (:role %)) (:messages @(:state s)))))
                 (let [output (edn/read-string (:content (peek (get-in @requests [3 :body :messages]))))]
                   (is (= [7 "Result 714\n" "failed"] ((juxt :exit :out :state) output))))))))))))
 
@@ -62,7 +64,7 @@
             result #(jobs/result (:background s) id % false)
             first-page (result 0)]
         (is (= [id false] ((juxt :id :wake?) event)))
-        (is (nil? (jobs/notification! (:background s) id)))
+        (is (false? (jobs/news? (:background s))))
         (is (= (str (.repeat "0" 8999) "4") (str (:out first-page) (:out (result (:next first-page))))))
         (is (thrown? Exception (result -1)))
         (is (thrown? Exception (result 10000)))))))
@@ -85,13 +87,12 @@
   (let [asked (promise) allow (promise)]
     (with-room {:approve (fn [_] (deliver asked true) @allow)}
       (fn [s dir ready]
-        (let [call (future (try (session/evaluate! s "(job/start \"touch no\" {:host true})")
-                                (catch InterruptedException _ :stopped)))]
+        (let [call (future (session/evaluate! s "(job/start \"touch no\" {:host true})"))]
           (try
             (is (= true (deref asked 5000 false)))
             ((:cancel-work! s))
             (deliver allow true)
-            (is (= :stopped (deref call 5000 :timeout)))
+            (is (:failed (deref call 5000 :timeout)))
             (is (not (.exists (io/file dir "no"))))
             (session/evaluate! s "(job/start \"touch yes\" {:host true})")
             (is (= :job-ready (:type (deref ready 5000 nil))))
@@ -114,8 +115,8 @@
               (is (not (.exists (io/file dir "never"))))))))
       (finally (image/close! live)))))
 
-(deftest sessions-that-cannot-deliver-completions-do-not-offer-jobs
+(deftest sessions-that-cannot-deliver-completions-start-no-jobs
   (doseq [options [{:read-only? true} {:background? false}]]
     (with-room options
       (fn [s _ _]
-        (is (not-any? #(str/starts-with? % "job/") (keys (session/functions s))))))))
+        (is (= ["job/result"] (filterv #(str/starts-with? % "job/") (keys (session/functions s)))))))))

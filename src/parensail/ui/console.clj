@@ -184,7 +184,7 @@
         (and (or (not direct?) (#{:back :forward} nav)) (term/inspect! ui @cells nav)) true
         (screen/shortcut! ui action) true
         (= action :escape) (let [unsent (interaction/dequeue! app)]
-                             (interaction/stop! app)
+                             (interaction/end-turn! app)
                              unsent)
         (not direct?)
         (case action
@@ -216,7 +216,7 @@
   [app input]
   (cond
     (nil? input) :exit
-    (= input ::term/interrupt) (interaction/stop! app)
+    (= input ::term/interrupt) (interaction/end-turn! app)
     (str/blank? input) nil
     :else (submit-line! app input)))
 

@@ -17,6 +17,7 @@
             [parensail.session.history :as history]
             [parensail.session.ledger :as ledger]
             [parensail.workspace.home :as home]
+            [parensail.workspace.output :as output]
             [parensail.workspace.host :as host]
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
@@ -44,6 +45,15 @@
   "Whose evaluation this thread serves: the \"agent\", or the \"person\" at the prompt."
   "agent")
 
+(def ^:private ^:dynamic *cell*
+  "The evaluation that this thread serves: whether the person :denied? a request,
+  the images :attached, the :command that runs, :away? when no turn waits for it
+  any more, and the :clock that stops while the person is asked."
+  nil)
+
+(defn- new-cell []
+  {:denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
+
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
 
@@ -67,14 +77,6 @@
   (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply an effort level." {})))
   (checkpoint! session {:effort effort}))
 
-(def ^:dynamic *fallen?*
-  "Tells whether the interface that started this turn has crashed. The person did
-  not stop anything then, so background work goes on."
-  (constantly false))
-
-(defn- cancel-work! [session]
-  (when-not (*fallen?*) ((:cancel-work! session))))
-
 (defn- name! [session name]
   (when-not (and (string? name) (history/title {:name name}))
     (throw (ex-info "Supply a short name for this chat." {})))
@@ -85,6 +87,13 @@
 (defn- stop-worker! [worker]
   (when-let [^Closeable process (first (reset-vals! worker nil))]
     (.close process)))
+
+(defn- replace-worker!
+  "The next cell gets a new worker. Cells that still run keep theirs to their end."
+  [{:keys [worker state]}]
+  (when-let [process (first (reset-vals! worker nil))]
+    (swap! state assoc :restarted? true)
+    (repl/retire! process)))
 
 (defn- start-worker
   "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
@@ -157,15 +166,14 @@
 (defn add-read!
   "shown is the path that the person agreed to, if they were asked."
   ([session path] (add-read! session path nil))
-  ([{:keys [settings worker paths state]} path shown]
+  ([{:keys [settings paths] :as session} path shown]
    (let [path (sandbox/read-path (:workspace settings) path)]
      (same-path! shown path)
      (history/check-mount! settings path)
      (policy/check! (:command-policy settings) {:read path})
      (when-not (some #{path} @paths)
        (swap! paths conj path)
-       (stop-worker! worker)
-       (swap! state assoc :restarted? true))
+       (replace-worker! session))
      path)))
 
 (defn- add-dir!
@@ -190,23 +198,13 @@
     (grants/save! settings @project grants)
     (count grants)))
 
-(defn- stopped!
-  "Ends the worker that an evaluation used. The end of one worker reaches both
-  lanes, so only the first may act: the other could stop its replacement."
-  [{:keys [state worker event!] :as session} process]
-  (when (or (nil? process) (compare-and-set! worker process nil))
-    (cancel-work! session)
+(defn- lost!
+  "Forgets a worker whose process ended. Every cell in it hears of the end."
+  [{:keys [state worker event!]} process]
+  (when (and process (compare-and-set! worker process nil))
     (swap! state assoc :restarted? true)
-    (when process (.close ^Closeable process))
+    (.close ^Closeable process)
     (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."})))
-
-(defn- interrupted!
-  "Ends the work of an evaluation that the person stopped. Its worker stays, with
-  every definition, if all of that work ends and the sandbox did not change."
-  [{:keys [dirs] :as session} process open]
-  (if (and process (= open @dirs) (repl/stop! process *lane*))
-    (cancel-work! session)
-    (stopped! session process)))
 
 (defn- clipped [text]
   (if (> (count text) 600) (str (subs text 0 600) "…") text))
@@ -223,30 +221,29 @@
     (str "The user ran this in the REPL that you share. For information, not a request:\n" (str/join "\n" runs))))
 
 (defn evaluate!
-  ([session code] (evaluate! session code false))
-  ([{:keys [event!] :as session} code strict?]
-   (let [denied? (get-in session [:denied? *lane*])
-         open @(:dirs session)
-         running (volatile! nil)]
-     (vreset! denied? false)
-     (reset! (get-in session [:attached *lane*]) [])
-     ;; This status belongs to the cell of the agent that is on screen.
-     (when (= "agent" *lane*) (event! {:type :status :text "Evaluating"}))
-     (try
-       (let [process (vreset! running (worker! session))
-             controls (:controls (:settings session))
-             _ (when controls (some->> (controls) (repl/offer! process *lane*)))
-             value (if strict? (repl/run! process "eval" code) (repl/evaluate process *lane* code))]
-         (when-not (= open @(:dirs session))
-           (stop-worker! (:worker session))
-           (swap! (:state session) assoc :restarted? true))
-         (when @denied? (throw (ex-info @denied? {:declined true})))
-         (when (= "person" *lane*) (remember-typed! session code value))
-         value)
-       (catch InterruptedException e (interrupted! session @running open) (throw e))
-       (catch clojure.lang.ExceptionInfo e
-         (when (:reset-worker (ex-data e)) (stopped! session @running))
-         (throw e))))))
+  "Runs a form to its end, however long it takes. log gets its whole output."
+  ([session code] (evaluate! session code (output/open)))
+  ([{:keys [event! dirs settings] :as session} code log]
+   (binding [*cell* (or *cell* (new-cell))]
+     (let [open @dirs
+           running (volatile! nil)]
+       (try
+         (let [process (vreset! running (worker! session))]
+           (when-let [controls (:controls settings)] (some->> (controls) (repl/offer! process)))
+           (let [value (repl/evaluate process *lane* code log)]
+             (when-let [problem @(:denied? *cell*)] (throw (ex-info problem {:declined true})))
+             (when (= "person" *lane*) (remember-typed! session code value))
+             value))
+         (catch clojure.lang.ExceptionInfo e
+           (let [{:keys [reset-worker runs-on]} (ex-data e)]
+             (when reset-worker (lost! session @running))
+             (when runs-on
+               (event! {:type :notice :text "The cell does not react to the stop and still runs. Type (System/exit 0) to end it with the whole REPL."})
+               (throw (InterruptedException.))))
+           (throw e))
+         (finally
+           ;; The sandbox of a worker is fixed.
+           (when-not (= open @dirs) (replace-worker! session))))))))
 
 (defn- recalled!
   "Text from memory for the model. The person sees how much there is."
@@ -256,13 +253,83 @@
     text))
 
 (defn- background
-  "What the model gets beside a prompt or a result: facts, and what the person ran."
-  [session found]
-  (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session))]))))
+  "What the model gets beside a prompt or a result: facts, what the person ran,
+  and what happened in the background."
+  [{:keys [event! background] :as session} found]
+  (let [ids (jobs/ready background)
+        news (jobs/news! background)]
+    (when news (event! {:type :notice :text (str "Told the agent: " (str/join ", " ids) " · (jobs)")}))
+    (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session)) news])))))
+
+(defn- evaluation
+  "Runs a cell of the agent and returns a map: the :content of its result, whether
+  and how it :failed, and its :images."
+  [session code log]
+  (let [result (try (evaluate! session code log)
+                    ;; The turn goes on. Its next cell gets a new process.
+                    (catch clojure.lang.ExceptionInfo e
+                      (if (:reset-worker (ex-data e))
+                        {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
+                        (throw e))))
+        images (first (reset-vals! (:attached *cell*) []))]
+    (cond-> (if (string? result) {:content result} (select-keys result [:content :failed]))
+      (seq images) (assoc :images images))))
+
+(def ^:private default-wait 10000)
+
+(defn- wait-limit
+  "How long a turn waits for a cell, in milliseconds. Without a limit where no
+  later turn could tell the model the result."
+  [{:keys [wakes?]} ms]
+  (when (and wakes? (not permissions/*unattended*))
+    (if (int? ms) (max 250 (min 30000 ms)) default-wait)))
+
+(defn- progress [{:keys [command]} log]
+  (str/trim-newline (str (output/excerpt log 2000) (when-let [running @command] (str "\n" (output/ending running 2000))))))
+
+(defn- went-away [id cell log]
+  (let [text (progress cell log)]
+    (str "Still running as " id ". It goes on, and its end is told to you."
+         " Definitions are shared, so you can run other cells meanwhile, or end your turn if nothing else is left."
+         " (job/result " (pr-str id) ") shows its progress, (job/stop " (pr-str id) ") stops it."
+         (when-not (str/blank? text) (str "\nOutput so far:\n" text)))))
+
+(defn- ending
+  "How the table shows the end of a cell that no turn waited for."
+  [{{:keys [failed]} :value error :error} log]
+  (cond
+    (instance? InterruptedException error) {:state :stopped}
+    error (do (output/append-text! log (str "\n" (or (ex-message error) error))) {:state :failed})
+    failed (merge {:state :failed} (select-keys failed [:exit]))
+    :else {:state :finished}))
+
+(defn- run-cell!
+  "Runs a cell. Returns its result, or what tells the model that it goes on."
+  [{:keys [background event!] :as session} code title ms]
+  (let [id (jobs/new-id)
+        log (output/open id)
+        cell (new-cell)
+        label (or title (clipped code))
+        {:keys [value error] :as outcome}
+        (binding [*cell* cell]
+          (jobs/run-cell! background
+                          {:id id :kind :cell :label label :output log :progress #(some-> @(:command cell) (output/ending 2000))
+                           :ms (wait-limit session ms)
+                           :paused #(let [{:keys [paused questions]} @(:clock cell)] (when (zero? questions) (quot paused 1000000)))
+                           :away! #(vreset! (:away? cell) true)
+                           :ending #(ending % log)}
+                          #(evaluation session code log)))]
+    (cond
+      (nil? outcome) (do (event! {:type :notice :text (str "Goes on in the background · (jobs \"" id "\")")})
+                         {:content (went-away id cell log)})
+      error (throw error)
+      :else (do (when (output/cut? log repl/shown-limit)
+                  (jobs/add! background {:id id :kind :cell :label label :output log :state (if (:failed value) :failed :finished)}))
+                value))))
 
 (defn- evaluate-cell
   "Returns the text of a result, or a map with what the model gets besides."
-  [{:keys [event! authorize! attached due-rules] :as session} code title]
+  [{:keys [event! authorize! due-rules] :as session} code title ms]
   (let [id (str (random-uuid))]
     (event! {:type :cell :code code :title title :id id})
     (try
@@ -274,13 +341,11 @@
             (throw (ex-info (if (get-in session [:settings :interactive?]) "Cell declined."
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
-          (let [result (activity/during (:meter session) :tool #(evaluate! session code))
-                {:keys [content failed]} (if (string? result) {:content result} result)
-                images (first (reset-vals! (attached *lane*) []))
-                with-extras #(cond-> % failed (assoc :failed failed) (seq images) (assoc :images images))]
-            (event! (with-extras {:type :result :id id :text content}))
+          (event! {:type :status :text "Evaluating"})
+          (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session code title ms))]
+            (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
             (let [context (background session (some-> (:memory session) memory/late!))]
-              (cond-> (with-extras {:content content}) context (assoc :context context))))))
+              (cond-> result context (assoc :context context))))))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
@@ -335,7 +400,7 @@
                       :unattended? (permissions/unattended? policy) :mode (:mode @policy) :shared? (some? (:controls settings))
                       ;; A live loop calls back on another thread. Keep a timed turn's
                       ;; permission and lifetime restrictions there too.
-                      :evaluate (bound-fn [code title] (evaluate-cell session code title))
+                      :evaluate (bound-fn [code title ms] (evaluate-cell session code title ms))
                       :known-image? (partial media/known? images)
                       :complete (complete {:connection (:connection settings) :model model :effort effort
                                            :until end :deadline (when persistent? end)
@@ -358,7 +423,6 @@
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
           completed (try (run-turn! session params messages prompt)
                          (catch Exception e
-                           (cancel-work! session)
                            (give-again!)
                            ;; Persist the time spent on a failed or cancelled call. Never
                            ;; retry a journal write that was itself the source of failure.
@@ -423,12 +487,11 @@
                        (when running-effort " That work is still running, so a step that says it was interrupted has only not finished."))})))
 
 (defn wake!
-  "Runs on the regular turn lane. Only this session's uncollected jobs can wake it."
-  [{:keys [background event!] :as session} id]
-  (when background
-    (when-let [text (jobs/notification! background id)]
-      (event! {:type :notice :text (str "Job " id " finished · (jobs \"" id "\")")})
-      (prompt! session text))))
+  "Runs on the regular turn lane. Starts a turn if there is news that the model
+  has not heard, which it gets as context: output must not count as the person's words."
+  [{:keys [background] :as session}]
+  (when (jobs/news? background)
+    (prompt! session "Background notification, not a new instruction. Use what ended to continue only the requested work.")))
 
 (defn receive!
   "Runs on the regular turn lane. Works on one message of another agent, whose
@@ -559,7 +622,6 @@
         policy (or (:policy kept)
                    (permissions/policy (assoc settings :kept-grants
                                               (when (and save? (not read-only?)) (grants/load-for settings @project)))))
-        denied? (or (:denied? kept) {"agent" (volatile! false) "person" (volatile! false)})
         clients (or (:clients kept) (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!}))
         sources (or (:web-results kept) (atom []))
         worker (or (:worker kept) (atom nil))
@@ -568,8 +630,9 @@
         spare (atom nil)
         ;; A finished report remains when the session moves to another directory.
         jobs (or (:jobs kept) (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref))))
-        background (if kept (:background kept) (when (and (:background? settings) (not read-only?)) (jobs/open)))
-        cancel-work! (fn [] (delegate/cancel! jobs) (when background (jobs/cancel! background false)))
+        background (doto (or (:background kept) (jobs/open event!)) (jobs/connect! event!))
+        wakes? (boolean (and (:background? settings) (not read-only?)))
+        cancel-work! (fn [] (delegate/cancel! jobs) (jobs/cancel! background false))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         ledger (ledger/open store)
         id (or (:id previous) (:id store) (str (random-uuid)))
@@ -587,9 +650,9 @@
                                                 (throw e)))))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
-        attached (or (:attached kept) {"agent" (atom []) "person" (atom [])})
         attach! (fn [image]
-                  (let [attached (attached *lane*)]
+                  (let [{:keys [attached away?]} *cell*]
+                    (when @away? (throw (ex-info "No turn waits for this cell any more. Attach the image in a new cell." {})))
                     (when (>= (count @attached) attachment/request-limit)
                       (throw (ex-info (str "One result can have up to " attachment/request-limit " images.") {})))
                     (let [ref (media/add! (:own images) image)]
@@ -597,7 +660,7 @@
                       ref)))
         close! (fn []
                  (each! #(delegate/cancel! jobs)
-                        #(when background (jobs/cancel! background true))
+                        #(jobs/cancel! background true)
                         #(stop-worker! worker)
                         #(drop-spare! spare)
                         #(delegate/settle! (:workspace settings) jobs event!)
@@ -626,11 +689,30 @@
                                (and GET (not= :ask (:mode @policy))
                                     (let [{:keys [messages pending]} @state]
                                       (permissions/typed-url? (cons pending (keep #(when (= "user" (:role %)) (:content %)) messages)) GET))))
-            broker (assoc settings :clients clients :paths paths :dirs dirs :web-results sources
+            ;; The screen shows the cell that a turn waits for.
+            cell-event! (fn [{:keys [type] :as event}]
+                          (when-not (and *cell* @(:away? *cell*) (#{:command :output :exit :host :status :sources} type)) (event! event)))
+            asking! (fn [ask]
+                      (if-let [clock (:clock *cell*)]
+                        (let [since (System/nanoTime)]
+                          (swap! clock update :questions inc)
+                          (try (ask)
+                               (finally (swap! clock #(-> % (update :questions dec) (update :paused + (- (System/nanoTime) since))))
+                                        (jobs/signal! background))))
+                        (ask)))
+            broker (assoc settings :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
+                          :background background :wakes? wakes? :wake? #(some? (:running-effort @state))
+                          :open-log! (fn [] (let [log (output/open (jobs/new-id))]
+                                              (some-> *cell* :command (reset! log))
+                                              log))
+                          :keep-log! (fn [{:keys [id] :as log} label exit]
+                                       (jobs/add! background {:id id :kind :command :label label :output log :exit exit
+                                                              :state (if (= 0 exit) :finished :failed)})
+                                       (str "(job/result " (pr-str id) " 0)"))
                           :attach-image! #(attach! (media/from-base64 %))
                           :approve (fn [action]
                                      ;; The prelude defines helpers. It has no host authority.
-                                     (when (and @worker (not @(denied? *lane*)))
+                                     (when (and @worker (not (some-> *cell* :denied? deref)))
                                        (when command-policy
                                          (cond
                                            (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
@@ -639,11 +721,11 @@
                                            (:push action) (policy/command! command-policy (:workspace settings)
                                                                            (cond-> ["git" "push" (:remote action) (:push action)]
                                                                              (:rewrite? action) (conj "--force-with-lease")))))
-                                       (if (or (authorize-typed! action) (authorize! action))
-                                         (do (event! {:type :host :action action}) true)
-                                         (do (vreset! (denied? *lane*) (if-let [server (:login action)]
-                                                                         (str "Sign-in declined. Sign in with (login \"" server "\").")
-                                                                         "Host request declined."))
+                                       (if (or (authorize-typed! action) (asking! #(authorize! action)))
+                                         (do (cell-event! {:type :host :action action}) true)
+                                         (do (some-> *cell* :denied? (vreset! (if-let [server (:login action)]
+                                                                                (str "Sign-in declined. Sign in with (login \"" server "\").")
+                                                                                "Host request declined.")))
                                              false)))))
             inspect-in (fn [workspace]
                          (assoc (into (into (sorted-map) (:operations guidance)) (policy/operations command-policy workspace))
@@ -669,8 +751,8 @@
                          (and store (:global-resume? settings) (not read-only?)) (into (transcript/operations broker))
                          (not read-only?) (into (capabilities/operations broker))
                          navigation (into (code/operations navigation broker))
-                         background (into (jobs/operations (assoc broker :background background :wake? #(some? (:running-effort @state)))))
-                         (and background (:post settings)) (into (a2a/operations (assoc broker :background background :wake? #(some? (:running-effort @state)))))
+                         true (into (jobs/operations broker))
+                         (and wakes? (:post settings)) (into (a2a/operations broker))
                          (not read-only?) (assoc "project/add-dir"
                                                  {:usage (str "(project/add-dir \"/absolute/path\") asks the user to let you also change files there,"
                                                               " such as a worktree of this repository.")
@@ -683,10 +765,10 @@
                      :measured (or (:measured previous) (atom nil))
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
-                     :jobs jobs :background background :cancel-work! cancel-work! :navigation navigation
+                     :jobs jobs :background background :wakes? wakes? :cancel-work! cancel-work! :navigation navigation
                      :aside (when connection (partial delegate/aside (assoc broker :operations-in inspect-in)))
-                     :operations operations :event! event! :authorize! authorize! :denied? denied?
-                     :images images :attached attached :attach! attach!
+                     :operations operations :event! event! :authorize! authorize!
+                     :images images :attach! attach!
                      :web-results sources
                      ;; A person opening a search hit confirms that exact URL,
                      ;; even when unapproved *agent* actions are blocked in auto.
@@ -701,7 +783,11 @@
                      :rules (update-vals (:rules guidance) #(if (:always? %) "Always" (:description %)))
                      :messages (:messages @state) :pending (:pending @state) :pending-images (:pending-images @state) :close! close!}
             session (self-describing session (:approve broker))]
-        (when kept (swap! worker #(some-> % (repl/adopt! (:operations session)))))
+        (when-let [process (and kept @worker)]
+          (if (repl/usable? process)
+            (reset! worker (repl/adopt! process (:operations session)))
+            ;; An older release started it.
+            (lost! session process)))
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when (or branch previous) (checkpoint! session {}))

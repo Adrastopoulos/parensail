@@ -107,7 +107,7 @@
         fallen? #(boolean (and link (link/closed? link)))
         end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))]
     (try
-      (binding [session/*fallen?* fallen?] (run!))
+      (run!)
       (reset! tries 0)
       nil
       (catch Throwable e
@@ -357,10 +357,10 @@
                      (when-let [post (:post settings)] (a2a/cancel! post "The user stopped the work of this chat."))
                      ((:cancel-work! (session)))
                      nil)
-      :jobs (fn [] (when-let [pool (:background (session))] (jobs/listing pool)))
+      :jobs (fn [] (jobs/listing (:background (session))))
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
-      :wake (fn [id] (lasting! server nil #(session/wake! (session) id)))
+      :wake (fn [_] (lasting! server nil #(session/wake! (session))))
       :receive (fn [id] (session/receive! (session) id) nil)
       :aside (fn [question] (session/aside! (session) question))
       :update (fn []
@@ -379,8 +379,9 @@
                 nil)}
      op)))
 
-(defn- tells [{:keys [glass draft]}]
-  {:frame (fn [frame]
+(defn- tells [{:keys [glass draft current]}]
+  {:waiting (fn [on?] (some-> @current :background (jobs/press! on?)))
+   :frame (fn [frame]
             (when-let [text (:draft frame)] (when (and (string? text) (< (count text) 200000)) (reset! draft text)))
             (glass/frame! glass frame))
    :print (fn [text] (glass/print! glass text))

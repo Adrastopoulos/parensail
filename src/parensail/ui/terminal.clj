@@ -194,7 +194,7 @@
 
 (defn- activity-label [{:keys [started phase cells queue progress paused files]} width]
   (when started
-    (let [queued (count queue)
+    (let [queued (if queue (count (queue)) 0)
           time (- (or paused (System/nanoTime)) started)
           mark (if paused "!" (nth "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" (mod (quot time 160000000) 10)))
           detail (str (when (pos? queued) (str " · " queued " pending"))
@@ -210,9 +210,9 @@
          (str/join "\n" (map #(str (style ui :dim "  │ ") %) lines)) "\n")))
 
 (defn- queued-line [ui queue width]
-  (when-let [item (some #(when (#{:steer :follow-up} (:kind %)) %) queue)]
+  (when-let [item (some #(when (#{:steer :follow-up} (:kind %)) %) (when queue (queue)))]
     (let [prefix (if (= :steer (:kind item)) "  Steer  " "  Next  ")
-          hint (when (and (> width 48) (= 1 (count queue))) "  Alt+↑ edit")]
+          hint (when (and (> width 48) (= 1 (count (queue)))) "  Alt+↑ edit")]
       (str (style ui :warn prefix) (theme/clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
            (style ui :dim (or hint "")) "\n"))))
 
@@ -289,7 +289,9 @@
   (when-let [line (last (remove str/blank? (str/split text #"[\r\n]")))]
     (swap! (:activity ui) #(when % (assoc % :progress (one-line line))))))
 
-(defn begin! [ui queue]
+(defn begin!
+  "queue returns what waits for this work."
+  [ui queue]
   (reset! (:activity ui) {:started (System/nanoTime) :phase "Working" :cells 0 :queue queue})
   (refresh! ui))
 

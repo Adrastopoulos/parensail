@@ -151,9 +151,9 @@
         (try
           (run! (fn [[k v]] (System/setProperty k v)) properties)
           (configure! ['example/library 'example/missing])
-          (let [{:keys [exit out]} (classpath)]
+          (let [{:keys [exit err]} (classpath)]
             (is (not (zero? exit)))
-            (is (str/includes? out "example:missing")))
+            (is (str/includes? err "example:missing")))
           (configure! ['example/library])
           (is (resolved? (classpath)))
           ;; The host can cache a classpath that the sandbox cannot read.

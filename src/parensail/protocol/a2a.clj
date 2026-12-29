@@ -303,7 +303,7 @@
     :invoke (fn [id text]
               (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {})))
               (let [peer (find-peer post id)]
-                (jobs/start! session (str "Message to chat " (subs (:id peer) 0 8)) nil
+                (jobs/start! session {:kind :message :label (str "Message to chat " (subs (:id peer) 0 8))}
                              (fn []
                                (host/approve! approve {:peer (:id peer) :workspace (:workspace peer) :message text})
                                (fn [_] (deliver! peer (:id @(:address post)) text))))))}

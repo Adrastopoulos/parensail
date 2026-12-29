@@ -17,7 +17,7 @@
 (def command
   {:repl? true :args "[id [offset]]" :help "Show agents, commands and watches, or the output of one job. (stop-job \"id\") stops it"
    :run (fn ([_] (into (vec (agents)) (client/call! :jobs)))
-          ([_ id] (client/call! :job-result id 0))
+          ([_ id] (client/call! :job-result id nil))
           ([_ id offset] (client/call! :job-result id offset)))
    :show (fn [{:keys [ui]} found]
            (term/message! ui (if (map? found)

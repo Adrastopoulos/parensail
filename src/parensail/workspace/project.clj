@@ -84,9 +84,9 @@
 (defn- files [workspace flags paths]
   (git workspace (concat ["ls-files" "-z" "--exclude-standard"] flags ["--"] paths) read-paths))
 
-(defn- no-repository? [{:keys [exit out]}]
+(defn- no-repository? [{:keys [exit err]}]
   ;; A Git permission or index error is not permission to list ignored files.
-  (and (= 128 exit) (str/starts-with? out "fatal: not a git repository (or any of the parent directories)")))
+  (and (= 128 exit) (str/starts-with? (str err) "fatal: not a git repository (or any of the parent directories)")))
 
 (defn candidates [workspace]
   (let [result (files workspace ["--cached" "--others"] ["."])]

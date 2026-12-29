@@ -15,7 +15,7 @@
   (apply link/call! @core op args))
 
 (defn tell! [op & args]
-  (apply link/tell! @core op args))
+  (when-let [link @core] (apply link/tell! link op args)))
 
 (defn- session [{:keys [view messages]}]
   (when view

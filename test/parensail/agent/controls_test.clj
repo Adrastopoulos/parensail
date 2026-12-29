@@ -28,7 +28,7 @@
   (let [asked (atom []) ran (atom []) answer (atom false)
         functions (offered asked ran answer)]
     (with-open [worker (repl/start "." {})]
-      (doseq [lane ["agent" "person"]] (repl/offer! worker lane functions))
+      (repl/offer! worker functions)
       (let [agent #(repl/evaluate worker %)
             person #(repl/evaluate worker "person" %)]
         (is (= "[{:id \"a\"} {:id \"b\"}]" (agent "(models)")) "the agent reads data")
@@ -62,10 +62,10 @@
   (let [functions (offered (atom []) (atom []) (atom false))]
     (with-open [worker (repl/start "." {})]
       (repl/evaluate worker "(def diff 42)")
-      (repl/offer! worker "agent" functions)
+      (repl/offer! worker functions)
       (is (= "[42 \"patch\"]" (repl/evaluate worker "[diff (app/diff)]")))
       (repl/evaluate worker "(def status :mine)")
-      (repl/offer! worker "agent" (assoc functions "app/greet" {:usage "(greet)" :invoke (constantly "hello")}))
+      (repl/offer! worker (assoc functions "app/greet" {:usage "(greet)" :invoke (constantly "hello")}))
       (is (= "[\"hello\" :mine {:mode \"ask\"}]" (repl/evaluate worker "[(greet) status (app/status)]"))))))
 
 (deftest the-agent-hears-once-what-the-person-ran-in-the-shared-repl
