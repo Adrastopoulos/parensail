@@ -166,8 +166,7 @@
         writable (vec (when-not read-only? (concat dirs (:write linked) (mapcat :write other))))
         bins (concat [(str jdk "/bin")]
                      (when cli [(str cli "/bin")])
-                     (some-> (:bin tools) list)
-                     (platform/program-directories)
+                     (platform/program-directories (:bin tools))
                      (when scratch
                        (keep (fn [[relative target]]
                                (cond (.isFile (io/file target)) (.getParent (io/file scratch relative))
