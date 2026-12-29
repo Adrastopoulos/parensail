@@ -303,6 +303,21 @@
   (when (and wakes? (not permissions/*unattended*))
     (if (int? ms) (max 250 (min 30000 ms)) default-wait)))
 
+(def ^:private quiet-ms
+  "How long a cell can show no sign of work where nobody could stop it."
+  (* 30 60 1000))
+
+(defn- quiet-left
+  "A function that returns the milliseconds until a cell counts as stuck, or nil while
+  the person is asked. Output is a sign of work, and so is a request of a helper."
+  [{:keys [meter]} {:keys [clock command]} log]
+  (let [seen (atom nil)]
+    (fn []
+      (let [signs [(:questions @clock) (output/total log) (some-> @command output/total) (:helpers @meter)]
+            {:keys [since]} (swap! seen #(if (= signs (:signs %)) % {:signs signs :since (System/nanoTime)}))]
+        (when (zero? (:questions @clock))
+          (- quiet-ms (quot (- (System/nanoTime) since) 1000000)))))))
+
 (defn- progress [{:keys [command]} log]
   (str/trim-newline (str (output/excerpt log 2000) (when-let [running @command] (str "\n" (output/ending running 2000))))))
 
@@ -335,7 +350,7 @@
         (binding [*cell* cell]
           (jobs/run-cell! background
                           {:id id :kind :cell :label label :output log :progress #(some-> @(:command cell) (output/ending 2000))
-                           :ms (wait-limit session ms)
+                           :ms (wait-limit session ms) :quiet-left (quiet-left session cell log)
                            :paused #(let [{:keys [paused questions]} @(:clock cell)] (when (zero? questions) (quot paused 1000000)))
                            :away! #(vreset! (:away? cell) true)
                            :ending #(ending % log)}
@@ -343,6 +358,10 @@
     (cond
       ;; Whether it fails is not known yet.
       (nil? outcome) {:content (went-away id cell log) :failed nil :running id}
+      (= :stuck outcome)
+      (let [text (str "Stopped: this cell showed no sign of work for " (quot quiet-ms 60000) " minutes. If it needs longer, let it print its progress."
+                      (when-let [shown (not-empty (progress cell log))] (str "\nOutput until then:\n" shown)))]
+        {:content text :failed {:cause "no sign of work"}})
       error (throw error)
       :else (do (when (output/cut? log repl/shown-limit)
                   (jobs/add! background {:id id :kind :cell :label label :output log :state (if (:failed value) :failed :finished)}))
