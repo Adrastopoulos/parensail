@@ -50,8 +50,7 @@
    :meter (activity/snapshot (:meter session))
    :skills (:skills session) :rules (:rules session) :sources (:sources session) :web-results @(:web-results session)
    :functions (update-vals (session/functions session) :usage)
-   :jobs (into {} (for [[id {:keys [job] :as entry}] @(:jobs session)]
-                    [id (assoc (select-keys entry [:model :task :write? :requests :doing]) :done? (realized? job))]))
+   :jobs (update-vals @(:jobs session) #(select-keys % [:model :task :write? :requests :doing :state :question]))
    :running (jobs/running (:background session))
    :worker? (some? @(:worker session))
    :search? (:search? session) :open-page? (some? (:open-page! session))
@@ -184,10 +183,10 @@
 (defn- check-background!
   "Work in the background belongs to an open chat in one directory. What replaces
   that must not end it without a word."
-  [{:keys [current]} what]
+  [{:keys [current]} what & [reason]]
   (let [n (jobs/running (:background @current))]
     (when (pos? n)
-      (throw (ex-info (str n (if (= 1 n) " job still runs" " jobs still run") " in the background, and " what " ends "
+      (throw (ex-info (str (when reason (str reason " ")) n (if (= 1 n) " job still runs" " jobs still run") " in the background, and " what " ends "
                            (if (= 1 n) "it" "them") ". Wait, or use (stop) first. (jobs) shows what runs.") {})))))
 
 (defn- switch! [{:keys [current settings labels] :as server} selector]
@@ -262,9 +261,7 @@
 (defn- restart!
   "Ends this process. The launcher starts the installed release and resumes the chat."
   [{:keys [current finished] :as server} reason]
-  (check-background! server "a restart")
-  (when (some (complement realized?) (map :job (vals @(:jobs @current))))
-    (throw (ex-info (str reason " That takes a restart, and agents are running. Wait for them, or use (stop), which keeps their work. Then (reload).") {})))
+  (check-background! server "a restart" reason)
   (reload! @current)
   (deliver finished :reload))
 

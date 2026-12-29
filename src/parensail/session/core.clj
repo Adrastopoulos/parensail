@@ -33,6 +33,7 @@
             [parensail.agent.recall :as recall]
             [parensail.repl.host :as repl]
             [parensail.agent.delegate :as delegate]
+            [parensail.agent.worktree :as worktree]
             [parensail.runtime :as runtime]
             [parensail.security.sandbox :as sandbox]
             [parensail.agent.self :as self]
@@ -514,7 +515,7 @@
       ;; same checkpoint as an ordinary final answer.
       (when (::agent/computed (peek completed))
         (event! {:type :delta :text (:content (peek completed))}))
-      (delegate/tidy! (:workspace settings) (:jobs session))
+      (delegate/tidy! (:agent-env session))
       (when-let [memory (:memory session)]
         (memory/completed! memory (subvec completed (min (count completed) (inc (count messages)))))))))
 
@@ -709,8 +710,8 @@
         ;; The operations of a process that has not run anything are those of the old session.
         _ (some-> (:spare kept) drop-spare!)
         spare (atom nil)
-        ;; A finished report remains when the session moves to another directory.
-        jobs (or (:jobs kept) (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref))))
+        ;; An agent at rest remains when the session moves to another directory.
+        jobs (or (:jobs kept) (atom (into {} (remove (comp delegate/running? val)) (some-> (:jobs previous) deref))))
         background (doto (or (:background kept) (jobs/open event!)) (jobs/connect! event!))
         wakes? (boolean (and (:background? settings) (not read-only?)))
         cancel-work! (fn [] (delegate/cancel! jobs) (jobs/cancel! background false))
@@ -746,7 +747,7 @@
                         #(jobs/cancel! background true)
                         #(stop-worker! worker)
                         #(drop-spare! spare)
-                        #(delegate/settle! (:workspace settings) jobs event!)
+                        #(delegate/settle! (assoc settings :roster jobs :ledger ledger :background background :event! event!))
                         #(when navigation (code/close! navigation))
                         #(when memory
                            (vreset! closed? true)
@@ -783,6 +784,15 @@
                                (finally (swap! clock #(-> % (update :questions dec) (update :paused + (- (System/nanoTime) since))))
                                         (jobs/signal! background))))
                         (ask)))
+            check-policy! (fn [action]
+                            (when command-policy
+                              (cond
+                                (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
+                                (:watch-pr action) (policy/command! command-policy (:cwd action) ["gh" "api" "graphql"])
+                                (:add-dir action) (policy/check! command-policy {:write (:add-dir action)})
+                                (:push action) (policy/command! command-policy (:workspace settings)
+                                                                (cond-> ["git" "push" (:remote action) (:push action)]
+                                                                  (:rewrite? action) (conj "--force-with-lease"))))))
             broker (assoc settings :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
                           :background background :wakes? wakes? :wake? #(some? (:running-effort @state))
                           :open-log! (fn [] (let [log (output/open (jobs/new-id))]
@@ -796,14 +806,7 @@
                           :approve (fn [action]
                                      ;; The prelude defines helpers. It has no host authority.
                                      (when (and @worker (not (some-> *cell* :denied? deref)))
-                                       (when command-policy
-                                         (cond
-                                           (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
-                                           (:watch-pr action) (policy/command! command-policy (:cwd action) ["gh" "api" "graphql"])
-                                           (:add-dir action) (policy/check! command-policy {:write (:add-dir action)})
-                                           (:push action) (policy/command! command-policy (:workspace settings)
-                                                                           (cond-> ["git" "push" (:remote action) (:push action)]
-                                                                             (:rewrite? action) (conj "--force-with-lease")))))
+                                       (check-policy! action)
                                        (if (or (authorize-typed! action) (asking! #(authorize! action)))
                                          (do (cell-event! {:type :host :action action}) true)
                                          (do (some-> *cell* :denied? (vreset! (if-let [server (:login action)]
@@ -817,6 +820,14 @@
                                                               " and :truncated? after 32 hits or incomplete data.")
                                                   :invoke (partial project/search workspace)}))
             inspect (inspect-in (:workspace settings))
+            agent-env (assoc broker :event! event! :roster jobs :ledger ledger :navigation navigation
+                             :operations-in inspect-in :model-now #(:model @state)
+                             ;; The person sees which agent asks. Its refusal ends no cell of the main agent.
+                             :approve-for (fn [id]
+                                            (fn [action]
+                                              (check-policy! action)
+                                              (or (authorize-typed! action) (authorize! (with-meta action {:agent-id id}))))))
+            agents? (and agents connection (not read-only?))
             operations (cond-> inspect
                          connection
                          (assoc "session/recall"
@@ -841,15 +852,14 @@
                                                               " such as a worktree of this repository.")
                                                   :invoke (partial add-dir! {:settings settings :dirs dirs :project project
                                                                              :approve (:approve broker)})})
-                         (and (not read-only?) agents connection)
-                         (into (delegate/operations (assoc broker :operations-in inspect-in :model-now #(:model @state)) jobs)))
+                         agents? (into (delegate/operations agent-env)))
             operations (cond-> operations memory (into (memory/operations memory)))
             session {:id id :ledger ledger :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
-                     :jobs jobs :background background :wakes? wakes? :request (atom nil) :cancel-work! cancel-work! :navigation navigation
-                     :aside (when connection (partial delegate/aside (assoc broker :operations-in inspect-in)))
+                     :jobs jobs :agent-env agent-env :background background :wakes? wakes? :request (atom nil) :cancel-work! cancel-work! :navigation navigation
+                     :aside (when connection (partial delegate/aside agent-env))
                      :operations operations :event! event! :authorize! authorize!
                      :images images :attach! attach!
                      :web-results sources
@@ -874,8 +884,10 @@
         (when (and connection (str/blank? (:model @state)))
           (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
         (when (or branch previous) (checkpoint! session {}))
-        (when (and agents connection (not read-only?) (nil? previous))
-          (doseq [text (delegate/leftovers settings @project)] (event! {:type :notice :text text})))
+        (when (and agents? (nil? previous))
+          ;; First, so that work which goes on is not reported as left.
+          (delegate/resume! agent-env)
+          (doseq [text (worktree/leftovers settings @project)] (event! {:type :notice :text text})))
         (assoc session :prompt! #(prompt! session % (:budget settings))
                :add-image! #(media/add! (:own images) (media/from-base64 %))
                :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted? :context])

@@ -5,46 +5,16 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.delegate :as delegate]
+            [parensail.agent.worktree :as worktree]
             [parensail.provider.http :as http]
             [parensail.repl.host :as repl]
+            [parensail.session.history :as history]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
 ;; What a system says about a file that a sandbox does not have.
 (def ^:private outside #"Operation not permitted|Read-only file system|No such file")
-
-(defn- entry [job]
-  {:model "offline" :task "Check results" :job job})
-
-(defn- operation [jobs name options]
-  (get-in (delegate/operations (merge {:event! (constantly nil)} options) jobs)
-          [(str "agent/" name) :invoke]))
-
-(defn- result [f]
-  (deref f 5000 ::timeout))
-
-(deftest stop-releases-active-slots-but-preserves-finished-reports
-  (let [gate (promise)
-        active (vec (repeatedly 3 #(future @gate)))
-        report (future "Found a discrepancy.")
-        jobs (atom (zipmap ["a" "b" "c" "done"] (map entry (conj active report))))
-        other (atom {"independent" (entry (future @gate))})
-        spawn (operation jobs "spawn" {:approve (constantly false) :agents {:limit 4}})
-        request {"model" "offline" "task" "Inspect"}]
-    (try
-      (is (= "Found a discrepancy." (result report)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"limit 4\)" (spawn request)))
-      (delegate/cancel! jobs)
-      (delegate/cancel! jobs)
-      (is (every? future-cancelled? active))
-      (is (= ["done"] (keys @jobs)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declined" (spawn request)))
-      (is (= "Found a discrepancy." ((operation jobs "await" {}) "done")))
-      (is (empty? @jobs))
-      (deliver gate "Other session")
-      (is (= "Other session" ((operation other "await" {}) "independent")))
-      (finally (deliver gate nil)))))
 
 (defn- cell [code]
   (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "c" :function {:name "repl" :arguments (json/write-str {:code code})}}]}
@@ -150,12 +120,12 @@
           (is (re-find #":uncommitted \"[^\"]*sign" result))
           (is (= "kept\n" (slurp (io/file dir "new"))))
           (testing "and a later start tells where it is, until the person removes it"
-            (is (empty? (delegate/leftovers settings (str repo))) "This process still runs.")
+            (is (empty? (worktree/leftovers settings (str repo))) "This process still runs.")
             (spit record (str/replace (slurp record) #":started \"[^\"]+\"" ":started \"earlier\""))
-            (is (empty? (delegate/leftovers settings "/other")))
-            (is (str/includes? (first (delegate/leftovers settings (str repo))) dir))
+            (is (empty? (worktree/leftovers settings "/other")))
+            (is (str/includes? (first (worktree/leftovers settings (str repo))) dir))
             (git! repo "worktree" "remove" "--force" dir)
-            (is (empty? (delegate/leftovers settings (str repo))))
+            (is (empty? (worktree/leftovers settings (str repo))))
             (is (empty? (.list (io/file (state repo) "worktrees")))))))))
   (testing "a commit on a detached HEAD, and then one on each side"
     (with-repository
@@ -240,44 +210,143 @@
           (finally ((:close! s))))))))
 
 (deftest approval-that-outlives-stop-cannot-launch-a-review
-  (let [jobs (atom {})
+  (let [roster (atom {})
         asked (promise)
         answer (promise)
-        spawn (operation jobs "spawn" {:approve (fn [_] (deliver asked true) @answer)})
+        spawn (get-in (delegate/operations {:roster roster :event! identity :approve (fn [_] (deliver asked true) @answer)}) ["agent/spawn" :invoke])
         caller (future
                  (try (spawn {"model" "offline" "task" "Inspect"})
                       (catch clojure.lang.ExceptionInfo e (:cancelled (ex-data e)))))]
     (try
-      (when (is (= true (result asked)))
-        (delegate/cancel! jobs)
-        (deliver answer true)
-        (is (= true (result caller)))
-        (is (empty? @jobs)))
-      (finally (deliver answer false) (delegate/cancel! jobs)))))
+      (is (true? (deref asked 5000 ::timeout)))
+      (delegate/cancel! roster)
+      (deliver answer true)
+      (is (true? (deref caller 5000 ::timeout)))
+      (is (empty? @roster))
+      (finally (deliver answer false)))))
 
-(deftest stop-during-await-is-a-handled-cancellation
-  (let [gate (promise)
-        started (promise)
-        interrupted (promise)
-        job (future
-              (try
-                (deliver started true)
-                @gate
-                (catch InterruptedException _ (deliver interrupted true))))
-        jobs (atom {"running" (entry job)})
-        collect (operation jobs "await" {:event! (fn [_] (delegate/cancel! jobs))})]
-    (try
-      (is (= true (result started)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled" (collect "running")))
-      (is (= true (result interrupted)))
-      (is (future-cancelled? job))
-      (is (empty? @jobs))
-      (finally (deliver gate nil)))))
+;; Agents that work at the same time
 
-(deftest interrupted-wait-does-not-discard-a-finished-report
-  (let [report (future "Evidence")
-        jobs (atom {"ready" (entry report)})
-        collect (operation jobs "await" {:event! (fn [_] (throw (InterruptedException.)))})]
-    (is (= "Evidence" (result report)))
-    (is (thrown? InterruptedException (collect "ready")))
-    (is (= "Evidence" ((operation jobs "await" {}) "ready")))))
+(defn- said [body role] (vec (keep #(when (= role (:role %)) (:content %)) (:messages body))))
+
+(defn- script
+  "A model for several agents. agents maps the start of a first prompt to a function
+  from the number of tool results so far, and the last message, to a reply."
+  [agents]
+  (fn [exchange]
+    (let [{:keys [body]} http/*request*
+          [prompt] (said body "user")
+          reply (some (fn [[start f]] (when (str/starts-with? prompt start) f)) agents)]
+      ((reply (count (said body "tool")) (:content (peek (:messages body)))) exchange))))
+
+(defn- in-chat
+  "Calls f with an open session, a function that evaluates code in it, and the events."
+  [repo agents options f]
+  (http/with-provider :openai-chat (repeat (script agents))
+    (fn [connection requests]
+      (let [events (atom [])
+            s (open repo connection (merge {:save? true :event! #(swap! events conj %)} options))]
+        (try (f s #(read-string (repl/text (session/evaluate! s %))) requests events)
+             (finally ((:close! s))))))))
+
+(defn- eventually [f]
+  (loop [n 200] (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
+
+(deftest one-of-two-agents-asks-back-and-the-other-reports-first
+  (with-repository
+    (fn [_ repo]
+      (in-chat repo {"Count" (fn [_ _] (answer "Three files."))
+                     "Choose" (fn [n text] (cond (zero? n) (cell "(agent/ask \"Red or blue?\")")
+                                                 (= "Blue." text) (answer "Painted blue.")
+                                                 :else (answer "Unexpected.")))}
+               {}
+               (fn [_ run requests _]
+                 (run "(def counter (agent/spawn {:task \"Count the files\"}))  1")
+                 (is (= {:report "Three files."} (dissoc (run "(agent/await)") :id)))
+                 (run "(def chooser (agent/spawn {:task \"Choose a color\"})) 1")
+                 (is (= {:question "Red or blue?"} (run "(agent/await chooser)")))
+                 (is (= [:finished :asking] (run "(mapv (comp keyword :state) (agent/list))")))
+                 (run "(agent/send chooser \"Blue.\")")
+                 (is (= {:report "Painted blue."} (dissoc (run "(agent/await counter chooser)") :id)))
+                 (testing "the second turn has the whole transcript"
+                   (is (= ["Choose a color" "Blue."] (said (:body (peek @requests)) "user"))))
+                 (is (= "Painted blue." (:content (last (:messages {:messages (run "(agent/read chooser)")}))))))))))
+
+(deftest a-correction-reaches-an-agent-between-two-steps
+  (with-repository
+    (fn [_ repo]
+      (in-chat repo {"Work" (fn [n _] (if (zero? n) (cell "(while (not (.exists (io/file \"go\"))) (Thread/sleep 10))") (answer "Done.")))} {}
+               (fn [_ run requests _]
+                 (run "(def a (agent/spawn {:task \"Work\"})) 1")
+                 (is (eventually #(= 1 (count @requests))))
+                 (run "(agent/send a \"Only the tests.\")")
+                 (spit (io/file repo "go") "")
+                 (is (= "Done." (run "(agent/await a)")))
+                 (is (= ["Work" "Only the tests."] (said (:body (peek @requests)) "user"))))))))
+
+(deftest a-stopped-agent-frees-its-place-and-can-go-on
+  (with-repository
+    (fn [_ repo]
+      (in-chat repo {"Wait" (fn [_ text] (if (= "Go on." text) (answer "Finished.") (cell "(Thread/sleep 60000)")))} {:agents {:limit 1}}
+               (fn [{:keys [jobs] :as s} run requests _]
+                 (run "(def a (agent/spawn {:task \"Wait\"})) 1")
+                 (is (eventually #(= 1 (count @requests))))
+                 (is (re-find #"which is the limit" (repl/text (session/evaluate! s "(agent/spawn {:task \"Wait\"})"))))
+                 (delegate/cancel! jobs)
+                 (is (eventually #(= [:stopped] (map :state (vals @jobs)))) (pr-str (map (juxt :state :error) (vals @jobs))))
+                 (run "(agent/send a \"Go on.\")")
+                 (is (= "Finished." (run "(agent/await a)"))))))))
+
+(deftest a-writer-goes-on-with-its-own-branch
+  (with-repository
+    (fn [_ repo]
+      (in-chat repo {"Write" (fn [n text]
+                               (cond (= 0 n) (cell "(file/write \"one\" \"1\\n\")")
+                                     (= "Now two." text) (cell "(file/write \"two\" (str (slurp \"one\") \"2\\n\"))")
+                                     :else (answer "Written.")))} {}
+               (fn [_ run _ _]
+                 (run "(def a (agent/spawn {:task \"Write\" :write true})) 1")
+                 (let [{:keys [branch commits]} (run "(agent/await a)")]
+                   (is (= 1 (count commits)))
+                   (run "(agent/send a \"Now two.\")")
+                   (let [again (run "(agent/await a)")]
+                     (is (= [branch 1] [(:branch again) (count (:commits again))]) "Only the new commit is news.")
+                     (is (= "1\n2" (git! repo "show" (str branch ":two")))))
+                   (testing "a turn without changes keeps the branch"
+                     (run "(agent/send a \"Anything else?\")")
+                     (is (nil? (:branch (run "(agent/await a)"))))
+                     (is (= "1\n2" (git! repo "show" (str branch ":two")))))))))))
+
+(deftest an-agent-goes-on-after-a-crash-with-what-it-had
+  (with-repository
+    (fn [root repo]
+      (let [go (promise)
+            after (str (io/file root "after"))]
+        (in-chat repo {"Look" (fn [n text]
+                                (cond (= 0 n) (cell "(+ 4000 711)")
+                                      (str/includes? text "Parensail ended while you worked") (answer "Checked and finished.")
+                                      :else (do @go (answer "Too late."))))} {}
+                 (fn [{:keys [id settings] :as s} run requests _]
+                   (history/save! (:store s) (assoc @(:state s) :pending "Delegate it"))
+                   (run "(def a (agent/spawn {:task \"Look\"})) 1")
+                   (is (eventually #(= 2 (count @requests))))
+                   ;; What the disk has at this moment is what a crash leaves.
+                   (sh "cp" "-R" (str (state repo)) after)
+                   (deliver go true)
+                   (is (= "Too late." (run "(agent/await a)")))
+                   (let [again (session/open-session (assoc settings :state-dir after :resume id))]
+                     (try
+                       (is (eventually #(= ["Checked and finished."] (map :report (vals @(:jobs again))))))
+                       (is (str/includes? (pr-str (:body (peek @requests))) "4711"))
+                       (finally ((:close! again)))))))))))
+
+(deftest an-agent-gets-only-the-rights-that-the-main-agent-has-and-gives
+  (with-repository
+    (fn [_ repo]
+      (let [asked (atom [])]
+        (in-chat repo {"Look" (fn [n text] (if (zero? n) (cell "[(some? (find-ns 'web)) (some? (find-ns 'mcp)) (:exit (host/run \"/usr/bin/true\"))]") (answer text)))}
+                 {:web true :approve (fn [action] (swap! asked conj [(:agent-id (meta action)) (keys action)]) true)}
+                 (fn [s run _ _]
+                   (is (= "[false false 0]" (run "(agent/await (agent/spawn {:task \"Look\" :host true}))")))
+                   (is (some (fn [[id action]] (and id (some #{:outside-sandbox} action))) @asked) "The person sees which agent asks.")
+                   (is (re-find #"no MCP server linear" (repl/text (session/evaluate! s "(agent/spawn {:task \"Look\" :mcp [\"linear\"]})"))))))))))
