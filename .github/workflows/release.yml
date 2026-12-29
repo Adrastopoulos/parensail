@@ -45,7 +45,7 @@ jobs:
             done
             sudo xcode-select --reset || :
           else
-            sudo apt-get remove -y -q git bubblewrap > /dev/null
+            sudo apt-get remove -y -q git git-man bubblewrap > /dev/null
             sudo rm -f /usr/bin/java /usr/bin/javac
           fi
       - name: Install and use it as a new person
