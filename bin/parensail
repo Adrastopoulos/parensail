@@ -3,7 +3,13 @@ set -eu
 
 # Resolve the agent's dependencies, never the target project's deps.edn.
 workspace=$(pwd -P)
-app=$(dirname "$(realpath "$0")")/..
+app=$(dirname "$(dirname "$(realpath "$0")")")
+# A service or an SSH login on Linux can have no UTF-8 locale. Java then breaks
+# file names and the screen.
+case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+    *[uU][tT][fF]*) ;;
+    *) if [ "$(uname -s)" = Linux ]; then export LC_ALL=C.UTF-8; fi ;;
+esac
 launch() {
     cd "$app" || exit 1
     if [ -f .parensail-install ]; then
@@ -55,4 +61,6 @@ while :; do
     if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
     resume=$(cat "$restart/id")
     rm "$restart/id"
+    # The link names the release that is installed by now.
+    if [ -f "$app/../../app/.parensail-install" ]; then app=$(realpath "$app/../../app"); fi
 done

@@ -39,7 +39,6 @@ jobs:
       - name: Run tests with local endpoints
         run: bin/test
       - name: Install and exercise a separate project
-        if: runner.os == 'macOS'
         run: |
           ./install.sh
           mkdir "$RUNNER_TEMP/example project"
