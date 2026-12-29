@@ -1,9 +1,15 @@
 # Parensail's sandbox on Linux. Bubblewrap mounts only what a program may reach,
 # but it cannot protect a name that does not exist yet. So the kernel checks these.
+# The names have a number. Raise it with each change of the rules here and in
+# linux.clj, so that a machine with the old ones starts nothing.
 abi <abi/4.0>,
 
+# Every name but the directories that a commit or a rebase makes in a repository:
+# objects, refs, logs, lfs, sequencer and rebase-*. Each brace adds one letter.
+@{other}={[^olrs]*,o{,[^b]*,b{,[^j]*,j{,[^e]*,e{,[^c]*,c{,[^t]*,t{,[^s]*,s?*}}}}}},r{,[^e]*,e{,[^fb]*,f{,[^s]*,s?*},b{,[^a]*,a{,[^s]*,s{,[^e]*,e{,[^-]*}}}}}},l{,[^of]*,o{,[^g]*,g{,[^s]*,s?*}},f{,[^s]*,s?*}},s{,[^e]*,e{,[^q]*,q{,[^u]*,u{,[^e]*,e{,[^n]*,n{,[^c]*,c{,[^e]*,e{,[^r]*,r?*}}}}}}}}}
+
 # Bubblewrap itself. What it starts is also in the second profile.
-profile parensail flags=(attach_disconnected) {
+profile parensail-2 flags=(attach_disconnected) {
   capability,
   userns,
   mount,
@@ -15,10 +21,10 @@ profile parensail flags=(attach_disconnected) {
   ptrace,
   / r,
   /** mrwlk,
-  /** pix -> &parensail//&parensail-program,
+  /** pix -> &parensail-2//&parensail-2-program,
 }
 
-profile parensail-program flags=(attach_disconnected) {
+profile parensail-2-program flags=(attach_disconnected) {
   network,
   signal,
   ptrace,
@@ -33,11 +39,18 @@ profile parensail-program flags=(attach_disconnected) {
   # The name of a directory ends in a slash. A file system can ignore case.
   deny /**/.[gG][iI][tT]{,/} wl,
   deny /**/.[gG][iI][tT]/{[mM][oO][dD][uU][lL][eE][sS],[wW][oO][rR][kK][tT][rR][eE][eE][sS]}{,/,/*,/*/} wl,
+  # The name of a submodule can have slashes, so its repository can be deeper. This
+  # covers names of three parts. A fourth makes the rules too large for the kernel.
+  deny /**/.[gG][iI][tT]/[mM][oO][dD][uU][lL][eE][sS]/*/@{other}/{,@{other}/} wl,
   deny /**/.[gG][iI][tT]/{,[mM][oO][dD][uU][lL][eE][sS]/**/,[wW][oO][rR][kK][tT][rR][eE][eE][sS]/*/}{[cC][oO][nN][fF][iI][gG]*,[hH][oO][oO][kK][sS],[cC][oO][mM][mM][oO][nN][dD][iI][rR],[gG][iI][tT][dD][iI][rR],[rR][eE][mM][oO][tT][eE][sS],[bB][rR][aA][nN][cC][hH][eE][sS]}{,/,/**} wl,
+
+  # Git replaces packed-refs, so its directory is mounted here. The rest of what
+  # is in it belongs to another checkout.
+  deny /parensail-shared/*/{,p,pa,[^p]*,p[^a]*,pa[^c]*}{,/**} mrwlk,
 }
 
 # Bubblewrap and the command that removes a temporary directory, which can hold a worktree.
-profile parensail-cleanup flags=(attach_disconnected) {
+profile parensail-2-cleanup flags=(attach_disconnected) {
   capability,
   userns,
   mount,

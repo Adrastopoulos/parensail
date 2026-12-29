@@ -2,7 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox])
   (:import [java.lang ProcessHandle]
@@ -88,6 +88,7 @@
             sibling (io/file root "sibling")]
         (git! main "worktree" "add" "-q" "-b" "topic" (str linked))
         (git! main "worktree" "add" "-q" "-b" "other" (str sibling))
+        (git! main "branch" "gone")
         (git! main "pack-refs" "--all")
         (spit (io/file main ".git" "hooks" "local") "hook")
         (with-open [worker (repl/start linked {})]
@@ -103,7 +104,21 @@
             (doseq [path [".git" "../main/.git/config" "../main/.git/hooks/local"
                           "../main/.git/worktrees/linked/gitdir" "../main/.git/HEAD"
                           "../main/.git/worktrees/sibling/HEAD"]]
-              (is (denied? (cell (str "(spit " (pr-str path) " \"changed\")"))) path))))))))
+              (is (denied? (cell (str "(spit " (pr-str path) " \"changed\")"))) path))
+            (testing "a new file there could give Git on the host commands to run"
+              (doseq [path ["../main/.git/MERGE_HEAD" "../main/.git/index.lock"]]
+                (is (denied? (cell (str "(spit " (pr-str path) " \"x\")"))) path))
+              (is (not= "0" (cell "(:exit (sh \"mkdir\" \"../main/.git/rebase-merge\"))"))))
+            (testing "also after Git on the host replaced its files"
+              (git! main "checkout" "-q" "-b" "next")
+              (is (denied? (cell "(slurp \"../main/.git/HEAD\")"))))
+            (testing "packed references change on both sides"
+              (is (str/includes? (git "\"branch\" \"-D\" \"gone\"") "Deleted branch gone"))
+              (is (= "" (git! main "branch" "--list" "gone")))
+              (git! main "branch" "late")
+              (git! main "pack-refs" "--all" "--prune")
+              (is (str/includes? (git "\"branch\" \"--list\" \"late\"") "late"))
+              (is (str/includes? (git "\"log\" \"--oneline\"") "First change")))))))))
 
 (deftest a-git-file-cannot-grant-a-repository-that-does-not-name-the-workspace
   (with-directory
@@ -136,6 +151,8 @@
       (.mkdirs (io/file workspace "plain"))
       (.mkdirs (io/file workspace "nested" ".git" "modules" "part"))
       (spit (io/file workspace "nested" ".git" "modules" "part" "config") "")
+      (.mkdirs (io/file workspace "nested" ".git" "modules" "libs" "one" "objects"))
+      (spit (io/file workspace "nested" ".git" "modules" "libs" "one" "config") "")
       (spit (io/file workspace ".git") "gitdir: ./bare/worktrees/project\n")
       (with-open [worker (repl/start workspace {})]
         (let [cell #(repl/evaluate worker %)]
@@ -145,8 +162,14 @@
                            ;; The configuration in a directory that moves is not a name that a rule knows.
                            "\"mv\" \"nested/.git/modules\" \"moved\"" "\"mv\" \"nested/.git/modules/part\" \"moved\""
                            "\"mv\" \"plain\" \"nested/.git/modules/other\""
+                           ;; The name of a submodule is a path, and can have slashes.
+                           "\"mv\" \"nested/.git/modules/libs/one\" \"moved\"" "\"mv\" \"plain\" \"nested/.git/modules/libs/two\""
                            "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
             (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
+          (testing "a commit in a submodule still works"
+            (doseq [command ["mkdir -p nested/.git/modules/libs/one/objects/ab" "mkdir nested/.git/modules/part/rebase-merge"
+                             "touch nested/.git/modules/libs/one/index.lock"]]
+              (is (= "0" (cell (format "(:exit (sh %s))" (pr-str command)))) command)))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
 
 (deftest a-cell-reaches-no-other-program
