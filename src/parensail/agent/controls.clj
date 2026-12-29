@@ -47,6 +47,10 @@
     "web" (contains? #{nil "off"} arg)
     false))
 
+(def ^:private person-only
+  "Functions that no code can call, whoever would allow it."
+  {"setup" "Only the person can open the setup, with (setup) as a line of its own."})
+
 (defn functions
   "What a worker offers, by name. usages has the help of each function. run! calls
   one in the interface. ask! shows the person a request and returns true for yes."
@@ -56,6 +60,7 @@
           [(str "app/" name)
            {:usage usage
             :invoke (fn [& args]
+                      (when-let [reason (person-only name)] (throw (ex-info reason {})))
                       (when-not (or (free? name args)
                                     (true? (ask! {:control (str "(" (str/join " " (cons name (map pr-str args))) ")")})))
                         (throw (ex-info "Declined." {})))

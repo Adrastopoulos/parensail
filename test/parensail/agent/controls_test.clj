@@ -58,6 +58,12 @@
     (is (= ["(added-live)"] @asked))
     (is (empty? @ran))))
 
+(deftest no-code-can-open-the-setup-whoever-would-allow-it
+  (let [ran (atom [])
+        functions (controls/functions {"setup" "(setup)"} {:ask! (constantly true) :run! #(swap! ran conj [%1 %2])})]
+    (is (thrown-with-msg? Exception #"Only the person" ((get-in functions ["app/setup" :invoke]))))
+    (is (empty? @ran))))
+
 (deftest a-definition-of-the-session-keeps-its-name-and-new-functions-arrive-while-the-repl-runs
   (let [functions (offered (atom []) (atom []) (atom false))]
     (with-open [worker (repl/start "." {})]

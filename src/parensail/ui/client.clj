@@ -77,6 +77,8 @@
 (defn memories [] (call! :memories))
 (defn forget-memory! [id] (call! :forget-memory id))
 (defn logins [] (call! :logins))
+(defn setup! [] (call! :setup))
+(defn use-service! [] (call! :use-service))
 (defn login! [server] (call! :login server))
 (defn logout! [server] (call! :logout server))
 (defn add-read! [path] (call! :add-read path))

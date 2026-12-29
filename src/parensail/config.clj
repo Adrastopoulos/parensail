@@ -15,6 +15,12 @@
   ^java.io.File []
   (io/file (default-dir) "config.edn"))
 
+(defn shown
+  "A path as the person reads it, with ~ for the home directory."
+  [file]
+  (let [home (str (System/getProperty "user.home") "/")]
+    (if (str/starts-with? (str file) home) (str "~/" (subs (str file) (count home))) (str file))))
+
 (defn- guidance-root [path]
   (cond
     (nil? path) (default-dir)
@@ -28,14 +34,19 @@
        (every? #{:input :output :cache-read :cache-write :cache-write-long} (keys price))
        (every? #(and (number? %) (not (neg? %))) (vals price))))
 
+(defn settings-file
+  "The file with the settings. path is the one that the person named, or nil."
+  ^java.io.File [path]
+  (let [path (or path (System/getenv "PARENSAIL_CONFIG"))]
+    (cond
+      (not path) (default-file)
+      (.isAbsolute (io/file path)) (io/file path)
+      :else (io/file (System/getProperty "parensail.workspace" ".") path))))
+
 (defn read-config [path]
   ;; Project files are editable by the worker. Never discover executable settings there.
-  (let [path (or path (System/getenv "PARENSAIL_CONFIG"))
-        file (cond
-               (not path) (default-file)
-               (.isAbsolute (io/file path)) (io/file path)
-               :else (io/file (System/getProperty "parensail.workspace" ".") path))]
-    (if (or path (.exists file))
+  (let [file (settings-file path)]
+    (if (or path (System/getenv "PARENSAIL_CONFIG") (.exists file))
       (let [config (edn/read-string (slurp file))]
         (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
         (when (and (contains? config :executables) (not (vector? (:executables config))))
@@ -115,9 +126,9 @@
                                         (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
                       (not provider) (env "PARENSAIL_API_KEY"))]
     (when (str/blank? base-url)
-      (throw (ex-info (str "No model service is set. Start parensail in a terminal to choose one, or name it in "
+      (throw (ex-info (str "No model service is set. `parensail --setup` asks for one, or name it in "
                            (default-file) " or PARENSAIL_BASE_URL.") {})))
     (when (and api-key-env (str/blank? api-key))
-      (throw (ex-info (str "Missing credential environment variable: " api-key-env) {})))
+      (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `parensail --setup`.") {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
       responses-url (assoc :responses-url responses-url))))
