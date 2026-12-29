@@ -47,8 +47,11 @@
     (:peer action) (str "Send this to the agent of chat " (subs (:peer action) 0 8) " in " (pr-str (:workspace action)) "?\n" (:message action))
     :else (pr-str action)))
 
+(defn question [action]
+  (str (when-let [id (:agent-id (meta action))] (str "Agent " id " asks. ")) (describe action)))
+
 (defn panel [action]
-  (assoc (pager/document (if (:cell action) "Cell approval" "Action approval") (str (when-let [id (:agent-id (meta action))] (str "Agent " id " asks. ")) (describe action)))
+  (assoc (pager/document (if (:cell action) "Cell approval" "Action approval") (question action))
          :literal? true :scopes (permissions/scopes action)))
 
 (defn layout [request cols height]

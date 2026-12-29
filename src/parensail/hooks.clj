@@ -8,7 +8,7 @@
             [parensail.security.policy :as policy]
             [parensail.session.attachment :as attachment])
   (:import [java.io File]
-           [java.util.concurrent Executors ExecutorService TimeUnit]))
+           [java.util.concurrent Executors ExecutorService RejectedExecutionException TimeUnit]))
 
 (def limit-ms "How long a call waits for its check." 10000)
 
@@ -36,7 +36,7 @@
 (defn- checked [{:keys [functions memory] :as hooks}]
   (check! (map? hooks) "Its last value must be a map.")
   (doseq [[k v] (dissoc hooks :functions :memory)]
-    (check! (#{:beside :before-call :on-message} k) "Unknown key: " (pr-str k) ".")
+    (check! (#{:beside :before-call :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
     (check! (fn? v) (pr-str k) " must be a function."))
   (check-stores! memory)
   (check! (or (nil? functions) (map? functions)) ":functions must be a map.")
@@ -127,6 +127,24 @@
                                  (try (on-message (assoc context :role role :content (attachment/without-embedded content))) nil
                                       (catch Throwable e e))
                                  "The chat goes on."))))
+
+(def ^:private patience-ms "How long a chat waits before it calls for the person." 60000)
+
+(defn waits!
+  "The chat waits for the person from now on. If still? is true after a minute, the
+  hook gets the :reason and the :text, once. Nobody waits for it."
+  [{{:keys [on-waiting]} :hooks :keys [context ^ExecutorService messages] :as run} waiting still?]
+  (when on-waiting
+    (Thread/startVirtualThread
+     (fn []
+       (Thread/sleep (long patience-ms))
+       (when (still?)
+         ;; The chat can close at this moment.
+         (try (.execute messages #(report! run "on-waiting"
+                                           (try (on-waiting (merge context waiting)) nil (catch Throwable e e))
+                                           "The chat goes on."))
+              (catch RejectedExecutionException _)))))
+    nil))
 
 (defn functions
   "The person's own functions as operations. Each gets the context before its arguments."
