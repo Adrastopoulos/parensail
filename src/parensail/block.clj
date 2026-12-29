@@ -7,9 +7,6 @@
             [parensail.theme :as theme])
   (:import [org.jline.utils AttributedString]))
 
-;; Longer lines of prose are hard to read.
-(def ^:private measure 100)
-
 (defn gutter
   "Columns at the left of a kind of block that are not part of its text."
   [kind]
@@ -44,13 +41,13 @@
 
 (defn- reply [theme width text]
   (let [room (max 1 (- width 2))]
-    (indented theme width (markdown/render text (min measure room) theme room))))
+    (indented theme width (markdown/render text room theme))))
 
 (defn- prompt [theme width text]
   ;; A shade shows where each turn starts. Without one, the bar must do.
   (let [shaded? (and theme (not= (:band theme) (:text theme)))
         band #(if shaded? (theme/fill theme :band % width) %)
-        rows (for [line (markdown/text-lines text (min measure (max 1 (- width 2))))]
+        rows (for [line (markdown/text-lines text (max 1 (- width 2)))]
                (band (theme/line theme ["▌ " :accent] [line (when shaded? :bright)])))]
     (if shaded?
       (concat [(band AttributedString/EMPTY)] rows [(band AttributedString/EMPTY)])
@@ -59,8 +56,7 @@
 (def ^:private marks {:good "✓" :bad "✗" :stopped "–" :open "·"})
 
 (defn- step [theme width {:keys [mark title detail note]}]
-  (let [width (min width (+ 2 measure))
-        note (theme/clip (str note) (quot width 2))
+  (let [note (theme/clip (str note) (quot width 2))
         room (max 1 (- width 4 (if (seq note) (+ 2 (theme/columns note)) 0)))
         title (theme/clip (one-line title) room)
         left (- room (theme/columns title) 2)
@@ -71,8 +67,7 @@
                  [(when (seq note) (.repeat " " (int (+ 2 (- room used)))))] [note :dim])]))
 
 (defn- change [theme width {:keys [path line added removed hunks bare?] :as event}]
-  (let [width (min width (+ 2 measure))
-        language (highlight/language path)
+  (let [language (highlight/language path)
         hunks (or hunks [event])
         rows (for [{:keys [line old-line before after]} hunks
                    [lines start sign ink ground] [[before (or old-line line) "−" :bad :removed]
@@ -97,7 +92,7 @@
 (defn- failure [theme width {:keys [command exit lines]}]
   (cons (first (step theme width {:mark :bad :title command :note (str "exit " exit)}))
         (for [line lines]
-          (theme/line theme ["    "] [(theme/clip (one-line line) (max 1 (- (min width (+ 2 measure)) 4))) :muted]))))
+          (theme/line theme ["    "] [(theme/clip (one-line line) (max 1 (- width 4))) :muted]))))
 
 (defn rows
   "The rows of a block. Each one fits in width columns."
