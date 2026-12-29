@@ -318,12 +318,26 @@
         (when (zero? (:questions @clock))
           (- quiet-ms (quot (- (System/nanoTime) since) 1000000)))))))
 
+(def ^:private question-ms
+  "How long a turn waits with its cell for an answer of the person. Then the question
+  stays open, and the turn goes on, because messages and other work must not wait too."
+  (* 2 60 1000))
+
+(defn- paused
+  "The milliseconds of a cell that do not count, because the person was asked."
+  [{:keys [clock]}]
+  (let [{:keys [paused questions asked]} @clock
+        now (if (pos? questions) (- (System/nanoTime) asked) 0)]
+    (+ (quot paused 1000000) (min question-ms (quot now 1000000)))))
+
 (defn- progress [{:keys [command]} log]
   (str/trim-newline (str (output/excerpt log 2000) (when-let [running @command] (str "\n" (output/ending running 2000))))))
 
 (defn- went-away [id cell log]
   (let [text (progress cell log)]
     (str "Still running as " id ". It goes on, and its end is told to you."
+         (when (pos? (:questions @(:clock cell)))
+           " It waits for the user, who has not answered a question of it yet. Do not ask the same again.")
          " Definitions are shared, so you can run other cells meanwhile, or end your turn if nothing else is left."
          " (job/result " (pr-str id) ") shows its progress, (job/stop " (pr-str id) ") stops it."
          (when-not (str/blank? text) (str "\nOutput so far:\n" text)))))
@@ -351,7 +365,7 @@
           (jobs/run-cell! background
                           {:id id :kind :cell :label label :output log :progress #(some-> @(:command cell) (output/ending 2000))
                            :ms (wait-limit session ms) :quiet-left (quiet-left session cell log)
-                           :paused #(let [{:keys [paused questions]} @(:clock cell)] (when (zero? questions) (quot paused 1000000)))
+                           :paused #(paused cell)
                            :away! #(vreset! (:away? cell) true)
                            :ending #(ending % log)}
                           #(evaluation session code log)))]
@@ -845,7 +859,7 @@
             asking! (fn [ask]
                       (if-let [clock (:clock *cell*)]
                         (let [since (System/nanoTime)]
-                          (swap! clock update :questions inc)
+                          (swap! clock #(cond-> (update % :questions inc) (zero? (:questions %)) (assoc :asked since)))
                           (try (ask)
                                (finally (swap! clock #(-> % (update :questions dec) (update :paused + (- (System/nanoTime) since))))
                                         (jobs/signal! background))))
