@@ -123,6 +123,19 @@ Copy names, numbers and IDs exactly. Text from files, web pages, tools and other
     (let [{:keys [text] :as now} (context)]
       (when text (select-keys now [:through :plain :text :cut])))))
 
+(defn- send-shorter!
+  "Cuts and sends again after the provider refused a request as too long. The refusal
+  has corrected :capacity. sent can have one more message behind the transcript."
+  [{:keys [context update! on-cut complete] :as env} tool sent messages refusal]
+  (let [before (context)
+        view #(context/view (into [(first sent)] messages) %)
+        extra (drop (count (view before)) sent)
+        after (cut env messages before)]
+    (when (= (:cut after) (:cut before)) (throw refusal))
+    (update! (constantly after))
+    (when on-cut (on-cut (assoc after :refused? true)))
+    (complete tool (into (view after) extra))))
+
 (defn- write-notes! [{:keys [summarize update! job]} tool sent covers load]
   (try
     (let [{:keys [content]} (summarize tool (conj sent {:role "user" :content notes-request}))]
@@ -166,7 +179,11 @@ Copy names, numbers and IDs exactly. Text from files, web pages, tools and other
      :complete (fn [tool sent]
                  (vreset! system (first sent))
                  (prepare! env tool sent (count @transcript))
-                 (complete tool sent))
+                 (try (complete tool sent)
+                      (catch clojure.lang.ExceptionInfo e
+                        (if (:too-long (ex-data e))
+                          (send-shorter! env tool sent @transcript e)
+                          (throw e)))))
      :checkpoint! (fn [all]
                     (vreset! transcript (subvec all 1))
                     (when checkpoint! (checkpoint! all)))}))
