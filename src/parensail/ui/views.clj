@@ -36,6 +36,16 @@
   ;; A command prints its own cause last, after what it did before.
   ((if exit #(take-last 4 %) #(take 1 %)) (remove str/blank? (str/split-lines (str cause)))))
 
+(defn- outcome
+  "What came out of a cell, in words or a number that a person can read, or nil.
+  Data, a list of lines and a bare yes or no are for the model."
+  [result]
+  (let [lines (remove str/blank? (str/split-lines (str result)))
+        lines (if (= "nil" (last lines)) (butlast lines) lines)
+        text (when (= 1 (count lines)) (str/replace (str/trim (first lines)) #"^\"(.*)\"$" "$1"))]
+    (when (and text (< 0 (count text) 60) (not (re-find #"[{}\[\]\\\"]|^(?:[:#(].*|true|false)$" text)))
+      (str "→ " text))))
+
 (defn step
   "A cell as a :step block. The result is the text that the model got. :failed is
   false for a cell that ran to its end. Without it that is unknown. :running is the
@@ -53,7 +63,8 @@
                            failed (when-not below? (first lines))
                            change (str (:path change) ":" (:line change))
                            command command
-                           (and result (or (not title) (< (count result) 60))) (str "→ " result))
+                           title (outcome result)
+                           result (str "→ " result))
              :note (str/join "  " (remove nil? [(when change (str "+" (:added change) " −" (:removed change)))
                                                 (when exit (str "exit " exit))
                                                 note]))}
