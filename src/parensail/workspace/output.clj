@@ -96,7 +96,11 @@
           data (slice output (max 0 (- total size)) total)]
       (text data (whole data (<= total size) true)))))
 
-(defn cut? [output size] (> (total output) size))
+(defn cut?
+  "Whether output is too long for a reader who wants about size bytes. A little more
+  costs less than a notice about the rest and another request for it."
+  [output size]
+  (> (total output) (+ size (quot size 2))))
 
 (defn excerpt
   "All of a short output. Of a longer one the start and more of the end, where
@@ -104,7 +108,7 @@
   [{:keys [state id] :as output} size]
   (locking state
     (if-not (cut? output size)
-      (:out (page output 0 size))
+      (:out (page output 0 (total output)))
       (let [{:keys [out next]} (page output 0 (quot size 4))
             end (ending output (- size (quot size 4)))]
         (str out "\n[… " (- (total output) size) " bytes omitted"
