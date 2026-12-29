@@ -26,6 +26,17 @@
               "The sandbox has another one.")
           (is (not (str/includes? (system 2) "Home of the user")) "Without a way out of the sandbox it is of no use."))))))
 
+(deftest the-model-knows-whether-a-test-in-the-sandbox-can-open-a-port
+  (http/with-provider :openai-chat [(apply http/sse (:openai-chat turns/text-turn))]
+    (fn [connection requests]
+      (let [s (session/open-session {:connection connection :workspace "." :model "m" :interactive? true :event! identity})]
+        (try
+          (session/prompt! s "Hello")
+          (let [opened (session/evaluate! s "(try (.close (java.net.ServerSocket. 0 1 (java.net.InetAddress/getLoopbackAddress))) :open (catch java.net.SocketException e (ex-message e)))")
+                system (:content (first (get-in @requests [0 :body :messages])))]
+            (is (= (not= ":open" opened) (str/includes? system "fails with \"Operation not permitted\"")) opened))
+          (finally ((:close! s))))))))
+
 (deftest interactive-errors-keep-completed-tool-rounds-without-replaying-writes
   (let [root (.toFile (Files/createTempDirectory "recovery" (make-array FileAttribute 0)))
         log (io/file root "log")

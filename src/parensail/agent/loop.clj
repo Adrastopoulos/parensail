@@ -9,7 +9,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.session.attachment :as attachment]
-            [parensail.agent.context :as context])
+            [parensail.agent.context :as context]
+            [parensail.platform :as platform])
   (:import [java.util Collection]
            [java.util.concurrent ExecutionException Executors Future]))
 
@@ -25,6 +26,8 @@
                   "\nModel: " (pr-str model)
                   "\nSandbox: " (if read-only? "read-only" "writable only in the workspace and in $TMPDIR, not in /tmp. Git config and hooks are protected")
                   ". Code and sh have no network"
+                  (when-not (platform/own-ports?)
+                    ", and what opens a port there, such as a test with a server, fails with \"Operation not permitted\"")
                   (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
                                             [["web/read" "(web/read url) returns response headers and raw HTML"]
                                              ["web/page" "(web/page url) readable text"]
