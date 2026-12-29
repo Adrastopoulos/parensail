@@ -28,6 +28,11 @@
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
 (def ^:private silence-limit-ms (* 10 60 1000))
 
+(def ^:private ping-limit-ms
+  "How long an answer can bring nothing but signs of life. A proxy sends those also
+  when the model behind it is gone."
+  (* 30 60 1000))
+
 ;; Seconds before each new try of one request. The last one holds for all later tries.
 (def ^:private default-retry-waits [1 2 4 8 16 32 60])
 
@@ -306,21 +311,28 @@
       (instance? IOException line) (throw (connection-failed line))
       :else line)))
 
-(defn- next-event [body reader]
+(defn- next-event [body reader check!]
   ;; A stream that ends inside an event did not complete it.
   (loop [data []]
     (when-let [line (next-line body reader)]
+      (check!)
       (cond
         (str/starts-with? line "data:") (recur (conj data (str/triml (subs line 5))))
         (and (= "" line) (seq data)) (str/join "\n" data)
         :else (recur data)))))
 
-(defn- events [connection body]
-  (let [reader (io/reader body :encoding "UTF-8")]
-    (->> (repeatedly #(next-event body reader))
+(defn- events
+  "The events of an answer. With patient?, the model can think as long as it likes."
+  [connection body patient?]
+  (let [reader (io/reader body :encoding "UTF-8")
+        news (volatile! (System/nanoTime))
+        check! #(when (and (not patient?) (> (- (System/nanoTime) @news) (* 1000000 (long ping-limit-ms))))
+                  (throw (stopped-responding)))]
+    (->> (repeatedly #(next-event body reader check!))
          (take-while #(and % (not= "[DONE]" %)))
          (map (fn [data]
                 (let [event (parse-json data)]
+                  (when-not (#{"ping" "keepalive"} (:type event)) (vreset! news (System/nanoTime)))
                   (when (or (:error event) (#{"error" "response.failed"} (:type event)))
                     (let [error (error-of event)
                           {:keys [code type]} (when (map? error) error)]
@@ -535,7 +547,7 @@
       (fn [shown!]
         (let [{:keys [wire] :as turn}
               (with-open [stream (open connection path payload)]
-                (let [input (events connection stream)]
+                (let [input (events connection stream (some? deadline))]
                   (decode (if observe (measured-events (:protocol connection) input observe) input)
                           #(when (seq %) (shown!) (emit %)))))
               message (assistant-message stops turn)]
