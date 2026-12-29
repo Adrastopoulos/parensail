@@ -6,6 +6,7 @@
   This holds for every way to start a program, also in a hook or a library, because a
   new process gets this from the one that starts it. The own standard input and output
   of this process stay open."
+  (:require [parensail.platform.program :as program])
   (:import [java.lang ProcessBuilder$Redirect ProcessHandle]
            [java.lang.foreign AddressLayout Arena FunctionDescriptor Linker Linker$Option MemoryLayout ValueLayout ValueLayout$OfInt
             ValueLayout$OfLong]
@@ -39,8 +40,8 @@ while kill -0 $! 2> /dev/null; do wait $!; done")
 (defn- keep-signals!
   "Starts the one program that keeps the terminal. It never reads from it."
   []
-  (let [^Process proc (.start (doto (ProcessBuilder. ^java.util.List ["/bin/sh" "-c" forward])
-                                (.redirectError ProcessBuilder$Redirect/DISCARD)))
+  (let [^Process proc (program/converse! (doto (ProcessBuilder. ^java.util.List ["/bin/sh" "-c" forward])
+                                           (.redirectError ProcessBuilder$Redirect/DISCARD)))
         ready (future (.read (.getInputStream proc)))]
     ;; Before it is ready, a signal would end it.
     (when-not (pos? (long (deref ready 5000 -1)))

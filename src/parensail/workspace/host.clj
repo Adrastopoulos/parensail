@@ -1,6 +1,7 @@
 (ns parensail.workspace.host
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.platform.program :as program]
             [parensail.ui.command-line :as command-line]
             [parensail.workspace.failure :as failure]
             [parensail.workspace.home :as home]
@@ -62,12 +63,11 @@
   instead, and its value is :stdout."
   [^ProcessBuilder builder {:keys [progress! read-stdout log]} timeout]
   (try
-    (let [proc (process/launch! #(.start builder))
+    (let [proc (process/launch! #(program/start! builder))
           out (output/open), err (output/open)
           copy (fn [stream output] (future (read-output! stream (cond-> [output] log (conj log)) progress!)))]
       (some-> *commands* (swap! conj proc))
       (try
-        (.close (.getOutputStream proc))
         (let [parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
               copies [(or parsed (copy (.getInputStream proc) out)) (copy (.getErrorStream proc) err)]]
           (if timeout

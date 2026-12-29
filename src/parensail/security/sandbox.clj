@@ -1,7 +1,8 @@
 (ns parensail.security.sandbox
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.platform :as platform])
+            [parensail.platform :as platform]
+            [parensail.platform.program :as program])
   (:import [java.io File IOException]
            [java.lang ProcessBuilder$Redirect]
            [java.nio.file Files LinkOption Path]))
@@ -269,7 +270,7 @@
                          (str "-Dparensail.home=" (System/getProperty "user.home"))]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=off:stderr" (str "-XX:AOTCache=" cache)])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.main"])]
-    (.start ^ProcessBuilder (builder jdk {:read-only? true :read-paths (cond-> classpath cache (conj cache))} nil command))))
+    (program/converse! (builder jdk {:read-only? true :read-paths (cond-> classpath cache (conj cache))} nil command))))
 
 (defn launch
   "Starts a worker. Validate :read-paths with read-path and :executables with executable."
@@ -284,4 +285,4 @@
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
     (-> (builder (workspace dir) (with-libraries access) (:worker-scratch access) command)
         (.redirectError ProcessBuilder$Redirect/INHERIT)
-        .start)))
+        program/converse!)))

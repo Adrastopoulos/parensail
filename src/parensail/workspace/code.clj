@@ -5,6 +5,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.platform :as platform]
+            [parensail.platform.program :as program]
             [parensail.workspace.code.lsp :as lsp]
             [parensail.workspace.home :as home]
             [parensail.workspace.host :as host]
@@ -265,7 +266,7 @@
           ;; Homebrew's Node stops when it cannot read its default file.
           (.put "OPENSSL_CONF" "/dev/null")
           (.put "XDG_CACHE_HOME" scratch))
-        {:process (process/launch! #(.start ^ProcessBuilder builder)) :scratch scratch})
+        {:process (process/launch! #(program/converse! builder)) :scratch scratch})
       (catch Exception e (process/clean! scratch) (throw e)))))
 
 (defn- options-for
@@ -299,7 +300,7 @@
       (host/approve! approve {:outside-sandbox argv :cwd root :language-server (:name language)})
       (swap! approved conj [argv root]))
     (let [{:keys [process scratch]} (try (if host
-                                           {:process (.start (host/command root argv))}
+                                           {:process (program/converse! (host/command root argv))}
                                            (launch-in-sandbox! service base root argv real))
                                          (catch IOException e (fail "Unable to start " found ": " (ex-message e))))]
       {:language language :base base :root root :scratch scratch :paths @(:paths service)

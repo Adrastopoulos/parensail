@@ -1,6 +1,7 @@
 (ns parensail.repl.changes
   "Worker-local snapshots of successful helper writes, not workspace state."
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [parensail.platform.program :as program])
   (:import [java.nio ByteBuffer CharBuffer]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files StandardOpenOption]
@@ -79,7 +80,7 @@
   (let [builder (ProcessBuilder. ["/usr/bin/diff" "-au" "-L" "before" "-L" "after" a b])]
     (.clear (.environment builder))
     (.redirectError builder java.lang.ProcessBuilder$Redirect/DISCARD)
-    (let [proc (.start builder)]
+    (let [proc (program/start! builder)]
       (try
         (with-open [out (.getInputStream proc)]
           (let [data (.readNBytes out (inc output-limit))]
