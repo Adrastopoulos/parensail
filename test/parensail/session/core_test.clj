@@ -252,10 +252,13 @@
             s (session/open-session {:workspace workspace :interactive? true
                                      :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
             started (io/file workspace "started")
-            alive (fn [] (filterv #(.isPresent (.filter (java.lang.ProcessHandle/of (parse-long %)) java.lang.ProcessHandle/.isAlive))
-                                  (str/split-lines (slurp (io/file workspace "commands")))))
-            ;; The number of a shell and of its child. Nothing but the stop ends them.
-            command "echo $$ >> commands; sleep 600 & echo $! >> commands; touch started; wait; touch survived"
+            ;; Nothing but the stop ends this shell and its child. A sandbox can give
+            ;; processes other numbers, so their command line names them.
+            pause (str "sleep " (+ 100000 (rand-int 900000)))
+            command (str pause " & touch started; wait; touch survived")
+            alive (fn [] (with-open [processes (java.lang.ProcessHandle/allProcesses)]
+                           (into [] (comp (map #(.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")) (filter #(str/includes? % pause)))
+                                 (iterator-seq (.iterator processes)))))
             stop-during (fn [lane code]
                           (.delete started)
                           (let [outcome (promise)
