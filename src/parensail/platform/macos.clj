@@ -71,7 +71,11 @@
    :program (fn [^Process proc] (.toHandle proc))
    :inner-id (fn [^ProcessHandle child] (.pid child))
    :developer-tools developer-tools
-   :program-directories ["/usr/bin" "/bin" "/usr/sbin" "/sbin" "/opt/homebrew/bin" "/usr/local/bin"]
+   ;; What the user installed comes first, as in a shell. The developer tools must
+   ;; precede their stubs in /usr/bin.
+   :program-directories (fn [developer]
+                          (concat ["/opt/homebrew/bin" "/usr/local/bin"] (some-> developer list)
+                                  ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]))
    :language-server-directories ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]
    :locale "en_US.UTF-8"
    :shared-parent? #{"/Volumes"}

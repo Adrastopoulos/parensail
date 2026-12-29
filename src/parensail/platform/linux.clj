@@ -204,7 +204,7 @@
    :program program
    :inner-id inner-id
    :developer-tools (constantly nil)
-   :program-directories ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"]
+   :program-directories (constantly ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"])
    :language-server-directories ["/usr/local/bin" "/usr/bin"]
    :locale "C.UTF-8"
    :shared-parent? (fn [path] (boolean (re-matches #"/home|/mnt|(?:/run)?/media(?:/[^/]+)?" path)))
