@@ -145,7 +145,9 @@ hooks in the sandbox may read. They find them at the same place in their own hom
 Memory keeps facts about each project on this computer: (memory) shows them, and
 :memory false turns it off. :hooks-file can add a store that a team shares.
 :agents {:limit 8} sets how many agents can run at a time.
-Open chats can message each other: (peer/list) and (peer/send \"id\" \"text\"). They use the
+Open chats can message each other: (peer/list) and (peer/send \"id\" :act \"text\"), which starts a
+turn there and gets an answer. With :know it is a note that waits for the next turn of the
+other chat. (peer/attention) shows and sets what may wake a chat. The messages use the
 Agent2Agent protocol 1.0 on this computer only. A message and its answer survive a crash or
 restart of either chat, but leaving a chat ends its open messages. After 50 messages in a
 row without a word of yours, the next one is refused. Another A2A program can send too: make

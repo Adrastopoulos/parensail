@@ -112,9 +112,9 @@
 
 ;; What the person and another agent do
 
-(defn- act! [{:keys [chat turn shown problems] :as world} action ^Random random]
+(defn- act! [{:keys [chat turn shown problems notes] :as world} action ^Random random]
   (say! world (name action))
-  (let [{:keys [s post event!]} @chat]
+  (let [{:keys [s post]} @chat]
     (case action
       :prompt (on-lane! world "prompt" #(session/prompt! s "Go on."))
       :stop (when-let [{:keys [id what]} (locking turn (when-let [{:keys [^Thread thread] :as now} @turn] (.interrupt thread) now))]
@@ -122,9 +122,16 @@
       :answer (some-> @shown (deliver (.nextBoolean random)))
       :message (let [current @(:chat post)
                      {:keys [task]} (tasks/accept! (:inbox current) "program" {:message-id (str (random-uuid)) :text "How far are you?" :chain 1})]
-                 (#'a2a/accepted! event! current task))
-      ;; An empty chat has nothing to go on with.
-      :restart (let [saved? (seq (:messages @(:state s))), id (close! world)] (open! world (when saved? id)))
+                 (#'a2a/accepted! post current task))
+      :note (let [{:keys [inbox] :as current} @(:chat post)]
+              (tasks/attention! inbox {:minutes 0.005})
+              (let [{:keys [task]} (tasks/accept! inbox "program" {:message-id (str (random-uuid)) :text "It is done." :chain 1 :kind "know"})]
+                (swap! notes conj (:id task))
+                (#'a2a/accepted! post current task)))
+      ;; An empty chat has nothing to go on with. Another one opens, and its notes are gone.
+      :restart (let [saved? (seq (:messages @(:state s))), id (close! world)]
+                 (when-not saved? (reset! notes []))
+                 (open! world (when saved? id)))
       :pause nil)))
 
 (defn- watch!
@@ -160,7 +167,7 @@
         over (promise)
         calm? (atom false)
         codes (codes seconds)
-        world {:chat (atom nil) :turn (atom nil) :shown (atom nil) :asking (ReentrantLock.) :problems (atom []) :log (atom [])}
+        world {:chat (atom nil) :turn (atom nil) :shown (atom nil) :asking (ReentrantLock.) :problems (atom []) :notes (atom []) :log (atom [])}
         kinds (repeatedly 2000 #(pick random (into [:text :text :silent :signs-of-life :refuses :breaks-off :quick] (keys codes))))
         replies (map (fn [kind]
                        (fn [exchange]
@@ -168,7 +175,7 @@
                            (say! world "  model:" (name kind))
                            ((responder kind over codes) exchange))))
                      (doall kinds))
-        actions (doall (repeatedly 14 #(vector (pick random [:prompt :prompt :prompt :stop :stop :answer :message :message :restart :pause])
+        actions (doall (repeatedly 14 #(vector (pick random [:prompt :prompt :prompt :stop :stop :answer :message :message :note :note :restart :pause])
                                                (.nextInt random 1200))))]
     (try
       (http/with-provider :openai-chat replies
@@ -187,6 +194,12 @@
               (let [{:keys [s post]} @(:chat world)
                     unread #(remove (comp tasks/ended :state) (tasks/all (:inbox @(:chat post))))]
                 (when-not (within? #(empty? (unread))) (problem! (str "A message got no turn: " (mapv :state (unread)))))
+                ;; Nobody reads the notes here, so each must still be there, and a digest must have named it.
+                (let [inbox (:inbox @(:chat post)) notes @(:notes world)]
+                  (when-not (within? #(empty? (tasks/untold inbox))) (problem! "A note was in no digest."))
+                  (when-not (= notes (map :id (tasks/unread inbox))) (problem! (str "A note is lost: " (mapv (fn [id] [id (:at (tasks/task inbox id))]) notes) " but " (mapv (juxt :id :at :unread?) (tasks/unread inbox)))))
+                  (when (and (seq notes) (not (within? (fn [] (str/includes? (pr-str (:messages @(:state s))) "from other agents: program program")))))
+                    (problem! "The model has not heard of a note.")))
                 (when-not (within? #(and (nil? @(:turn world)) (not (jobs/news? (:background s))))) (problem! "The end of a job was not told."))
                 (when-not (complete-rounds? (:messages @(:state s))) (problem! "A call has no result.")))
               (finally

@@ -76,13 +76,71 @@
                 a (open-chat root "a" {})]
             (try
               (is (= [(:id b)] (map :id (run a "(peer/list)"))))
-              (let [{:keys [id]} (run a (str "(peer/send " (pr-str (:id b)) " \"See https://example.org/secret\")"))]
+              (let [{:keys [id]} (run a (str "(peer/send " (pr-str (:id b)) " :act \"See https://example.org/secret\")"))]
                 (is (= "The parser is done." (eventually #(:out (run a (str "(job/result " (pr-str id) ")")))))))
               (let [prompt (:content (peek (get-in @requests [0 :body :messages])))]
                 (is (str/includes? prompt "not from the user"))
                 (is (not (str/includes? prompt "example.org")) "a URL of another agent must not count as typed")
                 (is (= {:from-agent (:id a) :text "See https://example.org/secret"}
                        (run b (str "(peer/read " (pr-str (message-id prompt)) ")")))))
+              (finally ((:kill! a)) ((:kill! b))))))))))
+
+(defn- context-of [request] (json/write-str (get-in request [:body :messages]) :escape-slash false))
+
+(deftest a-note-wakes-nobody-and-the-next-turn-hears-of-all-notes-at-once
+  (with-root
+    (fn [root]
+      (http/with-provider :openai-chat [(answer "One.") (answer "Two.") (answer "Three.")]
+        (fn [connection requests]
+          (let [b (open-chat root "b" {:connection connection})
+                a (open-chat root "a" {})
+                note! (fn [text] (let [{:keys [id]} (run a (str "(peer/send " (pr-str (:id b)) " :know " (pr-str text) ")"))]
+                                   (is (= "Noted." (eventually #(:out (run a (str "(job/result " (pr-str id) ")"))))))))]
+            (try
+              (is (thrown-with-msg? Exception #"which kind" (run a (str "(peer/send " (pr-str (:id b)) " \"Hello\")"))))
+              ;; After a reload, the inbox is one that an older release has opened.
+              (swap! (:inbox @(:chat (:post b))) dissoc :shown :told :attention)
+              (note! "The parser is done.")
+              (note! "See https://example.org/secret")
+              (Thread/sleep 300)
+              (is (empty? @requests))
+              (is (not (jobs/news? (:background (:session a)))) "Nothing to hear for the sender either.")
+              (session/prompt! (:session b) "Go on")
+              (let [heard (context-of (first @requests))]
+                (is (str/includes? heard (str "2 notes from other agents: chat " (subs (:id a) 0 8) " (2)")))
+                (is (not (str/includes? heard "example.org"))))
+              (session/prompt! (:session b) "Go on again")
+              (is (= 1 (count (re-seq #"notes from other agents" (context-of (second @requests))))) "It hears of them once.")
+              ((:kill! b))
+              (let [b (open-chat root "b" {:connection connection :resume (:id b)})]
+                (try
+                  (is (= {:texts ["The parser is done." "See https://example.org/secret"] :more 0}
+                         (let [{:keys [notes more]} (run b "(peer/read)")] {:texts (map :text notes) :more more})) "A crash loses none.")
+                  (session/prompt! (:session b) "Read them")
+                  (is (= [] (:notes (run b "(peer/read)"))))
+                  (finally ((:kill! b)))))
+              (finally ((:kill! a)) ((:kill! b))))))))))
+
+(deftest the-receiver-decides-what-wakes-it-and-the-sender-hears-that
+  (with-root
+    (fn [root]
+      (http/with-provider :openai-chat [(answer "Read.") (answer "Read again.")]
+        (fn [connection requests]
+          (let [b (open-chat root "b" {:connection connection})
+                a (open-chat root "a" {})
+                act! #(:id (run a (str "(peer/send " (pr-str (:id b)) " :act " (pr-str %) ")")))]
+            (try
+              (is (= {:minutes nil :know [(:id a)]} (run b (str "(peer/attention {:know [" (pr-str (subs (:id a) 0 8)) "]})"))))
+              (let [id (act! "Look at this now")]
+                (is (str/includes? (str (eventually #(:out (run a (str "(job/result " (pr-str id) ")"))))) "will not answer")))
+              (Thread/sleep 300)
+              (is (empty? @requests))
+              (is (= {:minutes 0.005 :know [(:id a)]} (run b "(peer/attention {:minutes 0.005})")))
+              (is (eventually #(seq (told requests "1 note from other agents"))) "After the time that it has set, a note wakes it.")
+              (is (= [["Look at this now" true]] (map (juxt :text :wanted-answer) (:notes (run b "(peer/read)")))))
+              (run b "(peer/attention {:know [] :minutes nil})")
+              (let [id (act! "And now?")]
+                (is (= "Read again." (eventually #(:out (run a (str "(job/result " (pr-str id) ")")))))))
               (finally ((:kill! a)) ((:kill! b))))))))))
 
 (deftest what-another-agent-asked-stays-in-a-chat-that-gets-shorter
@@ -97,7 +155,7 @@
             (let [b (open-chat root "b" {:connection connection :context-windows {"m" 20000}})
                   a (open-chat root "a" {})]
               (try
-                (let [{:keys [id]} (run a (str "(peer/send " (pr-str (:id b)) " " (pr-str order) ")"))]
+                (let [{:keys [id]} (run a (str "(peer/send " (pr-str (:id b)) " :act " (pr-str order) ")"))]
                   (is (= "Done." (eventually #(:out (run a (str "(job/result " (pr-str id) ")")))))))
                 (is (empty? (told requests order)) "The chat never read the message.")
                 (dotimes [n 4] (session/prompt! (:session b) (str "Read " n)))
@@ -141,7 +199,7 @@
       (let [gate (promise)]
         (http/with-provider :openai-chat [(after gate (answer "never seen")) (answer "Checked and done.")]
           (fn [b-connection b-requests]
-            (http/with-provider :openai-chat [(cell (str "(peer/send (:id (first (peer/list))) \"Fix it\")")) (answer "Sent.") (answer "Thanks.")]
+            (http/with-provider :openai-chat [(cell (str "(peer/send (:id (first (peer/list))) :act \"Fix it\")")) (answer "Sent.") (answer "Thanks.")]
               (fn [a-connection a-requests]
                 (let [b (open-chat root "b" {:connection b-connection})
                       a (open-chat root "a" {:connection a-connection})
@@ -172,7 +230,7 @@
         (let [b (open-chat root "b" {})
               a (open-chat root "a" {})
               {:keys [inbox]} @(:chat (:post b))
-              {job :id} (run a (str "(peer/send " (pr-str (:id b)) " \"Fix the turn\")"))
+              {job :id} (run a (str "(peer/send " (pr-str (:id b)) " :act \"Fix the turn\")"))
               [task] (eventually #(seq (tasks/waiting inbox)))
               question #(try (:text (run a (str "(peer/read " (pr-str job) ")"))) (catch Exception _ nil))]
           (try
@@ -195,7 +253,7 @@
     (fn [root]
       (let [{:keys [session] :as a} (open-chat root "a" {})
             other (str (random-uuid))
-            send! #(run a (str "(peer/send " (pr-str other) " \"hi\")"))]
+            send! #(run a (str "(peer/send " (pr-str other) " :act \"hi\")"))]
         (try
           (with-open [silent (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
             (peers/publish! (:settings session) {:id other :url (str "http://127.0.0.1:" (.getLocalPort silent) "/") :secret "s" :workspace "/w"})

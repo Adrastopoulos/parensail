@@ -104,7 +104,8 @@
     (when (some-> (.configuration params) .taskPushNotificationConfig) (throw (PushNotificationNotSupportedError.)))
     (let [{:keys [task new?]} (tasks/accept! inbox caller {:message-id (.messageId message) :task-id (some-text (.taskId message))
                                                            :context (some-text (.contextId message)) :text text
-                                                           :chain (some-> (.metadata message) (get "parensail/chain") long)})]
+                                                           :chain (some-> (.metadata message) (get "parensail/chain") long)
+                                                           :kind (some-> (.metadata message) (get "parensail/kind"))})]
       (when new? (accepted! task))
       task)))
 
@@ -301,10 +302,10 @@
 (defn send!
   "Sends a message, or the reply to a question about a task. The other agent has
   saved it when this returns the task."
-  [peer {:keys [message-id task-id context text chain]}]
+  [peer {:keys [message-id task-id context text chain kind]}]
   (calling
    (let [message (-> (Message/builder) (.role Message$Role/ROLE_USER) (.messageId message-id) (.taskId task-id) (.contextId context)
-                     (.parts (List/of (TextPart. text))) (.metadata ^Map {"parensail/chain" chain}) .build)
+                     (.parts (List/of (TextPart. text))) (.metadata ^Map {"parensail/chain" chain "parensail/kind" (name (or kind :act))}) .build)
          configuration (-> (MessageSendConfiguration/builder) (.returnImmediately true) .build)]
      (seen (.sendMessage (transport peer) (MessageSendParams. message configuration nil) (authorized peer))))))
 
