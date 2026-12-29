@@ -57,13 +57,25 @@ cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/parensail
 mkdir -p "$cache"
 restart=$(mktemp -d "$cache/restart.XXXXXX")
 trap 'rm -rf -- "$restart"' EXIT
+mode=$(stty -g)
 resume=
+crashes=0
 while :; do
     code=0
     launch "$@" || code=$?
-    if [ "$code" != 75 ] || [ ! -s "$restart/id" ]; then exit "$code"; fi
+    if [ ! -s "$restart/id" ]; then exit "$code"; fi
+    case $code in
+        75)
+            # The link names the release that is installed by now.
+            if [ -f "$app/../../app/.parensail-install" ]; then app=$(realpath "$app/../../app"); fi ;;
+        # The signals of a crash, not those by which the person or the system ends a program.
+        13[2-9])
+            stty "$mode"
+            crashes=$((crashes + 1))
+            if [ "$crashes" -gt 3 ]; then exit "$code"; fi
+            echo 'Parensail ended unexpectedly. Opening the chat again.' >&2 ;;
+        *) exit "$code" ;;
+    esac
     resume=$(cat "$restart/id")
     rm "$restart/id"
-    # The link names the release that is installed by now.
-    if [ -f "$app/../../app/.parensail-install" ]; then app=$(realpath "$app/../../app"); fi
 done
