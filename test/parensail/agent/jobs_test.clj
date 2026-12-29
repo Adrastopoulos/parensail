@@ -82,9 +82,11 @@
                 eventually (fn [f] (loop [n 400] (or (f) (when (pos? n) (Thread/sleep 20) (recur (dec n))))))
                 busy (start! "while :; do echo works; sleep 0.2; done")
                 hangs (start! "echo queued; sleep 600")
+                _ (session/evaluate! s "(job/start \"sleep 601\" {:quiet-minutes 5})")
                 news (do (is (eventually #(jobs/news? table))) (jobs/news! table))]
             (is (re-find (re-pattern (str "Command " hangs ".*has had no output")) news))
             (is (not (str/includes? news busy)))
+            (is (not (str/includes? news "sleep 601")) "It is silent on purpose.")
             (is (pos? @wakes))
             (is (eventually #(jobs/news? table)) "It says so again when that goes on.")
             (jobs/stop! table hangs)

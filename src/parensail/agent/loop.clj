@@ -48,7 +48,7 @@
                     (str "\nNothing has to finish before you go on: a cell that takes longer than its wait keeps running, and the end wakes you if your turn is over."
                          " (job/start \"shell line\") starts a command that way at once"
                          (when (contains? operations "host/run") ", with {:host true} outside the sandbox")
-                         ". Do other work, or end the turn. Do not poll."))
+                         ". Do other work, wait once with (job/wait id), or end the turn. Do not poll."))
                   (when (contains? operations "policy/check")
                     "\nPersonal command policy applies even in full access. Respect refusals.")
                   (when shared?
@@ -95,7 +95,7 @@
                                                                        "False to inspect the result before answering.")}
                              :reads {:type "boolean" :description "True if the cell only reads. Such cells of one answer run at the same time."}
                              :wait {:type ["integer" "null"]
-                                    :description "Milliseconds to wait for the result, 250 to 30000. Null means 10000. After that the cell goes on in the background and its end is told to you."}
+                                    :description "Milliseconds to wait for the result, 250 to 600000. Null means 10000. After that the cell goes on in the background and its end is told to you. Each request reads the whole chat again, so wait once and long, not often."}
                              :code {:type "string"}}}})
 
 (defn- computed-answer [{:keys [content images context]}]

@@ -187,14 +187,16 @@
 
 (def ^:private silent-ms
   "How long a job can bring nothing before the model hears of that. The next time is
-  after twice as long, so that a long job does not start one turn after the other."
+  after twice as long, so that a long job does not start one turn after the other. A
+  job that is silent on purpose has a longer :silent-ms."
   (* 10 60 1000))
 
 (defn- watch-silence!
   "Tells the model when a job that prints brings nothing for a long time. It can hang,
   or wait for something that nobody noticed."
   [jobs id]
-  (let [signs #(let [{:keys [state output] :as entry} (get-in @jobs [:entries id])]
+  (let [silent-ms (max (long silent-ms) (long (or (get-in @jobs [:entries id :silent-ms]) 0)))
+        signs #(let [{:keys [state output] :as entry} (get-in @jobs [:entries id])]
                  (when (and (= :running state) (not (closed? jobs))) [(output/total output) (progress-text entry)]))]
     (Thread/startVirtualThread
      (fn []
@@ -250,23 +252,27 @@
 
 (defn wait!
   "Waits until one of ids has ended or has a notice, and returns those that have.
-  Returns [] after ms, or at once when the person has a message for the turn."
+  Returns [] after ms, if there is a limit, or at once when the person has a message
+  for the turn."
   [jobs ids ms]
   (let [found (fn [] (let [{:keys [entries notes]} @jobs]
                        (filterv #(or (contains? notes %) (not= :running (get-in entries [% :state]))) ids)))]
-    (wait-for! jobs #(or (pressing? jobs) (seq (found))) (timer ms))
+    (wait-for! jobs #(or (pressing? jobs) (seq (found))) (if ms (timer ms) (constantly nil)))
     (found)))
 
 ;; Cells
 
+(def ^:private news-grace-ms 1000)
+
 (defn run-cell!
   "Runs work on a thread of its own and waits for it: at most ms milliseconds, or
-  to its end without ms, and never while the person has a message for the turn. ms
+  to its end without ms, and never while the person has a message for the turn. A wait
+  that patient? allows to be long also ends with news that would wake the chat. ms
   does not count the milliseconds that paused gives. Returns {:value v}, {:error e}, or nil when it goes on, then as
   an entry that ends with (ending outcome). An interrupt of the caller stops the work.
   Without ms, quiet-left tells the milliseconds after which the work counts as stuck,
   or nil while the person is asked. Then it is stopped, and the result is :stuck."
-  [jobs {:keys [ms paused quiet-left away! ending] :as entry} work]
+  [jobs {:keys [ms patient? paused quiet-left away! ending] :as entry} work]
   (let [outcome (atom nil)
         commands (atom #{})
         kill! #(run! process/terminate! @commands)
@@ -285,13 +291,16 @@
         end-now! #(when (= ::late (process/bounded stop-limit-ms stop! ::late)) (Thread/startVirtualThread kill!))]
     (.start thread)
     (try
-      (wait-for! jobs #(or @outcome (pressing? jobs)) remaining)
+      (let [over? #(or @outcome (pressing? jobs))]
+        (when (and (wait-for! jobs #(or (over?) (and patient? (seq (ready jobs)))) remaining) (not (over?)))
+          ;; The cell can wait for just this news, and is about to end.
+          (wait-for! jobs over? (timer news-grace-ms))))
       (catch InterruptedException e
         (end-now!)
         (throw e)))
     (or @outcome
         (when-not (or ms (pressing? jobs)) (end-now!) :stuck)
-        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :quiet-left :away! :ending) (assoc :stop! stop! :kill! kill! :started started))))]
+        (let [id (:id (add! jobs (-> entry (dissoc :ms :patient? :paused :quiet-left :away! :ending) (assoc :stop! stop! :kill! kill! :started started))))]
           (away!)
           (Thread/startVirtualThread (fn [] (.join thread) (end! jobs id (ending @outcome))))
           nil))))
@@ -379,12 +388,15 @@
         dir (host/directory session (get options "dir"))
         outside? (get options "host" false)
         end (get options "end" "act")
+        quiet (get options "quiet-minutes")
         id (new-id)
         log (output/open id)]
     (when-not (boolean? outside?) (throw (ex-info "Use :host true or false." {:argument true})))
+    (when-not (or (nil? quiet) (and (number? quiet) (< 0 quiet 100000))) (throw (ex-info "Give :quiet-minutes as a number." {:argument true})))
     (when-not (#{"act" "know"} end) (throw (ex-info "Use :end :act or :know." {:argument true})))
     (when (and outside? (not commands)) (throw (ex-info "Host commands are disabled." {})))
-    (start! session {:id id :kind :command :label (command-line/text argv) :output log :on-success (when (= "know" end) :later)}
+    (start! session {:id id :kind :command :label (command-line/text argv) :output log :on-success (when (= "know" end) :later)
+                     :silent-ms (when quiet (long (* 60000 quiet)))}
             (fn []
               (let [run (if outside?
                           (do (host/approve! approve {:outside-sandbox argv :cwd dir})
@@ -405,8 +417,16 @@
   (cond-> (result-operation background)
     wakes? (assoc "job/start" {:usage (str "(job/start \"shell line\") or (job/start program arg ...) starts a sandboxed command and returns :id."
                                            " Optional final map {:dir path" (when commands " :host true") "}."
-                                           " Its end is told to you and wakes you. With :end :know a success waits for your next turn. Jobs end with the session.")
+                                           " Its end is told to you and wakes you. With :end :know a success waits for your next turn."
+                                           " After 10 minutes without output you hear of that, unless you give :quiet-minutes. Jobs end with the session.")
                                :invoke (fn [& args] (start-command! session args))}
+                  "job/wait" {:example "(job/wait \"1a2b3c4d\")"
+                              :usage (str "(job/wait id ...) waits until one of these jobs has ended, and returns the (job/result id) of those that have."
+                                          " Give this cell a long wait, up to 600000. It ends early if something else needs you.")
+                              :invoke (fn [& ids]
+                                        (when (empty? ids) (throw (ex-info "Give the ID of a job." {:argument true})))
+                                        (run! #(entry! background %) ids)
+                                        (mapv #(result background % nil true) (wait! background ids nil)))}
                   "job/list" {:usage "(job/list) long cells, commands and agents of this session, also the last that ended"
                               :invoke #(listing background)}
                   "job/stop" {:usage "(job/stop id) stop one of them" :invoke (partial stop! background)})))
