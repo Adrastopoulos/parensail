@@ -2,6 +2,7 @@
   "Lifetime of the REPL and commands started by this client. A JVM shutdown
   signal can bypass application finally blocks. Stop writers before cleanup."
   (:require [parensail.platform :as platform]
+            [parensail.platform.program :as program]
             [parensail.security.sandbox :as sandbox]
             [parensail.workspace.scratch :as scratch])
   (:import [java.io IOException]
@@ -29,9 +30,9 @@
   [procs]
   (try
     (let [command (into ["/bin/sh" "-c" "kill -STOP \"$@\"" "sh"] (map #(str (.pid ^ProcessHandle %))) procs)
-          proc (.start (doto (ProcessBuilder. ^java.util.List command)
-                         (.redirectError ProcessBuilder$Redirect/DISCARD)
-                         (.redirectOutput ProcessBuilder$Redirect/DISCARD)))]
+          proc (program/start! (doto (ProcessBuilder. ^java.util.List command)
+                                 (.redirectError ProcessBuilder$Redirect/DISCARD)
+                                 (.redirectOutput ProcessBuilder$Redirect/DISCARD)))]
       ;; Not waitFor, because an interrupt must not leave the processes paused.
       (-> (.onExit proc) (.completeOnTimeout nil 1 TimeUnit/SECONDS) .join))
     ;; The computer can have no room for one more process. They still have to end.
@@ -95,7 +96,7 @@
     (let [builder (doto (sandbox/cleanup-command path)
                     (.redirectError ProcessBuilder$Redirect/DISCARD)
                     (.redirectOutput ProcessBuilder$Redirect/DISCARD))
-          proc (.start builder)]
+          proc (program/start! builder)]
       (when-not (-> (.onExit proc) (.completeOnTimeout nil 10 TimeUnit/SECONDS) .join)
         (.destroyForcibly proc)))
     (catch IOException _ nil)))

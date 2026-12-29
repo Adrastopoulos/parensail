@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [parensail.session.attachment :as attachment]
             [parensail.platform :as platform]
+            [parensail.platform.program :as program]
             [parensail.session.history :as history]
             [parensail.workspace.process :as process])
   (:import [java.awt Color Graphics2D RenderingHints]
@@ -277,7 +278,7 @@
                   (.redirectError ProcessBuilder$Redirect/DISCARD))]
     (.retainAll (.keySet (.environment builder)) (set env))
     (try
-      (let [^Process proc (process/launch! #(.start builder))]
+      (let [^Process proc (process/launch! #(program/start! builder))]
         ;; The system can ask the person first whether this may read the clipboard.
         (try (when-not (.waitFor proc 30 TimeUnit/SECONDS) (refuse "The clipboard did not answer."))
              (when-not (.isFile file)

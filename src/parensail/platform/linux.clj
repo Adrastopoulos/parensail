@@ -2,12 +2,12 @@
   "Bubblewrap gives a program its own file tree, processes and network. AppArmor
   protects names in it, and seccomp blocks what a file tree cannot hide."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.platform.program :as program])
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.nio ByteBuffer ByteOrder]
-           [java.nio.file Files Path]
-           [java.util.concurrent TimeUnit]))
+           [java.nio.file Files Path]))
 
 ;; System calls
 
@@ -157,12 +157,10 @@
   "Why the sandbox does not work here, or nil."
   []
   (try
-    (let [proc (.start (doto (ProcessBuilder. ^java.util.List
-                              (vec (command profile [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"])))
-                         (.redirectErrorStream true)))]
-      (cond (not (.waitFor proc 20 TimeUnit/SECONDS)) (do (.destroyForcibly proc) "Bubblewrap did not answer within 20 seconds.")
-            (not (zero? (.exitValue proc))) (or (not-empty (str/trim (slurp (.getInputStream proc))))
-                                                "The AppArmor profile is not enforced.")))
+    (let [{:keys [exit out]} (apply program/ask! {:seconds 20 :errors? true}
+                                    (command profile [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"]))]
+      (cond (nil? exit) "Bubblewrap did not answer within 20 seconds."
+            (not (zero? exit)) (or (not-empty (str/trim out)) "The AppArmor profile is not enforced.")))
     (catch java.io.IOException e (ex-message e))))
 
 (defn- remedy
@@ -171,9 +169,8 @@
   []
   (let [here (System/getProperty "user.dir")
         script (some #(let [file (io/file here % "linux" "check.sh")] (when (.isFile file) file))
-                     ["platform" "src/parensail/platform"])
-        proc (.start (doto (ProcessBuilder. ^java.util.List ["/bin/sh" (str script)]) (.redirectErrorStream true)))]
-    (not-empty (str/trim (slurp (.getInputStream proc))))))
+                     ["platform" "src/parensail/platform"])]
+    (some-> (program/ask! {:seconds 20 :errors? true} "/bin/sh" (str script)) :out str/trim not-empty)))
 
 (defn- check!
   "Refuses to run anything with a part of the sandbox missing."

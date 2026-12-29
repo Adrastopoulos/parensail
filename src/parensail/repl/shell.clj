@@ -1,6 +1,7 @@
 (ns parensail.repl.shell
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as shell]
+            [parensail.platform.program :as program]
             [parensail.workspace.failure :as failure])
   (:import [java.io ByteArrayOutputStream InputStream]
            [java.nio.charset Charset]))
@@ -8,7 +9,7 @@
 (def ^:dynamic *check!* nil)
 (def ^:dynamic *start!*
   "Starts a process builder, so that a stop of the cell can end its commands."
-  (fn [^ProcessBuilder builder] (.start builder)))
+  program/converse!)
 
 (def ^:dynamic *go-on!*
   "Throws if the cell was stopped. A command that the stop ended has an exit code
