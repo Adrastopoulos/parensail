@@ -94,6 +94,17 @@
         (for [line lines]
           (theme/line theme ["    "] [(theme/clip (one-line line) (max 1 (- width 4))) :muted]))))
 
+(defn- output
+  "Plain output. The rest of a long line stays below its start."
+  [theme width text]
+  (mapcat (fn [^AttributedString line]
+            (let [indent (count (re-find #"^ *" (str line)))]
+              (if (or (<= (.columnLength line) width) (> (* 2 indent) width))
+                (split line width)
+                (map #(theme/line theme [(.repeat " " indent)] [%])
+                     (split (.subSequence line indent (.length line)) (- width indent))))))
+          (split (AttributedString/fromAnsi ^String text (int 4)) Integer/MAX_VALUE)))
+
 (defn rows
   "The rows of a block. Each one fits in width columns."
   [kind body width theme]
@@ -107,4 +118,4 @@
           :change (change theme width body)
           :failure (failure theme width body)
           (:note :summary) (indented theme width (theme/paint theme :dim body))
-          (split (AttributedString/fromAnsi ^String body (int 4)) width))))
+          (output theme width body))))
