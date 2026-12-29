@@ -48,7 +48,7 @@ def main(program, home):
             if select.select([terminal], [], [], 0.05)[0]:
                 shown += os.read(terminal, 65536)
         os.write(terminal, (answer + "\r").encode())
-    print(f"The first answer came {time.time() - started:.1f} seconds after the first start.")
+    print(f"The answer of the second service came {time.time() - started:.1f} seconds after the first start.")
     # Read to the end, or the program waits for its terminal.
     try:
         while select.select([terminal], [], [], 20)[0] and os.read(terminal, 65536):
