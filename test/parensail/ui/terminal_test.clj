@@ -4,6 +4,7 @@
             [parensail.builtins :as builtins]
             [parensail.commands :as commands]
             [parensail.ui.editor :as editor]
+            [parensail.ui.client :as client]
             [parensail.ui.interaction :as interaction]
             [parensail.ui.terminal :as terminal]))
 
@@ -179,6 +180,23 @@
                        {:type :result :text "…" :failed {:cause traceback :exit 2}}]]
           (event! event))
         (is (re-find #"✗ Check again  AssertionError +exit 2\n" (shown)))))))
+
+(deftest a-command-label-starts-with-the-command-and-not-with-the-directory-it-is-in-anyway
+  (with-console
+    (fn [ui _]
+      (reset! client/current {:settings {:workspace "/work/my shop"}})
+      (let [{:keys [event!]} (interaction/events ui false)
+            home (System/getProperty "user.home")
+            shown #(str/replace (str (:output ui)) #"\033\[[0-9;]*m" "")]
+        (terminal/begin! ui nil)
+        (doseq [[title line] [["Quoted" "cd '/work/my shop' && make a"] ["Plain" (str "cd /work/my shop && ls " home "/notes")]
+                              ["Elsewhere" "cd /work/my shop/api && make b"]]
+                event [{:type :cell :code "x" :title title} {:type :status :text "Evaluating"}
+                       {:type :command :args [line]} {:type :exit :exit 0 :out ""} {:type :result :text "nil"}]]
+          (event! event))
+        (is (re-find #"✓ Quoted  make a" (shown)))
+        (is (re-find #"✓ Plain  ls ~/notes" (shown)))
+        (is (re-find #"✓ Elsewhere  cd /work/my shop/api && make b" (shown)))))))
 
 (deftest an-unfinished-form-continues-on-the-next-line-instead-of-running
   (with-console
