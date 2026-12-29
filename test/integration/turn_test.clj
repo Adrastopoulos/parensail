@@ -58,7 +58,7 @@
   (run-task [(response (compute "(assert false) \"wrong\""))
              (response (compute "(println \"progress\") \"ambiguous\""))
              (response (compute "1001"))
-             (response (compute "(.repeat \"x\" 20000)"))
+             (response (compute "(.repeat \"x\" 40000)"))
              (response (compute "\"first\"") (tool 1 "\"second\""))
              (response)] {}
             (fn [s _ requests]

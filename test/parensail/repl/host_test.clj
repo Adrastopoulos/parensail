@@ -34,7 +34,9 @@
           (let [text (cell "(do (run! println (range 100000)) :end)")]
             (is (str/starts-with? text "0\n1\n"))
             (is (str/ends-with? text "99998\n99999\n:end"))
-            (is (re-find #"bytes omitted" text)))))
+            (is (re-find #"bytes omitted" text)))
+          (is (= (str (.repeat "x" 20000) "\n:end") (cell "(do (println (.repeat \"x\" 20000)) :end)"))
+              "A little more than the limit costs less than another request for it.")))
       (finally
         (doseq [f (reverse (file-seq root))] (io/delete-file f))))))
 
