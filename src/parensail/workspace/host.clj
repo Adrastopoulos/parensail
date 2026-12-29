@@ -50,20 +50,17 @@
     builder))
 
 (defn execute
-  "Runs a command, with input as its bytes if there are any. Returns :exit, :out and, if there is any, :err.
+  "Runs a command without input. Returns :exit, :out and, if there is any, :err.
   Of a long stream these have the start and the end, and :cut? is true. log is an
   output that gets both streams in their order. read-stdout takes the output
   instead, and its value is :stdout."
-  [^ProcessBuilder builder {:keys [progress! read-stdout log input]} timeout]
+  [^ProcessBuilder builder {:keys [progress! read-stdout log]} timeout]
   (try
     (let [proc (process/launch! #(.start builder))
           out (output/open), err (output/open)
           copy (fn [stream output] (future (read-output! stream (cond-> [output] log (conj log)) progress!)))]
       (try
-        (if input
-          ;; A command can end without reading all of its input.
-          (future (try (with-open [to (.getOutputStream proc)] (.write to ^bytes input)) (catch IOException _)))
-          (.close (.getOutputStream proc)))
+        (.close (.getOutputStream proc))
         (let [parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
               copies [(or parsed (copy (.getInputStream proc) out)) (copy (.getErrorStream proc) err)]]
           (if timeout
@@ -103,7 +100,7 @@
 
 (defn project-task
   "Capture the grants of the starting cell, not those of a later turn."
-  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home executables command-policy log input read-stdout]} cwd argv]
+  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home executables command-policy log]} cwd argv]
   (policy/command! command-policy cwd argv)
   (let [access {:read-paths (when paths @paths) :read-only? read-only? :executables executables
                 :git (some-> git deref) :home home :dirs (when dirs @dirs) :cwd cwd}]
@@ -111,8 +108,7 @@
       (let [scratch (process/scratch!)]
         (try
           (home/link! home scratch)
-          (execute (sandbox/project-command workspace access scratch argv)
-                   {:progress! progress! :log log :input input :read-stdout read-stdout} command-timeout-seconds)
+          (execute (sandbox/project-command workspace access scratch argv) {:progress! progress! :log log} command-timeout-seconds)
           (finally (process/clean! scratch)))))))
 
 (defn project

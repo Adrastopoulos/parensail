@@ -484,6 +484,6 @@ exit 1;
                 " For an added directory, give its path as :dir.")
     :invoke (fn ([] (push! session {})) ([options] (push! session options)))}
    "git/fetch"
-   {:usage (str "(git/fetch) updates remote branches. Branch, rebase and merge with plain git in the sandbox."
+   {:usage (str "(git/fetch) updates remote branches. Commit, branch, rebase and merge with plain git in the sandbox."
                 " If a commit hook needs the network, use (host/run \"git\" \"commit\" ...).")
     :invoke (fn ([] (fetch! session {})) ([options] (fetch! session options)))}})
