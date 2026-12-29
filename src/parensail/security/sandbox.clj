@@ -123,7 +123,12 @@
 
 (def ^:private jdk (canonical (System/getProperty "java.home")))
 (def ^:private classpath (mapv canonical (str/split (System/getProperty "java.class.path") #":")))
-(def ^:private developer (delay (platform/developer-tools)))
+(defonce ^:private found-tools (atom nil))
+
+(defn- developer-tools
+  "One lookup for every workspace. A failed or interrupted one is not kept."
+  []
+  (or @found-tools (reset! found-tools (platform/developer-tools))))
 
 (defn- with-libraries
   "Access to the files that Clojure programs need, for the worker and project commands."
@@ -146,7 +151,7 @@
   that the user opened for writing, and cwd one of them to run in."
   [root {:keys [read-paths read-only? executables git home dirs cwd cleanup? project-runtime?]} scratch argv]
   (let [cli (System/getProperty "parensail.clojure")
-        tools @developer
+        tools (developer-tools)
         executables (when-not read-only? executables)
         git (when-not read-only? git)
         private (pointer (io/file root) ".git" "gitdir: ")
@@ -166,7 +171,7 @@
         writable (vec (when-not read-only? (concat dirs (:write linked) (mapcat :write other))))
         bins (concat [(str jdk "/bin")]
                      (when cli [(str cli "/bin")])
-                     (platform/program-directories (:bin tools))
+                     (platform/program-directories (:directories tools))
                      (when scratch
                        (keep (fn [[relative target]]
                                (cond (.isFile (io/file target)) (.getParent (io/file scratch relative))
@@ -193,6 +198,7 @@
       (.put "GIT_DISCOVERY_ACROSS_FILESYSTEM" "1")
       (.put "LANG" (platform/locale)))
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
+    (.putAll (.environment builder) (or (:env tools) {}))
     (.putAll (.environment builder) (or (:env git) {}))
     builder))
 

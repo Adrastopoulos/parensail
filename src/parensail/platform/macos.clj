@@ -1,23 +1,38 @@
 (ns parensail.platform.macos
   (:require [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.lang ProcessBuilder$Redirect ProcessHandle]))
+  (:import [java.lang ProcessBuilder$Redirect ProcessHandle]
+           [java.util.concurrent TimeUnit]))
 
-(defn- developer-tools
-  "The platform's Git and Python. Their /usr/bin stubs need a developer service
-  unavailable to the sandbox."
+(defn- developer-directory
+  "The directory of Xcode or of the Command Line Tools, or nil without either."
   []
-  ;; Every workspace shares this one lookup. Cancelling a status read must
-  ;; not cache InterruptedException, or poison future launches.
   (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/bin/xcode-select" "-p"])
                        (.redirectError ProcessBuilder$Redirect/DISCARD)))]
-    (when (zero? (.exitValue (.join (.onExit proc))))
-      (let [root (str/trim (slurp (.getInputStream proc)))
-            canonical #(.getCanonicalPath (io/file root %))
-            python (io/file root "Library/Frameworks/Python3.framework/Versions/Current")]
-        {:bin (canonical "usr/bin")
-         :readable (cond-> [(canonical "usr/bin/git")]
-                     (.isDirectory python) (conj (.getCanonicalPath python)))}))))
+    (when-not (.waitFor proc 10 TimeUnit/SECONDS)
+      (.destroyForcibly proc)
+      (throw (ex-info "xcode-select -p did not answer within 10 seconds. Try it in a shell." {})))
+    (when (zero? (.exitValue proc))
+      (str/trim (slurp (.getInputStream proc))))))
+
+(defn- developer-tools
+  "The platform's Git, Python, Swift and C compiler. Their /usr/bin stubs need a
+  developer service unavailable to the sandbox."
+  []
+  (when-let [root (developer-directory)]
+    (let [found (fn [& paths]
+                  (some #(let [file (io/file root %)] (when (.exists file) (.getCanonicalPath file))) paths))
+          ;; Xcode has a directory for each platform. The Command Line Tools have only one.
+          toolchain (found "Toolchains/XcodeDefault.xctoolchain/usr" "usr")
+          sdk (found "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" "SDKs/MacOSX.sdk")]
+      {:directories (distinct (keep found ["usr/bin" "Toolchains/XcodeDefault.xctoolchain/usr/bin"]))
+       :readable (distinct (keep identity [(found "usr/bin/git")
+                                           (found "Library/Frameworks/Python3.framework/Versions/Current")
+                                           toolchain sdk
+                                           ;; Xcode's Swift loads this library, and has its macros there.
+                                           (found "../SharedFrameworks/llbuild.framework")
+                                           (found "Platforms/MacOSX.platform/Developer/usr")]))
+       :env (when sdk {"SDKROOT" sdk})})))
 
 (def ^:private rules (slurp (io/resource "parensail/platform/macos/sandbox.sb")))
 (def ^:private protection (slurp (io/resource "parensail/platform/macos/protect.sb")))
@@ -74,7 +89,7 @@
    ;; What the user installed comes first, as in a shell. The developer tools must
    ;; precede their stubs in /usr/bin.
    :program-directories (fn [developer]
-                          (concat ["/opt/homebrew/bin" "/usr/local/bin"] (some-> developer list)
+                          (concat ["/opt/homebrew/bin" "/usr/local/bin"] developer
                                   ["/usr/bin" "/bin" "/usr/sbin" "/sbin"]))
    :language-server-directories ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]
    :locale "en_US.UTF-8"
