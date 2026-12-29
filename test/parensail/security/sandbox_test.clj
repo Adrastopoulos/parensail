@@ -172,6 +172,24 @@
               (is (= "0" (cell (format "(:exit (sh %s))" (pr-str command)))) command)))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
 
+(deftest a-repository-deep-in-the-workspace-under-another-name-is-protected
+  (with-directory
+    (fn [workspace]
+      (.mkdirs (io/file workspace "build" "store"))
+      (spit (io/file workspace ".git") "gitdir: ./build/store\n")
+      (with-open [worker (repl/start workspace {})]
+        (is (denied? (repl/evaluate worker "(spit \"build/store/config\" \"changed\")")))
+        (is (not= "0" (repl/evaluate worker "(:exit (sh \"mv\" \"build/store\" \"moved\"))")))))))
+
+(deftest a-directory-that-took-the-place-of-a-chosen-program-is-not-readable
+  (with-directory
+    (fn [root]
+      (let [workspace (doto (io/file root "project") .mkdir)
+            program (doto (io/file root "tools" "program") .mkdirs)]
+        (spit (io/file program "private") "private")
+        (with-open [worker (repl/start workspace {:executables [(str program)]})]
+          (is (denied? (repl/evaluate worker "(slurp \"../tools/program/private\")"))))))))
+
 (deftest a-cell-reaches-no-other-program
   (with-directory
     (fn [root]

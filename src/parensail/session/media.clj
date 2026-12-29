@@ -274,15 +274,15 @@
         file (.toFile (.resolve dir "image.png"))
         {:keys [argv env]} (platform/clipboard-image file)
         builder (doto (ProcessBuilder. ^java.util.List argv)
-                  (.redirectOutput ProcessBuilder$Redirect/DISCARD)
                   (.redirectError ProcessBuilder$Redirect/DISCARD))]
     (.retainAll (.keySet (.environment builder)) (set env))
     (try
-      (let [proc (process/launch! #(.start builder))]
+      (let [^Process proc (process/launch! #(.start builder))]
         ;; The system can ask the person first whether this may read the clipboard.
         (try (when-not (.waitFor proc 30 TimeUnit/SECONDS) (refuse "The clipboard did not answer."))
+             (when-not (.isFile file)
+               (refuse (or (not-empty (str/trim (slurp (.getInputStream proc)))) "The clipboard has no image.")))
              (finally (process/terminate! proc))))
-      (when-not (.isFile file) (refuse "The clipboard has no image."))
       (prepare (read-start file (inc input-limit)))
       (catch IOException e (throw (ex-info "Cannot read the clipboard." {} e)))
       (finally (io/delete-file file true) (io/delete-file (.toFile dir) true)))))

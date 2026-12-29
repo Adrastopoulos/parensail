@@ -132,11 +132,18 @@
     (fn [s live requests]
       (doseq [code ["(System/getenv \"PARENSAIL_API_KEY\")" "(System/getenv \"XDG_STATE_HOME\")"]]
         (is (= "nil" (image/evaluate! live code))))
-      (doseq [code [(str "(slurp " (pr-str (str (io/file (System/getProperty "user.home") ".zshrc"))) ")")
-                    (str "(.list (clojure.java.io/file " (pr-str (:workspace (:settings s))) "))")
-                    "(slurp \"http://127.0.0.1:1\")" "(spit \"/tmp/parensail-escape\" \"x\")"]]
-        (is (= :blocked (try (let [text (image/evaluate! live code)] (if (= text "nil") :blocked text))
-                             (catch clojure.lang.ExceptionInfo _ :blocked)))))
+      (let [workspace (:workspace (:settings s))
+            note (io/file workspace "note")]
+        (spit note "note")
+        (with-open [server (java.net.ServerSocket. 0 5 (java.net.InetAddress/getLoopbackAddress))]
+          (doseq [code [(str "(slurp " (pr-str (str note)) ")")
+                        (str "(.list (clojure.java.io/file " (pr-str workspace) "))")
+                        (format "(str (java.net.Socket. \"127.0.0.1\" %d))" (.getLocalPort server))
+                        (str "(spit " (pr-str (str note)) " \"x\")") "(spit \"/tmp/parensail-escape\" \"x\")"]]
+            (is (= :blocked (try (let [text (image/evaluate! live code)] (if (= text "nil") :blocked text))
+                                 (catch clojure.lang.ExceptionInfo _ :blocked)))
+                code)))
+        (is (= "note" (slurp note))))
       (session/prompt! s "Look.")
       (session/prompt! s "Again.")
       (is (not (re-find #"connection|api-key|sk-test" (:content (first (sent requests 2)))))))))
