@@ -124,6 +124,25 @@
         (session/wake! s)
         (is (= 4 (count @requests)))))))
 
+(deftest a-question-that-nobody-answers-holds-neither-the-turn-nor-the-next-one
+  (let [asked (promise) allow (promise)]
+    (with-session {:commands true :approve (fn [_] (deliver asked true) @allow)}
+      [(cells {:wait 5000 :code "(:exit (host/run \"true\"))"})
+       (reply "I go on when you allow it.") (reply "Read the message.") (reply "It ran.")]
+      (fn [{:keys [s requests woken!]}]
+        ;; The start of the REPL must not use up the wait.
+        (session/evaluate! s "1")
+        (with-redefs [session/question-ms 500]
+          (session/prompt! s "Run it")
+          (is (true? (deref asked 0 false)))
+          (is (re-find #"Still running as \w{8}.*It waits for the user" (sent requests 1)))
+          (session/prompt! s "A message")
+          (is (= "Read the message." (:content (peek (:messages @(:state s))))))
+          (deliver allow true)
+          (is (some? (woken!)))
+          (session/wake! s)
+          (is (re-find #"0" (str (peek (get-in @requests [3 :body :messages])))) "The answer still counts."))))))
+
 (deftest a-message-of-the-person-does-not-wait-for-the-cell-that-runs
   (let [message (atom nil)]
     (with-session {:steer! #(first (reset-vals! message nil))}

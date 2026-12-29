@@ -226,8 +226,7 @@
 (defn run-cell!
   "Runs work on a thread of its own and waits for it: at most ms milliseconds, or
   to its end without ms, and never while the person has a message for the turn. ms
-  does not count the time that paused gives, in milliseconds or nil while the
-  person is asked. Returns {:value v}, {:error e}, or nil when it goes on, then as
+  does not count the milliseconds that paused gives. Returns {:value v}, {:error e}, or nil when it goes on, then as
   an entry that ends with (ending outcome). An interrupt of the caller stops the work.
   Without ms, quiet-left tells the milliseconds after which the work counts as stuck,
   or nil while the person is asked. Then it is stopped, and the result is :stuck."
@@ -246,7 +245,7 @@
                 (not (:runs-on (ex-data (some-> @outcome :error ex-cause)))))
         started (System/nanoTime)
         left (when ms (timer ms))
-        remaining (fn [] (if left (when-let [held (paused)] (+ (left) held)) (when quiet-left (quiet-left))))
+        remaining (fn [] (if left (+ (left) (paused)) (when quiet-left (quiet-left))))
         end-now! #(when (= ::late (process/bounded stop-limit-ms stop! ::late)) (Thread/startVirtualThread kill!))]
     (.start thread)
     (try
