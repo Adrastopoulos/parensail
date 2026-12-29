@@ -1,5 +1,6 @@
 (ns parensail.commands.session.status
-  (:require [parensail.session.activity :as activity]
+  (:require [clojure.string :as str]
+            [parensail.session.activity :as activity]
             [parensail.commands.access.permissions :as permissions]
             [parensail.ui.ribbon :as ribbon]
             [parensail.ui.terminal :as term])
@@ -14,15 +15,23 @@
            " · tools " (term/duration tool) " (" cells (if (= cells 1) " cell)" " cells)")
            (when (pos? approval) (str "\nWaiting for approval: " (term/duration approval)))))))
 
+(defn- tokens [{:keys [input output cache-read]}]
+  (str (ribbon/tokens input) " input"
+       (when cache-read (str " (" (ribbon/percent cache-read input) "% from the cache)"))
+       (when output (str " · " (ribbon/tokens output) " output"))))
+
+(defn- price [{:keys [cost requests priced]}]
+  (when cost
+    (str (String/format Locale/ROOT "$%.2f" (object-array [(/ cost 1e6)])) " at list prices"
+         (when (< (or priced 0) requests) (str ", for " (or priced 0) " of " requests " calls")))))
+
 (defn- spent [meter]
-  (let [{:keys [input output cache-read cost requests priced]} (activity/snapshot meter)]
-    (when input
-      (str "Tokens: " (ribbon/tokens input) " input"
-           (when cache-read (str " (" (ribbon/percent cache-read input) "% from the cache)"))
-           (when output (str " · " (ribbon/tokens output) " output"))
-           (when cost
-             (str "\nCost: " (String/format Locale/ROOT "$%.2f" (object-array [(/ cost 1e6)])) " at list prices"
-                  (when (< (or priced 0) requests) (str ", for " (or priced 0) " of " requests " calls"))))))))
+  (let [{:keys [helpers] :as own} (activity/snapshot meter)]
+    (not-empty
+     (str/join "\n" (remove nil? [(when (:input own) (str "Tokens: " (tokens own)))
+                                  (some->> (price own) (str "Cost: "))
+                                  (when (:input helpers)
+                                    (str "Helper agents: " (str/join " · " (remove nil? [(tokens helpers) (price helpers)]))))])))))
 
 (defn- facts [{:keys [id state store meter settings] :as session} active? trace]
   (let [{:keys [model effort interrupted? messages pending]} @state
