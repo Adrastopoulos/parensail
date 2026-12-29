@@ -23,8 +23,7 @@ if [ "$(uname -s)" = Linux ]; then
     person "$parensail" --eval 1 > "$home/said" 2>&1 || :
     cat "$home/said"
     grep -o 'sudo sh -c .*' "$home/said" > "$home/prepare.sh"
-    sudo apt-get update -q > /dev/null
-    sh -e "$home/prepare.sh" > /dev/null
+    sh -e "$home/prepare.sh" > "$home/log" 2>&1 || { cat "$home/log" >&2; exit 1; }
 fi
 
 want 42 "$(person "$parensail" --eval '(+ 40 2)')"

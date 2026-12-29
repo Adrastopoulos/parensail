@@ -31,7 +31,7 @@ perl -MDigest::SHA -MMIME::Base64 -e 1 2> /dev/null || packages="$packages perl"
 command=
 if [ -n "$packages" ]; then
     command -v apt-get > /dev/null || fail "Install these programs first, under the names that this system gives them:$packages."
-    command="apt-get install -y$packages && "
+    command="apt-get update && apt-get install -y$packages && "
 fi
 if [ -n "$command" ] || ! cmp -s "$profile" "$installed" || ! aa-exec -p "$name" -- true 2> /dev/null; then
     fail 'Parensail runs commands in a sandbox of Bubblewrap and AppArmor. Prepare this machine with:' \
