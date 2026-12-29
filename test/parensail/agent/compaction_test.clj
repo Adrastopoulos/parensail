@@ -103,7 +103,8 @@
   ;; The first two are the answers of real endpoints.
   (doseq [error [{:type "invalid_request_error" :message "prompt is too long: 30000 tokens > 20000 maximum"}
                  {:type "invalid_request_error" :code "context_too_large" :message "Your input exceeds the context window of this model."}
-                 {:code "context_length_exceeded" :message "Too long."}]
+                 {:code "context_length_exceeded" :message "Too long."}
+                 {:message "This model's maximum context length is 20000 tokens. However, you requested 30000 tokens."}]
           again? [false true]]
     (let [refuse (http/respond 400 {} (json/write-str {:error error}))
           answer (http/sse {:choices [{:delta {:content "Fine."} :finish_reason "stop"}]} "[DONE]")

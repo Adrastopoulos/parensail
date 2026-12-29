@@ -8,8 +8,7 @@
             [parensail.agent.context :as context]
             [parensail.provider.anthropic-messages :as anthropic-messages]
             [parensail.provider.openai-chat :as openai-chat]
-            [parensail.provider.openai-responses :as openai-responses]
-            [parensail.provider.prices :as prices])
+            [parensail.provider.openai-responses :as openai-responses])
   (:import [clojure.lang ExceptionInfo]
            [java.io BufferedReader IOException InputStream]
            [java.net URI URISyntaxException URLEncoder]
@@ -121,16 +120,22 @@
 (defn- header [^HttpResponse response name]
   (.orElse (.firstValue (.headers response) name) nil))
 
+(def ^:private too-long-text
+  #"(?i)\b(prompt|input|context) [^\[\].'\"]{0,40}\b(too (long|large)|exceed)|\b(prompt|input|context)( is)? too (long|large)|\binput exceeds|\bcontext (length|window)")
+
 (defn- too-long
   "What an endpoint tells about a request that does not fit in the window of its model:
-  its :tokens and the :window, if it names them. Nil for any other failure."
+  its :tokens and the :window, if it names exactly these. Nil for any other failure.
+  No protocol defines this failure, so the words of the code and the message decide."
   [status body]
   (let [error (error-of body)
-        {:keys [code message]} (when (map? error) error)
-        [_ tokens window] (re-find #"prompt is too long: (\d+) tokens > (\d+) maximum" (str message))]
-    (cond
-      tokens {:tokens (parse-long tokens) :window (parse-long window)}
-      (or (= 413 status) (#{"context_too_large" "context_length_exceeded"} code)) {})))
+        {:keys [code message]} (when (map? error) error)]
+    (when (or (= 413 status)
+              (some #(re-find too-long-text %) [(str/replace (str code) "_" " ") (str message)]))
+      (let [numbers (distinct (filter #(<= 1000 %) (keep #(parse-long (str/replace % "," "")) (re-seq #"\d[\d,]*" (str message)))))]
+        (if (= 2 (count numbers))
+          {:tokens (apply max numbers) :window (apply min numbers)}
+          {})))))
 
 (defn- transient-status? [status]
   (or (contains? #{408 409 429} status) (<= 500 status 599)))
@@ -305,32 +310,14 @@
                                {:id id :type "function" :function {:name name :arguments arguments}})
                              calls))))
 
-(defn- counters [protocol report]
-  (let [anthropic? (= protocol :anthropic-messages)
-        input (or (:prompt_tokens report) (:input_tokens report))
-        output (or (:completion_tokens report) (:output_tokens report))
-        read (if anthropic?
-               (:cache_read_input_tokens report)
-               (or (get-in report [:prompt_tokens_details :cached_tokens])
-                   (get-in report [:input_tokens_details :cached_tokens])))
-        write (if anthropic?
-                (:cache_creation_input_tokens report)
-                (or (get-in report [:prompt_tokens_details :cache_write_tokens])
-                    (get-in report [:input_tokens_details :cache_write_tokens])))
-        long-write (get-in report [:cache_creation :ephemeral_1h_input_tokens])]
-    (cond-> {}
-      (nat-int? input) (assoc :input input)
-      (nat-int? output) (assoc :output output)
-      (nat-int? read) (assoc :cache-read read)
-      (nat-int? write) (assoc :cache-write write)
-      (and (nat-int? long-write) (pos? long-write)) (assoc :cache-write-long long-write))))
+(defn- counters [{:keys [counters]} report]
+  (into {} (for [[counter path] counters, :let [n (get-in report path)] :when (nat-int? n)] [counter n])))
 
-(defn- usage-event [protocol {:keys [input cache-read cache-write] :as counts}]
-  ;; Only Messages reports uncached input. Never feed this derived total back
-  ;; into the raw snapshots: later deltas may repeat or omit any counter.
+(defn- usage-event [{:keys [cache-apart?]} {:keys [input cache-read cache-write] :as counts}]
+  ;; Never feed this derived total back into the raw snapshots: later deltas may
+  ;; repeat or omit any counter.
   (cond-> (assoc counts :type :usage)
-    (and (= protocol :anthropic-messages) input)
-    (assoc :input (+' input (or cache-read 0) (or cache-write 0)))))
+    (and cache-apart? input) (assoc :input (+' input (or cache-read 0) (or cache-write 0)))))
 
 (defn- early-title
   "Returns the title at the start of unfinished tool arguments, or nil. Finished
@@ -400,10 +387,10 @@
         snapshot (volatile! {})]
     (map (fn [{:keys [usage message response] :as event}]
            (when-let [report (or usage (:usage message) (:usage response))]
-             (let [counts (merge @snapshot (counters protocol report))]
+             (let [counts (merge @snapshot (counters (adapters protocol) report))]
                (when (not= counts @snapshot)
                  (vreset! snapshot counts)
-                 (observe (usage-event protocol counts)))))
+                 (observe (usage-event (adapters protocol) counts)))))
            (report-call event)
            (report-progress event)
            event)
@@ -521,11 +508,25 @@
           (cond-> message
             (not= wire (encode message)) (with-meta {::native {:source source :wire wire}})))))))
 
+(defn- cost
+  "The cost of one request in millionths of the currency of price, which is for a
+  million tokens. The cache costs as much as other input unless price tells more."
+  [price {:keys [input output cache-read cache-write cache-write-long]
+          :or {output 0 cache-read 0 cache-write 0 cache-write-long 0}}]
+  (when (and price input)
+    (let [read (:cache-read price (:input price))
+          write (:cache-write price (:input price))]
+      (long (+ (* (:input price) (max 0 (- input cache-read cache-write)))
+               (* read cache-read)
+               (* write (- cache-write cache-write-long))
+               (* (:cache-write-long price write) cache-write-long)
+               (* (:output price) output))))))
+
 (defn completer
   "The :complete function of an agent loop, for one connection and model. It keeps
   the size of its last request in the atom :measured, for `context/capacity`, also of
-  one that the provider refused as too long."
-  [{:keys [meter model measured observe] :as request}]
+  one that the provider refused as too long. With a :price, usage events have a :cost."
+  [{:keys [meter model measured observe price] :as request}]
   (fn [tool messages]
     (let [size (delay (context/size messages))
           observe (fn [{:keys [type input] :as event}]
@@ -533,7 +534,7 @@
                       (swap! measured #(cond-> {:model model :chars @size :tokens input}
                                          (and (= model (:model %)) (:window %)) (assoc :window (:window %)))))
                     (when observe
-                      (observe (if-let [cost (when (= :usage type) (prices/cost model event))]
+                      (observe (if-let [cost (when (= :usage type) (cost price event))]
                                  (assoc event :cost cost :priced 1)
                                  event))))]
       (try (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages))

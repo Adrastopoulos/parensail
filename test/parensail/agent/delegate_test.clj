@@ -55,7 +55,7 @@
             helper-answer (http/sse {:choices [{:delta {:content "Read."} :finish_reason "stop"}]} usage "[DONE]")]
         (http/with-provider :openai-chat [(cell "(agent/await (agent/spawn {:task \"Read it.\" :model \"claude-opus-5-6\"}))") helper-answer (answer "Done.")]
           (fn [connection _]
-            (let [s (open repo connection {:save? true})
+            (let [s (open repo connection {:save? true :prices {"claude-opus-5-6" {:input 4 :output 20}}})
                   helpers #(:helpers (activity/snapshot (:meter %)))
                   spent {:requests 1 :reports 1 :input 1000 :output 10 :cost 4200 :priced 1}]
               (try ((:prompt! s) "Ask a helper.")

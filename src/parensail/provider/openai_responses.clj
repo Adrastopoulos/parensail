@@ -78,4 +78,6 @@
    :body body
    :decode decode
    :call-parts call-parts
+   :counters {:input [:input_tokens] :output [:output_tokens]
+              :cache-read [:input_tokens_details :cached_tokens] :cache-write [:input_tokens_details :cache_write_tokens]}
    :stops {:text #{"completed"} :calls #{"completed"}}})

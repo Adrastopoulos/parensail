@@ -86,5 +86,7 @@
    :body body
    :decode decode
    :call-parts call-parts
+   :counters {:input [:prompt_tokens] :output [:completion_tokens]
+              :cache-read [:prompt_tokens_details :cached_tokens] :cache-write [:prompt_tokens_details :cache_write_tokens]}
    ;; Some endpoints finish a turn that has tool calls with "stop".
    :stops {:text #{"stop"} :calls #{"tool_calls" "stop"}}})
