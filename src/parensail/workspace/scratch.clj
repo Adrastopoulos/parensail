@@ -3,7 +3,8 @@
   nobody read for some days from its own temporary directory, also while a chat
   waits. It would not do that here, so this finds what a killed process left."
   (:require [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [parensail.once :refer [once]])
   (:import [java.io File IOException]
            [java.nio.channels FileChannel OverlappingFileLockException]
            [java.nio.file Files LinkOption OpenOption StandardOpenOption]
@@ -35,7 +36,7 @@
         {:root root :lock lock :dir (Files/createDirectory (.toPath (io/file root name)) private-directory)}
         (do (.close channel) (recur))))))
 
-(defonce ^:private own (delay (claim! (root))))
+(defonce ^:private own (once #(claim! (root))))
 
 (defn create!
   "A new directory that only this user can read."

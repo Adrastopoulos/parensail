@@ -4,6 +4,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.once :refer [once]]
             [parensail.session.history :as history]
             [parensail.workspace.git :as git]
             [parensail.workspace.host :as host]
@@ -45,7 +46,7 @@
 (defn access
   "What commands in a worktree can use. Close it with close-access!."
   [{:keys [home executables command-policy command-timeout-seconds]} {:keys [dir]}]
-  {:workspace dir :git (delay (git/open dir)) :home home :executables executables :command-policy command-policy
+  {:workspace dir :git (once #(git/open dir)) :home home :executables executables :command-policy command-policy
    :command-timeout-seconds command-timeout-seconds})
 
 (defn close-access! [{:keys [git]}]

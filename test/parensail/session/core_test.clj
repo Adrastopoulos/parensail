@@ -10,7 +10,8 @@
             [support.http :as http]
             [support.turns :as turns]
             [parensail.session.core :as session]
-            [parensail.ui.terminal :as term])
+            [parensail.ui.terminal :as term]
+            [parensail.workspace.git :as git])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.time Duration]))
@@ -55,6 +56,22 @@
             (is (= [false true false false]
                    (mapv #(str/includes? (:content (peek (get-in % [:body :messages]))) "Fresh REPL") (rest @requests)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-stop-while-the-repl-starts-does-not-break-the-next-cells
+  (let [open git/open begun (promise)]
+    (with-redefs [git/open (fn [workspace] (deliver begun true) (Thread/sleep 1000) (open workspace))]
+      (http/with-provider :openai-chat [(calls (cell "a" "1")) (calls (cell "b" "(+ 40 2)")) (answer "Done")]
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace "." :model "m" :interactive? true :event! identity})]
+            (try
+              (let [ended (promise)
+                    turn (Thread/startVirtualThread #(deliver ended (try (session/prompt! s "First") (catch InterruptedException _ :stopped))))]
+                (is (true? (deref begun 10000 false)))
+                (.interrupt turn)
+                (is (= :stopped (deref ended 10000 nil))))
+              (session/prompt! s "Second")
+              (is (= "42" (:content (peek (get-in @requests [2 :body :messages])))))
+              (finally ((:close! s))))))))))
 
 (deftest the-agent-names-the-chat-from-the-repl
   (http/with-provider :openai-chat
