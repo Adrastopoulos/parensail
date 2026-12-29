@@ -11,6 +11,7 @@
             [parensail.config :as config]
             [parensail.agent.capacity :as capacity]
             [parensail.agent.compaction :as compaction]
+            [parensail.agent.context :as context]
             [parensail.workspace.code :as code]
             [parensail.workspace.git :as git]
             [parensail.security.grants :as grants]
@@ -429,6 +430,15 @@
   {:type :notice
    :text (str (when refused? "The provider refused the request as too long, so I sent a shorter one. ") "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
 
+(defn- tell-unlisted!
+  "Says once in a chat that nobody tells the window of its model."
+  [{:keys [state event!]} model]
+  (when (not= model (get-in @state [:context :unlisted]))
+    (swap! state assoc-in [:context :unlisted] model)
+    (event! {:type :notice
+             :text (str "The endpoint does not tell the context window of " model ", so I assume " context/assumed-window
+                        " tokens. If it has another one, set :context-windows {" (pr-str model) " TOKENS} in config.edn.")})))
+
 (defn- keep-facts!
   "Keeps how the requests of this chat start, together with the messages that followed.
   The start has the guidance of one directory, so it holds only there."
@@ -484,7 +494,7 @@
                     (compaction/keep-in-window
                      {:messages (conj messages (merge {:role "user"} (attachment/content prompt)))
                       :context #(:context @state) :update! #(swap! state update :context %) :job compaction
-                      :capacity (capacity/of settings model measured) :images #(media/room-used images %) :recall? true
+                      :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
                       :on-cut #(event! (shortened %))
                       :complete (cuttable session
                                           (complete (assoc request :until end :deadline (when persistent? end)
