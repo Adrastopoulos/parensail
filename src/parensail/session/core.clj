@@ -739,7 +739,8 @@
                                :tell! (fn [text] (jobs/tell! background {:id (jobs/new-id) :text (str "From a hook of the user: " text)}))})
         settings (cond-> settings connection (assoc :connection (hooks/on-requests connection hooks-run)))
         snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage :context])
-                     (or branch (:snapshot store)))
+                     (or branch
+                         (cond-> (:snapshot store) (:worked-in store) (assoc :worked-in (:worked-in store)))))
         closed? (or (:closed? kept) (volatile! false))
         memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
                                          (try (memory/open {:settings settings :project @project :session-id id :clients clients :keep? (boolean store)
