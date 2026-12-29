@@ -1,5 +1,5 @@
 name: Clojure CLI
-description: Use the runner's JDK 25 and a verified Clojure CLI distribution
+description: Use the runner's JDK 25, a verified Clojure CLI distribution and the libraries of an earlier run
 runs:
   using: composite
   steps:
@@ -20,3 +20,12 @@ runs:
         cd clojure-tools
         HOMEBREW_RUBY_PATH=$(command -v ruby) bash install.sh "$RUNNER_TEMP/cli"
         echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
+    # Maven Central refuses a runner that asks too often. A release takes nothing from
+    # an earlier run, so that no other run can change what it contains.
+    - if: github.workflow != 'Release'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.gitlibs
+        key: libraries-${{ runner.os }}-${{ hashFiles('deps.edn') }}
