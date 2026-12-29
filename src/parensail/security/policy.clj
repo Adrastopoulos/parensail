@@ -4,7 +4,6 @@
   considering grants. Workspace rules and the worker cannot replace it."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.security.programs :as programs]
             [parensail.ui.command-line :as command-line]))
 
 (defn load-trusted
@@ -34,8 +33,7 @@
     (let [shell? (#{"sh" "bash" "zsh" "dash" "fish"} (.getName (io/file program)))
           line (when shell? (some (fn [[flag text]] (when (re-matches #"-[a-zA-Z]*c[a-zA-Z]*" flag) text))
                                   (partition 2 1 args)))]
-      (check! policy (merge {:command (or line (command-line/text argv)) :argv argv :cwd cwd}
-                            (programs/of-argv argv))))))
+      (check! policy {:command (or line (command-line/text argv)) :argv argv :cwd cwd}))))
 
 (defn operations [policy workspace]
   (when policy
