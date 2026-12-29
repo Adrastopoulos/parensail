@@ -9,6 +9,9 @@
             [parensail.ui.glass :as glass]
             [parensail.image :as image]
             [parensail.agent.introspection :as introspection]
+            [parensail.protocol.a2a.peers :as peers]
+            [parensail.protocol.a2a.sdk :as sdk]
+            [parensail.protocol.a2a.tasks :as tasks]
             [parensail.protocol.link :as link]
             [parensail.main :as main]
             [parensail.session.media :as media]
@@ -320,32 +323,57 @@
                   (send! "(exit)\r")
                   (is (str/includes? (str (deref running 10000 nil)) "--resume")))))))))))
 
+(defn- with-app
+  "Runs the terminal app with a model that gives these replies. A reply of :crash
+  kills the interface instead. Calls f with functions that type a line and wait for
+  a text on the screen, and with the requests."
+  [settings replies f]
+  (let [live (promise) open image/open
+        crash (fn [_]
+                (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
+                (Thread/sleep 2000))]
+    (http/with-provider :openai-chat (repeat (by-request (atom (replace {:crash crash} replies))))
+      (fn [connection all-requests]
+        (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
+          (.setSize term (Size. 100 30))
+          (let [current (promise)
+                shown? (fn [text] (some (fn [row] (str/includes? (str/replace row #"\033\[[0-9;]*m" "") text))
+                                        (get-in @(:state @current) [:frame :rows])))
+                shows? (fn [text] (some true? (repeatedly 5 (fn [] (await! #(and (realized? current) (shown? text)))))))]
+            (with-redefs [glass/connect (fn [options]
+                                          (let [opened (assoc (glass/open term options) :close! (constantly nil))]
+                                            (deliver current opened)
+                                            opened))
+                          image/open (fn [& args] (let [opened (apply open args)] (deliver live opened) opened))]
+              (let [running (future (server/run (assoc settings :connection connection)))
+                    type! #(glass/typed! @current (str % "\r"))]
+                (is (shows? "❯"))
+                (f type! shows? all-requests)
+                (type! "(exit)")
+                (is (str/includes? (str (deref running 10000 nil)) "--resume"))))))))))
+
 (deftest work-goes-on-by-itself-after-the-interface-crashes
   (with-files
     (fn [_ settings]
-      (let [live (promise) open image/open
-            crash (fn [_]
-                    (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
-                    (Thread/sleep 2000))
-            replies (atom [(cells "(:state (job/start \"sleep 60\"))") crash (cells "(mapv :state (job/list))") (answer "Went on.")])]
-        (http/with-provider :openai-chat (repeat (by-request replies))
-          (fn [connection all-requests]
-            (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
-              (.setSize term (Size. 100 30))
-              (let [current (promise)
-                    shown? (fn [text] #(some (fn [row] (str/includes? (str/replace row #"\033\[[0-9;]*m" "") text))
-                                             (get-in @(:state @current) [:frame :rows])))]
-                (with-redefs [glass/connect (fn [options]
-                                              (let [opened (assoc (glass/open term options) :close! (constantly nil))]
-                                                (deliver current opened)
-                                                opened))
-                              image/open (fn [& args] (let [opened (apply open args)] (deliver live opened) opened))]
-                  (let [running (future (server/run (assoc settings :connection connection)))]
-                    (is (some true? (repeatedly 5 (fn [] (await! #(and (realized? current) ((shown? "❯"))))))))
-                    (glass/typed! @current "Start it.\r")
-                    (is (some true? (repeatedly 5 #(await! (shown? "Went on.")))))
-                    (let [[_ _ continued listed] (map #(last (get-in % [:body :messages])) (prompts @all-requests))]
-                      (is (str/starts-with? (str (:content continued)) "Continue the interrupted task."))
-                      (is (str/includes? (str (:content listed)) "running") "the crash does not stop background work"))
-                    (glass/typed! @current "(exit)\r")
-                    (is (str/includes? (str (deref running 10000 nil)) "--resume"))))))))))))
+      (with-app settings [(cells "(:state (job/start \"sleep 60\"))") :crash (cells "(mapv :state (job/list))") (answer "Went on.")]
+        (fn [type! shows? all-requests]
+          (type! "Start it.")
+          (is (shows? "Went on."))
+          (let [[_ _ continued listed] (map #(last (get-in % [:body :messages])) (prompts @all-requests))]
+            (is (str/starts-with? (str (:content continued)) "Continue the interrupted task."))
+            (is (str/includes? (str (:content listed)) "running") "the crash does not stop background work")))))))
+
+(deftest a-message-of-another-agent-is-answered-after-the-interface-crashes
+  (with-files
+    (fn [_ settings]
+      (with-app settings [:crash (answer "Went on.")]
+        (fn [_ _ all-requests]
+          (let [sender (str (random-uuid))
+                {:keys [id secret] :as chat} (first (peers/open-chats settings sender))
+                chat (assoc chat :token (peers/token secret sender))
+                task (sdk/send! chat {:message-id "m" :context id :text "Fix it" :chain 1})
+                ended (atom nil)]
+            (is (some true? (repeatedly 5 (fn [] (await! #(tasks/ended (:state (reset! ended (sdk/fetch! chat (:id task))))))))))
+            (is (= ["TASK_STATE_COMPLETED" "Went on."] ((juxt :state :answer) @ended)))
+            (let [turns (map #(:content (last (get-in % [:body :messages]))) (prompts @all-requests))]
+              (is (= [false true] (map #(str/includes? (str %) "check what is already done") turns))))))))))
