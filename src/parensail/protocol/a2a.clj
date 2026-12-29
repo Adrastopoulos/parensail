@@ -38,6 +38,11 @@
   (str (notice task) " Your final answer goes back to that agent. To ask it something first, use (peer/ask " (pr-str id)
        " \"question\") and end your turn."))
 
+(defn notification?
+  "Whether a prompt only says that a message has come."
+  [text]
+  (boolean (re-find #"^(?:Message|Reply to your question) from another agent \(" text)))
+
 (defn- beside-turn [{:keys [id] :as task}]
   (str (notice task) " To answer during this turn, use (peer/answer " (pr-str id)
        " \"text\"). Otherwise it gets a turn of its own after this one."))
@@ -69,6 +74,14 @@
   "The messages that no turn has started on."
   [{:keys [chat]}]
   (when-let [{:keys [inbox]} @chat] (tasks/waiting inbox)))
+
+(defn asked
+  "What other agents wrote to this chat, oldest first, as `compaction/keep-in-window` takes it."
+  [{:keys [chat]}]
+  (when-let [{:keys [inbox]} @chat]
+    (for [{:keys [id caller state messages]} (tasks/all inbox)]
+      {:id id :from (sender caller) :open? (not (tasks/ended state))
+       :text (str/join "\n" (keep #(when (= :caller (:from %)) (:text %)) messages))})))
 
 (defn person!
   "The person wrote in this chat."

@@ -66,6 +66,8 @@
   [inbox]
   (map :id (filter #(= "TASK_STATE_SUBMITTED" (:state %)) (reverse (newest-first (vals (:tasks @inbox)))))))
 
+(defn all "Every message that is still kept, oldest first." [inbox] (reverse (newest-first (vals (:tasks @inbox)))))
+
 (defn task [inbox id] (get-in @inbox [:tasks id]))
 
 ;; What a caller can do. A caller is known by its token, and sees only its own tasks.

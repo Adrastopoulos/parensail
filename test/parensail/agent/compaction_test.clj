@@ -99,6 +99,39 @@
     (dotimes [_ 5] (complete nil request) (Thread/sleep 20))
     (is (= 1 @tries))))
 
+(deftest an-order-of-the-user-is-still-known-after-a-hundred-more-cuts-that-no-notes-tell-of
+  (let [order "A chat can never be blocked. Make that provably the case."
+        news "Background notification"
+        {:keys [held turn]} (chat {:capacity (constantly 204800) :notice? #(= news %)
+                                   :summarize (fn [_ _] {:content "Nothing to tell."})})
+        round (fn [n] (cond-> (exchange n 40000)
+                        (= n 85) (assoc-in [0 :content] order)
+                        (odd? (quot n 2)) (assoc-in [0 :content] news)))]
+    (loop [n 0, messages [], from nil]
+      (let [messages (into messages (round n))
+            {:keys [complete] :as now} (turn messages)
+            request (sent now messages)
+            cuts (:cut @held 0)
+            from (or from (when (= n 85) cuts))]
+        (complete nil request)
+        (if (and from (<= 100 (- cuts from)))
+          (do (is (= order (:content (nth messages 340))))
+              (is (str/includes? (:content (second request)) (str "[341] user: " order)))
+              (is (not (str/includes? (:content (second request)) news)))
+              (is (< (context/size request) 204800)))
+          (recur (inc n) messages from))))))
+
+(deftest a-long-message-of-the-user-does-not-push-out-the-short-ones
+  (let [order "Never use port 80."
+        messages (-> [{:role "user" :content "Begin"} {:role "assistant" :content "Yes"}
+                      {:role "user" :content order} {:role "assistant" :content "Yes"}]
+                     (into (mapcat (fn [n] [{:role "user" :content (.repeat "log " 5000)} {:role "assistant" :content (str "Read " n)}])) (range 12))
+                     (conj {:role "user" :content "Go on"}))
+        {:keys [turn]} (chat {:capacity (constantly 100000)})
+        [_ base] (sent (turn messages) messages)]
+    (is (str/includes? (:content base) (str "[3] user: " order)))
+    (is (< (count (:content base)) 30000))))
+
 (deftest a-request-that-the-provider-refuses-as-too-long-is-cut-once-and-sent-again
   ;; The first two are the answers of real endpoints.
   (doseq [error [{:type "invalid_request_error" :message "prompt is too long: 30000 tokens > 20000 maximum"}
