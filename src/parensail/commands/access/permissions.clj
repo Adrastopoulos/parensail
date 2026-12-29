@@ -1,7 +1,7 @@
 (ns parensail.commands.access.permissions
   (:require [clojure.string :as str]
             [parensail.ui.client :as client]
-            [parensail.ui.command-line :as command-line]
+            [parensail.workspace.command-line :as command-line]
             [parensail.commands :as commands]
             [parensail.ui.terminal :as term]))
 

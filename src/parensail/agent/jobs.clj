@@ -4,7 +4,7 @@
   stops it by its ID. The model hears of an end, or of another notice, once: at
   the next tool boundary of a turn that runs, or else in a turn that it wakes."
   (:require [clojure.string :as str]
-            [parensail.ui.command-line :as command-line]
+            [parensail.workspace.command-line :as command-line]
             [parensail.workspace.failure :as failure]
             [parensail.workspace.host :as host]
             [parensail.workspace.process :as process]

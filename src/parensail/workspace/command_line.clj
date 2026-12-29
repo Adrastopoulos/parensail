@@ -1,4 +1,4 @@
-(ns parensail.ui.command-line
+(ns parensail.workspace.command-line
   "Commands as a person types and reads them. It holds no permission and has no effect."
   (:require [clojure.string :as str]))
 

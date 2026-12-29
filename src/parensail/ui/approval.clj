@@ -1,7 +1,7 @@
 (ns parensail.ui.approval
   "What a person reads before they consent. Only the core shows this."
   (:require [clojure.string :as str]
-            [parensail.ui.command-line :as command-line]
+            [parensail.workspace.command-line :as command-line]
             [parensail.ui.pager :as pager]
             [parensail.security.permissions :as permissions]))
 

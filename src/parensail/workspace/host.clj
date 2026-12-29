@@ -2,7 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.platform.program :as program]
-            [parensail.ui.command-line :as command-line]
+            [parensail.workspace.command-line :as command-line]
             [parensail.workspace.failure :as failure]
             [parensail.workspace.home :as home]
             [parensail.workspace.output :as output]
