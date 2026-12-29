@@ -340,24 +340,33 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
           :else (let [text (slurp *in*)]
                   (when-not (str/blank? text) (script (assoc settings :prompt text) nil))))))))
 
-(defn -main [& args]
+(defn start
+  "Runs the application with these arguments and returns the exit code."
+  [& args]
   (try
     (let [opts (parse args)
           restart (System/getProperty "parensail.resume")]
       (release/remember!)
-      (cond
-        (= :help (:action opts)) (println usage)
-        (= :version (:action opts)) (let [{:keys [version revision]} (runtime/info)]
-                                      (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")")))))
-        (= :reload (run (if (seq restart)
-                          (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
-                          opts)))
-        (System/exit 75)))
+      (case (:action opts)
+        :help (do (println usage) 0)
+        :version (let [{:keys [version revision]} (runtime/info)]
+                   (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
+                   0)
+        (if (= :reload (run (if (seq restart)
+                              (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
+                              opts)))
+          75
+          0)))
     (catch InterruptedException _
       (binding [*out* *err*] (println "Stopped."))
-      (System/exit 130))
+      130)
     (catch Exception e
       (binding [*out* *err*]
         (println "parensail:" (term/display (or (ex-message e) (.getSimpleName (class e))))))
-      (System/exit 1))
-    (finally (shutdown-agents))))
+      1)))
+
+(defn -main [& args]
+  (let [code (apply start args)]
+    (flush)
+    ;; Work that did not react to its stop must not keep the process.
+    (System/exit code)))

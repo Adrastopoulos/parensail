@@ -124,6 +124,6 @@
                 process/terminate! let-end!
                 main/terminal? (constantly true)
                 glass/connect connect]
-    (main/-main "--config" (str config) "--provider" "trial" "--model" "trial"))
+    (main/start "--config" (str config) "--provider" "trial" "--model" "trial"))
   (.stop server 0)
   (spit (io/file home "processes") (str/join " " (map Process/.pid @ended))))

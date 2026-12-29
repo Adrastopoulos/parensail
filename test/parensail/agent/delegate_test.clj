@@ -397,3 +397,19 @@
                      (is (= "[\"new.fake\"]" report))
                      (is (= 1 (count commits))))
                    (is (some #(= "[[\"given\"] 2]" (:content (peek (:messages (:body %))))) @requests))))))))
+
+(deftest leaving-does-not-wait-for-a-hook-that-never-ends-and-the-work-stays
+  (with-repository
+    (fn [_ repo]
+      (let [events (atom [])
+            table (jobs/open identity)
+            go (promise)
+            roster (atom {"slow" {:id "slow" :state :asking :write? true :place {:dir "/work/slow" :branch "parensail/slow"}}})]
+        (with-redefs [worktree/save! (fn [& _] @go)]
+          (try (let [start (System/nanoTime)]
+                 (delegate/settle! {:roster roster :workspace (str repo) :background table :event! #(swap! events conj (:text %))}
+                                   (+ (System/currentTimeMillis) 200))
+                 (is (< (- (System/nanoTime) start) 20000000000))
+                 (is (= ["Agent slow did not finish saving. Its work is in /work/slow"] @events))
+                 (is (some? (get-in @roster ["slow" :place]))))
+               (finally (deliver go nil))))))))

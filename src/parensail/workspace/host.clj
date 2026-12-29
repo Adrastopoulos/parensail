@@ -50,6 +50,11 @@
       (.put env k v))
     builder))
 
+(def ^:dynamic *commands*
+  "An atom with the processes that a job runs, so that they can be ended also when
+  the job does not react."
+  nil)
+
 (defn execute
   "Runs a command without input. Returns :exit, :out and, if there is any, :err.
   Of a long stream these have the start and the end, and :cut? is true. log is an
@@ -60,6 +65,7 @@
     (let [proc (process/launch! #(.start builder))
           out (output/open), err (output/open)
           copy (fn [stream output] (future (read-output! stream (cond-> [output] log (conj log)) progress!)))]
+      (some-> *commands* (swap! conj proc))
       (try
         (.close (.getOutputStream proc))
         (let [parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
@@ -79,6 +85,7 @@
             (some #(output/cut? % value-limit) [out err]) (assoc :cut? true)))
         (finally
           (process/terminate! proc)
+          (some-> *commands* (swap! disj proc))
           (.close (.getInputStream proc))
           (.close (.getErrorStream proc)))))
     (catch IOException e (throw (ex-info "Unable to launch the command." {} e)))))
