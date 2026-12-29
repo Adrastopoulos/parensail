@@ -103,7 +103,7 @@
 (deftest normal-work-continues-past-32-real-provider-rounds
   (let [calls (for [n (range 40)]
                 (response (tool 0 (str "(spit \"log\" \"" n "\\n\" :append true)"))))]
-    (run-task (concat calls [(response)]) {:tool-history-chars 256}
+    (run-task (concat calls [(response)]) {}
               (fn [s ws requests]
                 (session/prompt! s "Write a sequence, once each.")
                 (is (= (mapv str (range 40)) (str/split-lines (slurp (io/file ws "log")))))

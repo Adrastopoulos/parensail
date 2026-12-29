@@ -2,8 +2,8 @@
   "The agent loop. It runs in the live image, so a running session can replace
   any function here. Each round calls `step` again, and so uses its new
   definition. The caller supplies every effect: :complete, :evaluate,
-  :checkpoint!, :on-request and :steer!, and :capacity, which tells how many
-  characters a request can have for a history of some size. A prompt, a correction
+  :checkpoint!, :on-request and :steer!, and :compact, which tells what part of a
+  long chat the next request sends. A prompt, a correction
   and the value of a cell are text or, with images, a map of :content and :images."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
@@ -13,11 +13,12 @@
 
 (def instructions (slurp (io/resource "parensail/system.md")))
 
-(defn initial-history [{:keys [workspace model git? operations read-only? helpers read-paths restarted?
-                               guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin shared?]}]
+(defn initial-history [{:keys [workspace model git? operations read-only? helpers read-paths
+                               guidance unattended? executables session-id history? live-note mode scratch-origin shared?]}]
   [{:role "system"
-    ;; Directory and session ID change on every launch. Keep them after stable
+    ;; Directory and session ID differ between chats. Keep them after stable
     ;; instructions, so providers can reuse the common prefix across sessions.
+    ;; What changes from turn to turn belongs to `run`, not here.
     :content (str instructions
                   "\nModel: " (pr-str model)
                   "\nSandbox: " (if read-only? "read-only" "writable only in the workspace. Git config and hooks are protected")
@@ -58,8 +59,6 @@
                   (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
                   (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
                   (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
-                  (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
-                  (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
                   (when live-note (str "\n" live-note)))}])
 
 (defn tool
@@ -142,22 +141,27 @@
           (when (Thread/interrupted) (throw (InterruptedException.)))
           (recur (conj completed (tool-result evaluate call)) more))))))
 
-(defn- project
-  "What the next request sends of messages. fit gets the two budgets, which can
-  change after each reply."
-  [{:keys [capacity] :as session} messages fit]
-  (let [size (context/size (remove #(= "system" (:role %)) messages))
-        [tools answers] (context/budgets session (if capacity (capacity size) context/default-capacity) messages)]
-    (assoc (fit tools answers) :tool-budget tools :answer-budget answers)))
+(defn- send!
+  "Sends the next request, with one more message behind the transcript if there is an
+  extra one. Returns the state with the :reply."
+  [{:keys [complete compact on-request functions operations] now :facts} {:keys [messages cut start] :as state} extra]
+  (let [base (when compact (compact))
+        ;; A cut changes the start of the request anyway, so it can take the current facts.
+        renew? (and now (not= cut (:cut base)))
+        start (if renew? now start)
+        messages (if renew? (assoc messages 0 {:role "system" :content (:system now)}) messages)]
+    (when on-request (on-request {:start start :told now}))
+    (assoc state :messages messages :cut (:cut base) :start start
+           :reply (complete (cond-> (tool (or functions operations)) start (assoc :description (:description start)))
+                            (cond-> (context/view messages base) extra (conj extra))))))
 
 (defn- hand-in
   "The last request of a caller with a request limit. The model reports what it
   has, because an error here would lose all of it."
-  [{:keys [complete on-request turn-limit functions operations]} {:keys [messages projection] :as state}]
+  [{:keys [turn-limit] :as session} state]
   (let [ask {:role "user" :content (str "You have used all " turn-limit " requests of this task. Call no tool. Report now what you found"
                                         " or did, how you checked it, and what is still open.")}
-        _ (when on-request (on-request (dissoc projection :messages)))
-        {:keys [tool_calls content] :as reply} (complete (tool (or functions operations)) (conj (:messages projection) ask))]
+        {:keys [messages] {:keys [tool_calls content] :as reply} :reply} (send! session state ask)]
     (assoc state :done? true
            :messages (conj messages ask (if (seq tool_calls)
                                           {:role "assistant" :content (if (str/blank? content) "The request limit was reached before a report." content)}
@@ -166,11 +170,9 @@
 (defn step
   "One round: a model reply, then its tool calls. Returns the next state. It has
   :done? when the reply made no call and so ends the turn."
-  [{:keys [complete on-request checkpoint! functions operations] :as session}
-   {:keys [messages projection requests] :as state}]
+  [{:keys [checkpoint!] :as session} state]
   (when (Thread/interrupted) (throw (InterruptedException.)))
-  (when on-request (on-request (dissoc projection :messages)))
-  (let [{:keys [tool_calls] :as reply} (complete (tool (or functions operations)) (:messages projection))
+  (let [{:keys [messages requests] {:keys [tool_calls] :as reply} :reply :as state} (send! session state nil)
         answered (conj messages reply)]
     (if-not (seq tool_calls)
       (assoc state :messages answered :done? true)
@@ -180,22 +182,46 @@
         ;; at the tail when steering won. Never finish over that correction.
         (if-let [answer (and (not (next tool_calls)) (str/blank? (:content reply)) (::answer (meta (peek round))))]
           (assoc state :messages (conj round {:role "assistant" :content answer ::computed true}) :done? true)
-          (assoc state :messages round :requests (inc requests)
-                 :projection (project session round #(context/advance projection messages round %1 %2))))))))
+          (assoc state :messages round :requests (inc requests)))))))
 
 (defn turn
   "Runs rounds until the model answers, or until :stop? tells after a round that
   the turn has to wait for someone. An agent that asked a question does."
-  [{:keys [stop? turn-limit] :as session} history prompt]
-  (let [start (conj history (merge {:role "user"} (attachment/content prompt)))]
-    (loop [state {:messages start :requests 0 :projection (project session start #(context/project start %1 %2))}]
-      (cond
-        (or (:done? state) (and stop? (stop?))) (:messages state)
-        (and turn-limit (>= (:requests state) turn-limit)) (recur (hand-in session state))
-        :else (recur (step session state))))))
+  [{:keys [stop? turn-limit context start] :as session} history prompt]
+  (loop [state {:messages (conj history (merge {:role "user"} (attachment/content prompt)))
+                :requests 0 :start start :cut (:cut context)}]
+    (cond
+      (or (:done? state) (and stop? (stop?))) (:messages state)
+      (and turn-limit (>= (:requests state) turn-limit)) (recur (hand-in session state))
+      :else (recur (step session state)))))
+
+(defn- changes
+  "What the model must know if the facts at the start of a chat are not all true now.
+  The start stays as it is, because a change there costs the whole prompt cache."
+  [before now]
+  (when (not= before now)
+    (let [lines (fn [{:keys [system description]}] (str/split-lines (str system "\n" description)))
+          without (fn [lines others] (str/join "\n" (remove (set others) lines)))
+          [old new] [(lines before) (lines now)]]
+      (str "The facts at the start of this conversation changed. Valid now:\n" (without new old)
+           "\nNo longer valid:\n" (without old new)))))
+
+(defn- with-notes [prompt notes]
+  (if-let [notes (seq (remove nil? notes))]
+    (let [{:keys [context] :as message} (attachment/content prompt)]
+      (assoc message :context (str/join "\n\n" (cond-> (vec notes) context (conj context)))))
+    prompt))
 
 (defn run
-  "One user turn after earlier messages. Returns the whole transcript, in which
-  the first message is the system prompt."
-  [session messages prompt]
-  (turn session (into (initial-history session) messages) prompt))
+  "One user turn after earlier messages. Returns the whole transcript, in which the
+  first message is the system prompt. :context has the :start that the chat keeps and
+  what the model was :told since."
+  [{:keys [functions operations restarted? interrupted? context] :as session} messages prompt]
+  (let [now {:system (:content (first (initial-history session)))
+             :description (:description (tool (or functions operations)))}
+        start (or (:start context) now)]
+    (turn (assoc session :facts now :start start)
+          (into [{:role "system" :content (:system start)}] messages)
+          (with-notes prompt [(when restarted? "Fresh REPL. Earlier bindings are gone; file changes remain.")
+                              (when interrupted? "The previous task was interrupted. Its actions may have partially completed.")
+                              (changes (or (:told context) start) now)]))))

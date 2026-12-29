@@ -24,24 +24,22 @@
 (defn- answer [text]
   (http/sse {:choices [{:delta {:content text} :finish_reason "stop"}]} "[DONE]"))
 
-(deftest a-long-running-task-keeps-its-goal-and-latest-tool-pair-without-resending-stale-output
-  (http/with-provider :openai-chat
-    [(calls (cell "a" "(apply str (repeat 200 \\x))"))
-     (calls (cell "b" "(inc 41)"))
-     (answer "42")]
-    (fn [connection requests]
-      (let [s (session/open-session {:connection connection :workspace "." :model "model-a"
-                                     :tool-history-chars 100 :interactive? true :event! identity})]
-        (try
-          (session/prompt! s "Keep this goal")
-          (let [[system user assistant result :as messages] (get-in (last @requests) [:body :messages])]
-            (is (= 4 (count messages)))
-            (is (= "system" (:role system)))
-            (is (= "Keep this goal" (:content user)))
-            (is (= "b" (get-in assistant [:tool_calls 0 :id]) (:tool_call_id result)))
-            (is (= "42" (:content result)))
-            (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
-          (finally ((:close! s))))))))
+(defn- notes? [request]
+  (str/starts-with? (str (:content (peek (get-in request [:body :messages])))) "This request comes from Parensail"))
+
+(defn- scripted
+  "Gives the replies in order to the requests of the work. The model list and the
+  notes for a long chat are asked for beside it, at any time."
+  [requests replies listed]
+  (let [replies (atom replies)]
+    (repeat (fn [exchange]
+              (let [request (peek @@requests)]
+                ((cond (nil? (:body request)) (or listed (http/respond 200 {} "{\"data\":[]}"))
+                       (notes? request) (answer "Notes.")
+                       :else (ffirst (swap-vals! replies rest)))
+                 exchange))))))
+
+(defn- last-work [requests] (last (filter :body (remove notes? requests))))
 
 (deftest the-agent-names-the-chat-from-the-repl
   (http/with-provider :openai-chat
@@ -57,24 +55,24 @@
 (defn- listing [& models]
   (http/respond 200 {} (json/write-str {:data models})))
 
-(deftest large-reads-stay-available-unless-the-model-window-or-user-limit-requires-eviction
+(deftest large-reads-stay-available-unless-the-model-window-requires-a-cut
   (doseq [[opts listed expected] [[{} {:id "m"} ["a" "b" "c"]]
                                   [{} {:id "m" :context_window 20000} ["c"]]
                                   [{} {:id "m" :context_window 1000000} ["a" "b" "c"]]
                                   [{:context-windows {"m" 20000}} nil ["c"]]
-                                  [{:tool-history-chars 50000 :context-windows {"m" 20000}} nil ["a" "b" "c"]]
                                   [{:model-window (constantly 18000)} nil ["c"]]]
-          :let [[a b c] (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"])]]
-    (http/with-provider :openai-chat
-      ;; Without a setting, the window is asked for once, when the history has become long.
-      (concat [a b] (when listed [(listing listed)]) [c (answer "done")])
+          :let [reads (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"])
+                sent (promise)]]
+    (http/with-provider :openai-chat (scripted sent (conj reads (answer "done")) (when listed (listing listed)))
       (fn [connection requests]
+        (deliver sent requests)
         (let [s (session/open-session (merge {:connection connection :workspace "." :model "m"
                                               :interactive? true :event! identity} opts))]
           (try
             (session/prompt! s "Compare all three documents")
-            (let [messages (get-in (last @requests) [:body :messages])]
+            (let [messages (get-in (last-work @requests) [:body :messages])]
               (is (= expected (vec (keep :tool_call_id messages))))
+              (is (= (if listed 1 0) (count (remove :body @requests))) "The window is asked for once, and not if a setting tells it.")
               (is (= ["a" "b" "c"] (vec (keep :tool_call_id (:messages @(:state s)))))))
             (finally ((:close! s)))))))))
 
@@ -87,29 +85,32 @@
                          ((http/sse {:choices [{:delta {:tool_calls [(cell id "(.repeat \"x\" 14000)")]} :finish_reason "tool_calls"}]}
                                     {:choices [] :usage {:prompt_tokens (quot chars chars-per-token)}} "[DONE]")
                           exchange))))]
-      (http/with-provider :openai-chat (conj (mapv read-one ["a" "b" "c"]) (answer "done"))
+      (http/with-provider :openai-chat (scripted sent (conj (mapv read-one ["a" "b" "c"]) (answer "done")) nil)
         (fn [connection requests]
           (deliver sent requests)
           (let [s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 20000}
                                          :interactive? true :event! identity})]
             (try
               (session/prompt! s "Compare all three documents")
-              (is (= expected (vec (keep :tool_call_id (get-in (last @requests) [:body :messages])))))
+              (is (= expected (vec (keep :tool_call_id (get-in (last-work @requests) [:body :messages])))))
               (finally ((:close! s))))))))))
 
 (deftest a-fresh-worker-can-recover-evicted-evidence-without-repeating-a-write
   (let [root (.toFile (Files/createTempDirectory "recall" (make-array FileAttribute 0)))
         workspace (doto (io/file root "project") .mkdir)
         settings {:workspace workspace :model "m" :interactive? true :save? true
-                  :state-dir (io/file root "sessions") :event! identity :tool-history-chars 50}]
+                  :state-dir (io/file root "sessions") :event! identity :context-windows {"m" 6000}}
+        sent (promise)]
     (try
       (http/with-provider :openai-chat
-        [(calls (cell "a" "(do (spit \"counter\" \"1\" :append true) (print \"trace T92\"))"))
-         (calls (cell "b" "(+ 2 3)"))
-         (answer "Found a trace.")
-         (calls (cell "c" "(-> (session/recall \"trace\" {:before 4 :role \"tool\"}) first :index session/recall :content)"))
-         (answer "T92")]
+        (scripted sent
+                  [(calls (cell "a" "(do (spit \"counter\" \"1\" :append true) (print \"trace T92\"))"))
+                   (calls (cell "b" "(.repeat \"x\" 10000)"))
+                   (answer "Found a trace.")
+                   (calls (cell "c" "(-> (session/recall \"trace\" {:before 4 :role \"tool\"}) first :index session/recall :content)"))
+                   (answer "T92")] nil)
         (fn [connection requests]
+          (deliver sent requests)
           (let [opts (assoc settings :connection connection)
                 first-session (session/open-session opts)]
             (try (session/prompt! first-session "Trace the write")
@@ -117,8 +118,9 @@
             (let [next-session (session/open-session (assoc opts :resume (:id first-session)))]
               (try
                 (session/prompt! next-session "Which identifier?")
-                (is (not (str/includes? (pr-str (get-in @requests [3 :body :messages])) "T92")))
-                (is (str/includes? (:content (peek (get-in @requests [4 :body :messages]))) "trace T92"))
+                (let [work (vec (filter :body (remove notes? @requests)))]
+                  (is (not (str/includes? (pr-str (get-in work [3 :body :messages])) "T92")))
+                  (is (str/includes? (:content (peek (get-in work [4 :body :messages]))) "trace T92")))
                 (is (= "1" (slurp (io/file workspace "counter"))))
                 (finally ((:close! next-session))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
@@ -178,7 +180,7 @@
                   (session/prompt! child "Alternative")
                   (session/prompt! parent "Keep going")
                   (is (= ["Initial question" "Parent" "Alternative"]
-                         (mapv :content (rest (get-in @requests [1 :body :messages])))))
+                         (mapv #(first (str/split-lines (:content %))) (rest (get-in @requests [1 :body :messages])))))
                   (is (not (str/includes? (pr-str (get-in @requests [1 :body])) "not-for-a-fork")))
                   (is (= ["Initial question" "Parent" "Keep going"]
                          (mapv :content (rest (get-in @requests [2 :body :messages])))))

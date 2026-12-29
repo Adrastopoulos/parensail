@@ -341,6 +341,23 @@
     (when found (swap! own assoc image (if directory {:ref ref} found)))
     (swap! staged dissoc image)))
 
+(defn- length [{:keys [own staged directory]} {:keys [image]}]
+  (if-let [^bytes data (some #(:bytes (get @% image)) [own staged])]
+    (alength data)
+    (if directory (.length (io/file directory image)) 0)))
+
+(defn room-used
+  "The shares of one request that the images of messages take, by number and by bytes."
+  [store messages]
+  (let [images (mapcat :images messages)]
+    [(/ (double (count images)) attachment/request-limit)
+     (/ (double (transduce (map #(length store %)) + images)) request-bytes)]))
+
+(defn- unsent [n reason]
+  (when (pos? n)
+    (str "[ERROR: " n (if (= 1 n) " image of this message was" " images of this message were") " not sent. " reason
+         " You cannot see " (if (= 1 n) "it" "them") ".]")))
+
 (defn- note [content texts]
   (str/join "\n" (cond->> (remove nil? texts) (not (str/blank? content)) (cons content))))
 
@@ -358,9 +375,9 @@
                missing [(dec n) (- size (alength data))])
         :else
         (let [older (count left)
-              texts [(when (pos? older) (str "[Omitted " older (if (= 1 older) " older image" " older images")
-                                             ". A request has room for the newest ones only.]"))
-                     (when (pos? missing) (str "[" missing (if (= 1 missing) " image is" " images are") " no longer available.]"))]]
+              texts [(unsent older (str "One request holds up to " attachment/request-limit " images and "
+                                        (quot request-bytes (* 1024 1024)) " MB of them. Attach fewer at a time."))
+                     (unsent missing "The saved file is gone.")]]
           [(cond-> (dissoc message :images)
              (some some? texts) (assoc :content (note content texts))
              (seq kept) (assoc :images (vec kept)))

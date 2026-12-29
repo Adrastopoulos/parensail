@@ -148,12 +148,12 @@ cell once, so the model reads the rule before acting.
 function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
 Return a reason to refuse an action, or nil. This checks command helpers and
 workspace grants, not arbitrary code. Full access is not a sandbox.
-The conversation can fill four fifths of the model's context window. Beyond that, the
-oldest tool results and answers are left out. The window comes from :context-windows
-or the endpoint. If neither tells it, a request has up to 81920 characters.
-:tool-history-chars and :answer-history-chars set fixed limits in characters instead. An
-image counts as 6400. The latest exchange and answer always stay intact.
-Use (context) to see omissions and (recall \"text\") to search the full conversation.
+At 70% of the model's context window, the model writes a summary in the background.
+It then replaces the older messages between two turns, or at 80% of the window. Your
+own words stay beside it as quotes. The window comes from :context-windows or the
+endpoint. If neither tells it, a request has up to 81920 characters. An image counts
+as 6400, and a request has up to 100 images. The latest exchange always stays intact.
+Use (context) to see what was replaced and (recall \"text\") to search the full conversation.
 Code navigation uses installed language servers. Use (code/references path line \"name\"),
 code/definition or code/implementations with 1-based lines. Add 2 for the second
 occurrence. (code/symbols \"Order\" [path]), (code/outline path) and (code/problems path)

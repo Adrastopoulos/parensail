@@ -46,7 +46,7 @@
 (defn- facts
   "What the status shows at the right, in order. The last number is how soon a
   fact gives way in a narrow terminal. The access mode never does."
-  [{:keys [model effort running-effort activity direct? mode omitted interrupted? unsaved?] :as view}]
+  [{:keys [model effort running-effort activity direct? mode interrupted? unsaved?] :as view}]
   (let [next-level (not-empty (safe effort))
         level (when next-level
                 (str (when (and activity running-effort (not= next-level running-effort))
@@ -59,7 +59,6 @@
               (if (#{:read-only :full} mode) :warn :muted) 9]
              (if direct? ["Clojure REPL" :muted 5]
                  [(str (theme/clip (safe model) 40) (when level (str " " level))) :muted 5])
-             (when-not direct? [(when (pos? (or omitted 0)) (str omitted " omitted")) :muted 1])
              (when-not direct? [context tone 4])])))
 
 (defn- joined [facts]

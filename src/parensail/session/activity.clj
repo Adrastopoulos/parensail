@@ -4,7 +4,7 @@
 
 (def ^:private counters {:provider :requests :tool :cells :approval :approvals})
 (def ^:private fields
-  (concat (keys counters) (vals counters) [:reports :input :output :cache-read :cache-write]))
+  (concat (keys counters) (vals counters) [:reports :input :output :cache-read :cache-write :cache-write-long :cost :priced]))
 
 (defn totals [activity]
   (into {} (for [k fields, :let [n (get activity k)] :when (nat-int? n)] [k n])))
@@ -20,6 +20,11 @@
 
 (defn snapshot [meter]
   (totals (settle @meter (System/nanoTime))))
+
+(defn add!
+  "Counts a request that ran beside the work of the session. Nobody waited for it."
+  [meter usage]
+  (swap! meter (partial merge-with +) (assoc usage :requests 1 :reports 1)))
 
 (defn- switch [activity phase now]
   (cond-> (settle activity now) phase (assoc :phase phase :since now)))

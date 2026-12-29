@@ -29,7 +29,7 @@
         (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
         (when (and (contains? config :executables) (not (vector? (:executables config))))
           (throw (ex-info "Expected a vector of file paths for :executables." {})))
-        (doseq [key [:tool-history-chars :answer-history-chars :command-timeout-seconds]]
+        (doseq [key [:command-timeout-seconds]]
           (when (and (contains? config key) (not (pos-int? (get config key))))
             (throw (ex-info (str "Expected a positive integer for " key ".") {}))))
         (when-not (or (nil? (:providers config)) (map? (:providers config)))

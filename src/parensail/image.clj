@@ -5,7 +5,6 @@
   (:refer-clojure :exclude [reset!])
   (:require [clojure.string :as str]
             [parensail.session.attachment :as attachment]
-            [parensail.agent.context :as context]
             [parensail.image.store :as store]
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.link :as link]
@@ -135,7 +134,7 @@
                             (fail "The changed agent loop kept calling the model after it answered."))]))
            :cell (fn [code & _] (swap! script update :evaluated (fnil conj []) code) "42")
            :on-request (constantly nil)
-           :capacity (constantly context/default-capacity)
+           :compact (constantly nil)
            :checkpoint (constantly nil)}})
 
 (def ^:private trial-view
@@ -559,7 +558,7 @@
 (defn- plain-params [params]
   (-> params
       (select-keys [:workspace :model :git? :read-only? :helpers :read-paths :restarted? :guidance :unattended? :interrupted? :shared?
-                    :executables :session-id :history? :tool-history-chars :answer-history-chars :turn-limit :mode :scratch-origin])
+                    :executables :session-id :history? :turn-limit :mode :scratch-origin :context])
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))
 
@@ -577,7 +576,18 @@
                      (swap! state #(-> % (assoc :messages messages) (update :changes subvec (count changes))))
                      messages)))}))
 
-(defn- turn-calls [image {:keys [complete evaluate on-request capacity checkpoint!]} request transcript strict?]
+(defn- start-facts?
+  "Whether this is what `parensail.agent.loop/send!` tells about the start of a request.
+  The core saves it with the chat."
+  [facts]
+  (and (map? facts)
+       (every? (fn [fact]
+                 (or (nil? fact)
+                     (and (map? fact) (= #{:system :description} (set (keys fact)))
+                          (every? #(and (string? %) (< (count %) 1000000)) (vals fact)))))
+               (map facts [:start :told]))))
+
+(defn- turn-calls [image {:keys [complete evaluate on-request compact checkpoint!]} request transcript strict?]
   {:request (:receive! request)
    :transcript (:receive! transcript)
    :complete (fn [tool]
@@ -587,8 +597,11 @@
    :evaluate (fn [code title & [wait]]
                (when-not (and (string? code) (or (nil? title) (string? title)) (or (nil? wait) (int? wait))) (fail "Invalid cell."))
                (evaluate code title wait))
-   :on-request (fn [projection] (when on-request (on-request projection)) nil)
-   :capacity (or capacity (constantly context/default-capacity))
+   :on-request (fn [facts]
+                 (when-not (start-facts? facts) (fail "Invalid start of a request."))
+                 (when on-request (on-request facts))
+                 nil)
+   :compact (or compact (constantly nil))
    :checkpoint (fn []
                  (checkpoint! (check-transcript! ((:messages transcript)) strict?))
                  nil)})
@@ -639,7 +652,7 @@
          (select-keys interface [:start! :on-note :show-note! :on-change :on-fatal :confirm-continue!])
          {:options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
-                                                  :capacity :capacity :checkpoint :checkpoint}]
+                                                  :compact :compact :checkpoint :checkpoint}]
                                    [op (forward active name)]))
                     :updates (into {} (for [op [:request :transcript]]
                                         ;; What arrives after the end of its turn has no use.
