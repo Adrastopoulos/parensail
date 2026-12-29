@@ -214,9 +214,11 @@
 
 (defn- check-background!
   "Work in the background belongs to an open chat in one directory. What replaces
-  that must not end it without a word."
+  that must not end it without a word. A watch of a saved chat goes on in the same
+  chat, but another chat would leave it behind."
   [{:keys [current]} what & [reason]]
-  (let [n (jobs/running (:background @current))]
+  (let [{:keys [background store]} @current
+        n ((if (and store (not= "another chat" what)) jobs/fleeting jobs/running) background)]
     (when (pos? n)
       (throw (ex-info (str (when reason (str reason " ")) n (if (= 1 n) " job still runs" " jobs still run") " in the background, and " what " ends "
                            (if (= 1 n) "it" "them") ". Wait, or use (stop) first. (jobs) shows what runs.") {})))))

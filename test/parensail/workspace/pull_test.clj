@@ -11,11 +11,12 @@
 
 (deftest a-watch-ends-on-merge-close-or-failed-required-checks-of-the-current-head
   (let [failed {:failures ["build: https://example.org/run"]}
-        assess #(pull/assess "a/b#1" start (assoc failed :pull (assoc opened :state %)) 5000)]
-    (is (= :merged (:outcome (assess "MERGED"))))
-    (is (= :closed (:outcome (assess "CLOSED"))))
-    (is (= :checks-failed (:outcome (assess "OPEN"))))
-    (is (str/includes? (:out (assess "OPEN")) "https://example.org/run"))
+        assess #(pull/assess "a/b#1" start (assoc failed :pull (assoc opened :state %1 :mergedAt %2)) 5000)]
+    (is (= :merged (:outcome (assess "MERGED" "2026-01-01T00:00:00Z"))))
+    (is (nil? (:outcome (assess "MERGED" nil))))
+    (is (= :closed (:outcome (assess "CLOSED" nil))))
+    (is (= :checks-failed (:outcome (assess "OPEN" nil))))
+    (is (str/includes? (:out (assess "OPEN" nil)) "https://example.org/run"))
     (is (nil? (:outcome (observe start {}))))))
 
 (deftest a-queue-removal-must-persist-and-not-be-part-of-an-automatic-repair

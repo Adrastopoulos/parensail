@@ -15,7 +15,7 @@
     (try
       (with-open [store (history/open-session settings nil)]
         (let [disk (ledger/open store)
-              process (fn [] (let [table (jobs/open (constantly nil))] [table (unfinished/open disk table)]))
+              process (fn [] (let [table (jobs/open (constantly nil))] [table (unfinished/open disk table (constantly false))]))
               run! (fn [table id label] (jobs/add! table {:id id :kind :command :label label}))
               [table left] (process)]
           (doseq [[id label] {"push" "git push" "test" "make test" "old" "make old" "gone" "sleep 9"}] (run! table id label))
