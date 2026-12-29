@@ -25,6 +25,7 @@
 
 (def ^:private usage
   "Usage: parensail [options] [PROMPT]
+       parensail --chat [options] PROMPT
        parensail --setup | --resume [ID] | --sessions | --repl | --eval FORM | --acp
 
 The first start asks for a model service. It offers a key from your environment and a
@@ -42,6 +43,8 @@ cell and host permissions apply before it runs, as for any other action.
   --model ID            Select a model; --models lists available IDs
   --provider NAME       Select a configured endpoint
   --effort LEVEL        Set reasoning effort
+  --chat                Open the chat in the terminal and send PROMPT as its first message.
+                        With --resume ID it is the next message of that chat.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
   --no-history          Keep this conversation in memory only
@@ -223,7 +226,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
-      ("--yes" "--ask" "--auto" "--full" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
+      ("--chat" "--yes" "--ask" "--auto" "--full" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
       "--no-mouse" (recur (next args) (assoc opts :mouse false))
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
@@ -297,7 +300,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
 (defn- terminal? []
   (boolean (some-> (System/console) .isTerminal)))
 
-(defn- work [{:keys [action eval prompt resume no-history budget image-files first?] :as opts}]
+(defn- work [{:keys [action eval prompt chat resume no-history budget image-files first?] :as opts}]
   (when-not (or eval (#{:models :sessions} action)) (image/prepare!))
   (let [env #(System/getenv %)
         cwd (System/getProperty "parensail.workspace" ".")
@@ -305,13 +308,15 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         config (config/settings (config/read-config (:config opts)) opts env)
         direct? (or eval (= action :repl))
         tty? (terminal?)
-        interactive? (and tty? (not prompt) (not eval))
+        interactive? (and tty? (or chat (not prompt)) (not eval))
         settings (assoc (merge {:memory true :mouse true} config opts location) :tty? tty? :global-resume? (not= action :acp)
                         :file-mentions? (and (not action) (boolean (or prompt tty?)))
                         :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
                         :executables (into (or (:executables config) []) (:executables opts))
                         :allowed-commands (:allowed-commands opts))
+        ;; A :prompt in the settings means one answer and no chat.
+        settings (if chat (-> settings (dissoc :prompt) (assoc :message prompt)) settings)
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
       (throw (ex-info "Enable search with :web true or a named search provider first." {})))
@@ -359,20 +364,25 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                         :settings (workspace/start (System/getProperty "parensail.workspace" ".") (:directory opts))
                         :forms? (terminal?)})))
 
-(defn- run [{:keys [action eval prompt resume no-history ask yes auto full budget image-files] :as opts}]
+(defn- run [{:keys [action eval prompt chat resume no-history ask yes auto full budget image-files] :as opts}]
   (when (or (> (count (filter some? [action eval prompt])) 1)
             (and image-files (or action eval))
             (and resume (or action eval no-history)) (and ask (or yes auto full budget))
             (and full (or auto (:read-only? opts)))
             (and (:allow-search opts) (:read-only? opts))
             (and (:inline opts) (:mouse opts))
-            (and no-history (= action :sessions)))
+            (and no-history (= action :sessions))
+            (and chat (or budget image-files)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
+  (when (and chat (not prompt))
+    (throw (ex-info "Expected a prompt after --chat." {})))
+  (when (and chat (not (terminal?)))
+    (throw (ex-info "--chat needs a terminal. Without one, leave it out to get one answer." {})))
   (let [first? (and (terminal?) (not eval) (contains? #{nil :models} action) (setup/needed? (:config opts) #(System/getenv %)))]
     (if (= :setup action)
       (some->> (choose-service! opts) println)
       (do (when first? (println (choose-service! opts)))
-          (work (cond-> opts (and first? (nil? action) (not prompt)) (assoc :first? true)))))))
+          (work (cond-> opts (and first? (nil? action) (or chat (not prompt))) (assoc :first? true)))))))
 
 (defn start
   "Runs the application with these arguments and returns the exit code."
@@ -387,7 +397,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                    (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
                    0)
         (if (= :reload (run (if (seq restart)
-                              (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?]))
+                              ;; The first message was sent before the restart.
+                              (merge (dissoc opts :model :effort :prompt :chat) (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?]))
                               opts)))
           75
           0)))
