@@ -206,6 +206,17 @@
       (str "The facts at the start of this conversation changed. Valid now:\n" (without new old)
            "\nNo longer valid:\n" (without old new)))))
 
+(def ^:private fresh-repl "Fresh REPL. Earlier bindings are gone; file changes remain.")
+
+(defn- bindings-lost?
+  "Whether a cell ran since the model last heard of a fresh REPL. Without one there is
+  nothing to lose, and a chat that is often resumed does not hear it each time."
+  [messages]
+  (boolean (first (keep (fn [{:keys [role context skipped?]}]
+                          (cond (and (= "tool" role) (not skipped?)) true
+                                (and context (str/includes? context fresh-repl)) false))
+                        (rseq (vec messages))))))
+
 (defn- with-notes [prompt notes]
   (if-let [notes (seq (remove nil? notes))]
     (let [{:keys [context] :as message} (attachment/content prompt)]
@@ -222,6 +233,6 @@
         start (or (:start context) now)]
     (turn (assoc session :facts now :start start)
           (into [{:role "system" :content (:system start)}] messages)
-          (with-notes prompt [(when restarted? "Fresh REPL. Earlier bindings are gone; file changes remain.")
+          (with-notes prompt [(when (and restarted? (bindings-lost? messages)) fresh-repl)
                               (when interrupted? "The previous task was interrupted. Its actions may have partially completed.")
                               (changes (or (:told context) start) now)]))))
