@@ -154,9 +154,7 @@ cell once, so the model reads the rule before acting.
 function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
 Return a reason to refuse an action, or nil. This checks command helpers and
 workspace grants, not arbitrary code. Full access is not a sandbox.
-For a command it also gets :programs, what the line would run, also inside pipes, $(…)
-and sh -c: [{:program \"git\" :args [\"push\"] :env {}}]. Judge these, not the words of the
-line. :unclear? true means that a program can be missing, such as the one of $NAME.
+To judge a line by the programs that it runs, and not by its words, see examples/policy.clj.
 :hooks-file names trusted Clojure beside config.edn that runs with your account. Its
 last value is a map of functions, all optional. Each gets a map with :session,
 :workspace, :agent? (true for a helper agent), and two functions of a text: :tell! gives

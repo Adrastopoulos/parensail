@@ -1,7 +1,12 @@
-(ns parensail.security.programs-test
-  (:require [clojure.string :as str]
+(ns parensail.examples-test
+  "The files in examples do what they say."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [are deftest is]]
-            [parensail.security.programs :as programs]))
+            [parensail.security.policy :as policy]))
+
+(load-file "examples/programs.clj")
+(alias 'programs 'programs)
 
 (defn- runs
   "The programs of a line, each as a line of its own. ? marks an unclear line."
@@ -49,6 +54,18 @@
     "$CMD stash" "eval \"$x\"" "sh -c \"$line\"" "/bin/pk*ll a" "echo 'open" "echo $(env" "cat <<EOF\ntext"
     (str (str/join (repeat 40 "eval ")) "ls"))
   (is (not (:unclear? (programs/of-line "git log \"$branch\"")))))
+
+(deftest the-policy-judges-the-programs-of-a-command-and-not-its-words
+  (let [policy (policy/read-policy (io/file "examples/policy.clj"))
+        refused #(try (policy/command! policy "." %) nil (catch Exception e (ex-message e)))]
+    (doseq [line ["rg 'export|env|set' src | head" "git commit -m 'Explain; env and --no-verify'" "cat <<'E'\nenv\nE" "env A=1 make"]]
+      (is (nil? (refused ["/bin/sh" "-c" line])) line))
+    (is (nil? (refused ["rg" "x; env"])))
+    (doseq [line ["cd a && env" "echo $(printenv)" "bash -c 'env'" "sudo env | sort"]]
+      (is (str/includes? (str (refused ["/bin/sh" "-c" line])) "Read one with printenv NAME") line))
+    (is (str/includes? (refused ["git" "commit" "--no-verify"]) "Repair what the Git hook"))
+    (is (str/includes? (refused ["/bin/sh" "-c" "$TOOL stash"]) "hides a program"))
+    (is (nil? (policy {:write "/work"})))))
 
 (deftest variables-of-a-command-belong-to-it
   (is (= [{:program "git" :args ["push"] :env {"GIT_DIR" "a b"}}] (:programs (programs/of-line "GIT_DIR='a b' git push"))))
