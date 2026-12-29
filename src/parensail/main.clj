@@ -192,6 +192,9 @@ text) shows you a line, (mcp \"server\" \"tool\" {...}) calls a tool of a server
   code, and a new helper is \"agent/spawn\". Return why it must not run and what to do
   instead, or nil. If this hook fails or takes 10 s, the call does not run.
  :on-message gets :role and :content of each prompt and answer. Nobody waits for it.
+ :on-waiting is called once when the chat has waited a minute for you. It gets :reason,
+  \"question\" (it needs your answer to go on), \"done\" or \"failed\", and :text with the
+  question, the last answer or the error. It is not called while background work runs.
  :beside runs beside the chat from its start and is interrupted at its end. It can loop
   and sleep. It starts again after (reload) and in another directory.
  :functions {\"space/name\" {:usage \"(space/name x) …\" :invoke f}} are for the model and you.

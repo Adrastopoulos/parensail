@@ -30,17 +30,19 @@
 
 (defn- with-hooks
   "Runs f with a session that has hooks, the requests, and the notices for the person."
-  [hooks responders f]
-  (with-directory
-    (fn [root workspace]
-      (http/with-provider :openai-chat responders
-        (fn [connection requests]
-          (let [notices (atom [])
-                s (session/open-session {:connection connection :workspace (str workspace) :state-dir (str (io/file root "state")) :model "m"
-                                         :agents true :interactive? true :approve (constantly true) :hooks hooks
-                                         :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})]
-            (try (f s requests notices)
-                 (finally ((:close! s))))))))))
+  ([hooks responders f] (with-hooks hooks responders {} f))
+  ([hooks responders options f]
+   (with-directory
+     (fn [root workspace]
+       (http/with-provider :openai-chat responders
+         (fn [connection requests]
+           (let [notices (atom [])
+                 s (session/open-session (merge {:connection connection :workspace (str workspace) :state-dir (str (io/file root "state")) :model "m"
+                                                 :agents true :interactive? true :approve (constantly true) :hooks hooks
+                                                 :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))}
+                                                options))]
+             (try (f s requests notices)
+                  (finally ((:close! s)))))))))))
 
 (defn- results
   "What the model got for each cell of the last round."
@@ -124,6 +126,50 @@
           (is (str/starts-with? result "42"))
           (is (str/includes? result "From a hook of the user: The ledger team owns rounding.")))))
     (is (= [["user" "Who decides?" false] ["assistant" "They do." false]] @heard) "The end of the chat waits for the last one.")))
+
+(defn- waited
+  "What the hook has got after some time in which it could get more."
+  [calls n]
+  (eventually #(<= n (count @calls)))
+  (Thread/sleep 600)
+  (mapv (juxt :reason :text) @calls))
+
+(deftest a-person-who-is-away-hears-once-that-the-chat-waits
+  (let [calls (atom []) allow (promise)
+        hook {:on-waiting #(swap! calls conj %)}
+        options {:background? true :commands true}]
+    (with-redefs [hooks/patience-ms 300]
+      (testing "after a turn"
+        (with-hooks hook [(answer "It is 42.")] options
+          (fn [s _ _]
+            (session/prompt! s "What is it?")
+            (is (= [["done" "It is 42."]] (waited calls 1)))
+            (is (= (:id s) (:session (first @calls)))))))
+      (testing "with an open question, but not when the answer comes at once"
+        (reset! calls [])
+        (with-hooks hook [(cells "(host/run \"true\")") (answer "Done.")] (assoc options :approve (fn [_] @allow))
+          (fn [s _ _]
+            (let [turn (future (session/prompt! s "Run it"))]
+              (is (= [["question" "Run on host: true"]] (mapv #(update % 1 (comp first str/split-lines)) (waited calls 1))))
+              (deliver allow true)
+              @turn)))
+        (reset! calls [])
+        (with-hooks hook [(cells "(host/run \"true\")") (answer "Done.")] options
+          (fn [s _ _]
+            (session/prompt! s "Run it")
+            (is (= [["done" "Done."]] (waited calls 1))))))
+      (testing "not while a job still runs, whose end starts a turn"
+        (reset! calls [])
+        (with-hooks hook [(cells "(job/start \"sleep 30\")") (answer "Waiting.")] options
+          (fn [s _ _]
+            (session/prompt! s "Start it")
+            (is (= [] (waited calls 0))))))
+      (testing "after a failure"
+        (reset! calls [])
+        (with-hooks hook [(http/respond 401 {} "")] options
+          (fn [s _ _]
+            (is (thrown? Exception (session/prompt! s "Hello")))
+            (is (= "failed" (ffirst (waited calls 1))))))))))
 
 (deftest functions-of-the-person-are-in-the-repl-and-a-reload-replaces-them
   (let [offer (fn [value] {:functions {"stock/count" {:usage "(stock/count {:item name}) how many there are" :invoke (fn [_ {:keys [item]}] {:item item :n value})}}})]
