@@ -23,7 +23,7 @@
     ;; What changes from turn to turn belongs to `run`, not here.
     :content (str instructions
                   "\nModel: " (pr-str model)
-                  "\nSandbox: " (if read-only? "read-only" "writable only in the workspace. Git config and hooks are protected")
+                  "\nSandbox: " (if read-only? "read-only" "writable only in the workspace and in $TMPDIR, not in /tmp. Git config and hooks are protected")
                   ". Code and sh have no network"
                   (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
                                             [["web/read" "(web/read url) returns response headers and raw HTML"]
