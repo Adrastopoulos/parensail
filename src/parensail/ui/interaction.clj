@@ -146,7 +146,7 @@
                   (update-cell! events cell-id assoc :running? true :started (term/clock ui))
                   (swap! (:activity ui) update :cells inc))
                 (term/status! ui (cond
-                                   (and compact? title) (str "Preparing · " title)
+                                   (and compact? title) (str "Writing code · " title)
                                    (and compact? (= text "Evaluating") (:title cell)) (:title cell)
                                    :else text)))
       nil)))

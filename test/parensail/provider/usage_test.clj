@@ -74,7 +74,7 @@
       (is (empty? (observed protocol (turns/text-turn protocol)))))))
 
 (deftest private-tool-streams-expose-only-phase-and-reported-counts
-  (let [status {:type :status :text "Preparing cell"}]
+  (let [status {:type :status :text "Writing code"}]
     (is (= [status] (observed :openai-chat (:openai-chat turns/tool-turn))))
     (is (= [] (observed :openai-responses (:openai-responses turns/tool-turn))))
     (is (= [status {:type :usage :output 9}]
