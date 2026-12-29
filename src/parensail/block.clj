@@ -77,9 +77,8 @@
         rows (for [{:keys [line old-line before after]} hunks
                    [lines start sign ink ground] [[before (or old-line line) "−" :bad :removed]
                                                   [after line "+" :good :added]]
-                   [i text] (map-indexed vector (take 3 lines))]
-               {:number (str (+ start i)) :sign sign :ink ink :ground ground
-                :text (visible (str/replace text "\t" "  "))})
+                   [i code] (map-indexed vector (highlight/lines theme language (map #(visible (str/replace % "\t" "  ")) (take 3 lines))))]
+               {:number (str (+ start i)) :sign sign :ink ink :ground ground :code code})
         digits (transduce (map (comp count :number)) max 1 rows)
         room (max 1 (- width 8 digits))
         hidden (- (+ added removed) (count rows))]
@@ -88,9 +87,9 @@
        (let [counts (str "  +" added " −" removed)]
          [(theme/line theme ["    "] [(theme/clip (str (one-line path) ":" line) (max 1 (- width 4 (count counts)))) :muted]
                       [counts :dim])]))
-     (for [{:keys [number sign ink ground text]} rows
-           :let [code (highlight/line theme language (theme/clip text room))
-                 row (theme/line theme [(str " " (.repeat " " (- digits (count number))) number " ") :dim] [sign ink] [" "] [code])]]
+     (for [{:keys [number sign ink ground code]} rows
+           :let [row (theme/line theme [(str " " (.repeat " " (- digits (count number))) number " ") :dim] [sign ink] [" "]
+                                 [(theme/clip-row code room)])]]
        (theme/line theme ["    "] [(theme/fill theme ground row (max 1 (- width 4)))]))
      (when (pos? hidden)
        [(theme/line theme [(str "    … " hidden " more " (if (= 1 hidden) "line" "lines")) :dim])]))))

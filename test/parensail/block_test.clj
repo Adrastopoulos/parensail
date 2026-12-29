@@ -5,7 +5,8 @@
             [parensail.highlight :as highlight]
             [parensail.theme :as theme]
             [parensail.views :as views])
-  (:import [org.jline.utils AttributedString]))
+  (:import [org.fife.ui.rsyntaxtextarea TokenMakerFactory]
+           [org.jline.utils AttributedString]))
 
 (def ^:private themes [nil (theme/theme nil) (theme/theme {:fg 0xabb2bf :bg 0x282c34}) (theme/theme {:fg 0x222222 :bg 0xffffff})])
 
@@ -54,9 +55,28 @@
     (is (= expected (views/step cell)))))
 
 (deftest highlighting-never-changes-the-code
-  (doseq [name ["a.py" "b.ts" "c.sql" "d.clj" "e.unknown" "clojure" nil]
-          text ["" "return \"unclosed" "x = 'it''s' # note 1.5e3" "(defn f [{:keys [a]}] ;; why" "a // b /* c" "-- 界 \\\" `x"]]
-    (is (= text (str (highlight/line (theme/theme nil) (highlight/language name) text))) (pr-str name text))))
+  (doseq [language (cons nil (.keySet (TokenMakerFactory/getDefaultInstance)))
+          :let [code ["" "return \"unclosed" "x = 'it''s' # note 1.5e3" "(defn f [{:keys [a]}] ;; why" "a // b /* c" "-- 界 \\\" `x"
+                      "<a b='c'>界</a> */ \"\"\" ''' -->" "é😀 = %{x} #{y} ${z} 0x1F .5 5. �[2J"]]
+          start (range (count code))
+          :let [code (drop start code)]]
+    (is (= code (map str (highlight/lines (theme/theme nil) language code))) (pr-str language start))))
+
+(deftest a-path-or-the-name-of-a-fence-tells-the-language
+  (doseq [[language names] {"text/python" ["a.py" "src/x.y/A.PY" "py" "python"]
+                            "text/clojure" ["core.clj" "app.cljs" "deps.edn" "clojure" "Clojure"]
+                            "text/typescript" ["a.ts" "a.tsx" "ts" "typescript"] "text/unix" ["run.sh" "sh" "bash" "zsh" "shell"]
+                            "text/dockerfile" ["Dockerfile" "dockerfile"] "text/makefile" ["Makefile" "makefile"]
+                            nil [nil "" "/" "." "README" "a.unknown" "text" "plain" "notes.txt"]}
+          name names]
+    (is (= language (highlight/language name)) (pr-str name))))
+
+(deftest a-comment-keeps-its-color-over-several-lines
+  (let [theme (theme/theme nil)
+        inks (fn [language & code]
+               (for [^AttributedString row (highlight/lines theme language code)] (.styleAt row (dec (.length row)))))]
+    (is (= [:comment :comment :keyword] (map {(:comment theme) :comment (:keyword theme) :keyword} (inks "text/java" "/* a" "return" "*/ return"))))
+    (is (= [:string :string] (map {(:string theme) :string} (inks "text/python" "x = \"\"\"a" "return"))))))
 
 (deftest colors-of-the-terminal-give-shades-and-their-absence-gives-none
   (let [ground #(second (re-find #"\033\[[0-9;]*48;2;(\d+;\d+;\d+)" (theme/ansi (first (block/rows :user "hi" 20 %)))))]

@@ -5,6 +5,7 @@
         org.commonmark/commonmark {:mvn/version "0.33.0"}
         org.commonmark/commonmark-ext-gfm-tables {:mvn/version "0.33.0"}
         org.commonmark/commonmark-ext-gfm-strikethrough {:mvn/version "0.33.0"}
+        com.fifesoft/rsyntaxtextarea    {:mvn/version "4.1.0"}
         org.jline/jline-reader          {:mvn/version "4.7.1"}
         org.jline/jline-terminal-ffm    {:mvn/version "4.7.1"}
         io.modelcontextprotocol.sdk/mcp {:mvn/version "2.2.1"}}
