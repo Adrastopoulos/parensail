@@ -13,10 +13,12 @@
             [parensail.agent.controls :as controls]
             [parensail.ui.glass :as glass]
             [parensail.hooks :as hooks]
+            [parensail.workspace.host :as host]
             [parensail.session.history :as history]
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.link :as link]
+            [parensail.ui.links :as links]
             [parensail.session.ledger :as ledger]
             [parensail.session.memory :as memory]
             [parensail.protocol.mcp :as mcp]
@@ -454,6 +456,16 @@
    :repaint (fn [] (glass/repaint! glass))
    :withdraw (fn [answer] (glass/withdraw! glass answer))})
 
+(defn- open-file!
+  "Shows the file that the person clicked, or says why it does not."
+  [{:keys [peer]} file]
+  (let [problem (try (let [{:keys [exit]} (host/execute (host/command (System/getProperty "user.home") (links/command file)) {} 10)]
+                       (when-not (zero? exit) "No program opens it."))
+                     (catch clojure.lang.ExceptionInfo e (ex-message e)))]
+    (when problem
+      (when-let [{:keys [link]} @peer]
+        (link/tell! link :event {:type :notice :text (str (.getName ^java.io.File file) ": " problem)})))))
+
 (defn- show-status! [glass {:keys [definitions saved? evaluated?]}]
   (glass/banner! glass (when (or evaluated? (and (seq definitions) (not saved?)))
                          "Live code changed · (live) · Ctrl+\\ to restore")))
@@ -542,6 +554,9 @@
                 :on-size (fn [size] (when-let [{:keys [link]} @peer] (link/tell! link :size size)))
                 :on-colors (fn [colors] (when-let [{:keys [link]} @peer] (link/tell! link :colors colors)))
                 :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
+                :find-file (links/finder #(when-let [{:keys [settings dirs]} (some-> (:current @server) deref)]
+                                            (cons (:workspace settings) @dirs)))
+                :on-open (fn [file] (Thread/startVirtualThread #(open-file! @server file)))
                 :on-reset #(glass/offer-recovery! (:glass @server) (image/modified? (:image @server)))
                 :on-recover (fn [choice]
                               ;; The person may want to be rid of the work, too.
