@@ -42,7 +42,8 @@
 
 (deftest a-failure-that-stays-ends-the-turn-at-once
   (doseq [[failure responder] [[400 (refuse 400)] [401 (refuse 401)] [404 (refuse 404)]
-                               ["no quota" (refuse 429 "x-should-retry" "false")]
+                               ["no retry" (refuse 429 "x-should-retry" "false")]
+                               ["no credit" (respond 429 {} "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"Top up\"}}")]
                                ["bad request in the stream" (sse {:error {:type "invalid_request_error" :message "Too long"}})]
                                ["output limit" (sse {:choices [{:delta {:content "It"} :finish_reason "length"}]})]]]
     (testing failure
@@ -66,8 +67,16 @@
             (is (re-find #"cut off.*starts again.*disconnected" text))
             (is (= "It is 3." (str/join after) (:content reply)))))))))
 
-(deftest attended-work-gives-up-soon-and-unattended-work-goes-on-until-its-end
-  (let [failures (repeat 5 (refuse 503))
+(deftest a-refusal-tells-what-to-do
+  (doseq [[responder text] [[(refuse 401) "The provider refused the sign-in. Check its API key (HTTP 401)"]
+                            [(respond 402 {} "{\"error\":{\"message\":\"Top up\"}}") "The provider account has no credit (HTTP 402): Top up"]
+                            [(respond 429 {} "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"Top up\"}}")
+                             "The provider account has no credit (HTTP 429): Top up"]]]
+    (with-provider :openai-chat [responder]
+      (fn [connection _] (is (= text (ex-message (error-of #(complete connection prompt)))))))))
+
+(deftest a-long-outage-needs-no-person
+  (let [failures (repeat 40 (refuse 503))
         answer (apply sse (:openai-chat text-turn))
         run (fn [responders options]
               (with-provider :openai-chat responders
@@ -76,24 +85,23 @@
                     [(count @requests) (some-> error ex-message)]))))
         in #(.plusSeconds (Instant/now) %)
         date #(.format DateTimeFormatter/RFC_1123_DATE_TIME (ZonedDateTime/ofInstant (in %) ZoneOffset/UTC))]
-    (is (= [3 "Provider returned HTTP 503"] (run failures nil)))
-    (is (= [6 nil] (run (conj (vec failures) answer) [:until (in 60)])))
+    (is (= [41 nil] (run (concat failures [answer]) nil)))
+    (is (= [41 nil] (run (concat failures [answer]) [:until (in 60)])))
     (testing "a wait that the endpoint asks for"
-      (doseq [[asked options expected] [["3600" nil 1] [(date 3600) nil 1] ["soon" nil 2] ["0.01" nil 2] [(date -5) nil 2]
-                                        ["3600" [:until (in 60)] 1]]]
+      (doseq [[asked options expected] [["soon" nil 2] ["0.01" nil 2] [(date -5) nil 2] ["3600" [:until (in 60)] 1]]]
         (is (= expected (first (run [(refuse 429 "Retry-After" asked) answer] options))) (pr-str asked options))))
     (let [start (System/nanoTime)]
       (is (= [2 nil] (run [(refuse 429 "Retry-After" "1") answer] nil)))
       (is (<= 1000000000 (- (System/nanoTime) start))))))
 
 (deftest a-stop-ends-the-wait
-  (with-provider :openai-chat [(refuse 429 "Retry-After" "50")]
+  (with-provider :openai-chat [(refuse 429 "Retry-After" "3600")]
     (fn [connection requests]
       (let [waiting (promise) stopped (promise)
             caller (Thread. #(deliver stopped (error-of (fn [] (complete (patient connection 0) prompt
                                                                          :observe (partial deliver waiting))))))]
         (.start caller)
-        (is (re-find #"Trying again in 50s · Provider returned HTTP 429" (str (:text (deref waiting 5000 nil)))))
+        (is (re-find #"Trying again on \w+ \d\d:\d\d · Provider returned HTTP 429" (str (:text (deref waiting 5000 nil)))))
         (.interrupt caller)
         (is (instance? InterruptedException (deref stopped 2000 nil)))
         (is (= 1 (count @requests)))))))

@@ -28,17 +28,19 @@
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
 (def ^:private silence-limit-ms (* 10 60 1000))
 
-;; Seconds before each new try of one request.
-(def ^:private default-retry-waits [1 2 4 8 16 32])
-
-;; The most seconds that a person at the prompt waits for one new try.
-(def ^:private attended-wait 60)
+;; Seconds before each new try of one request. The last one holds for all later tries.
+(def ^:private default-retry-waits [1 2 4 8 16 32 60])
 
 ;; What the three protocols call a failure that can pass, in an error event. Such
 ;; an event comes after status 200, so no status tells this.
 (def ^:private transient-codes
   #{"server_error" "server_is_overloaded" "slow_down" "rate_limit_exceeded"
     "api_error" "overloaded_error" "rate_limit_error" "timeout_error"})
+
+;; Some endpoints also send status 429 when the account has no credit, which no
+;; wait changes.
+(def ^:private credit-codes
+  #{"insufficient_quota" "billing_hard_limit_reached" "billing_error"})
 
 (defn- endpoint [base-url]
   (let [base (str/replace (str base-url) #"/+$" "")
@@ -56,7 +58,8 @@
   https://api.openai.com/v1. A nil or blank :api-key sends no credential.
   :codex-url is for a gateway that also serves the Codex API. It is the base of
   that Responses endpoint, and :base-url then has the Codex form of the model list.
-  :retry-waits replaces the seconds before each new try of a failed model request."
+  :retry-waits replaces the seconds before each new try of a failed model request.
+  An empty one means that nothing is sent again."
   [{:keys [protocol base-url api-key codex-url retry-waits] :or {retry-waits default-retry-waits}}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
@@ -128,17 +131,27 @@
         (try (.toSeconds (Duration/between (Instant/now) (ZonedDateTime/parse value DateTimeFormatter/RFC_1123_DATE_TIME)))
              (catch DateTimeParseException _ nil)))))
 
+(defn- no-credit? [status body]
+  (let [error (error-of body)]
+    (or (= 402 status)
+        (and (map? error) (boolean (or (credit-codes (:code error)) (credit-codes (:type error))))))))
+
 (defn- refusal
-  "What the status and headers of a failed request tell. The OpenAI and Anthropic
+  "What the status, headers and body of a failed request tell. The OpenAI and Anthropic
   clients decide by the same rules whether to send a request again."
-  [^HttpResponse response]
+  [^HttpResponse response body]
   (let [status (.statusCode response)]
     {:status status
      :transient (case (header response "x-should-retry")
                   "true" true
                   "false" false
-                  (transient-status? status))
+                  (and (transient-status? status) (not (no-credit? status body))))
      :retry-after (asked-wait response)}))
+
+(defn- refusal-summary [status body]
+  (cond (no-credit? status body) (str "The provider account has no credit (HTTP " status ")")
+        (#{401 403} status) (str "The provider refused the sign-in. Check its API key (HTTP " status ")")
+        :else (str "Provider returned HTTP " status)))
 
 (defn- open ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
   (let [builder (.header (HttpRequest/newBuilder (URI. (str base-url path))) "User-Agent" "parensail")]
@@ -153,9 +166,8 @@
       (if (= 200 status)
         (.body response)
         (with-open [^InputStream body (.body response)]
-          (fail connection (str "Provider returned HTTP " status)
-                (try (read-json body) (catch ExceptionInfo _ nil))
-                (refusal response)))))))
+          (let [body (try (read-json body) (catch ExceptionInfo _ nil))]
+            (fail connection (refusal-summary status body) body (refusal response body))))))))
 
 (defn- codex-entries
   "The Codex form of the model list, which also has the effort levels. It lists
@@ -352,35 +364,53 @@
 
 (defn- retry-wait
   "Milliseconds until the next try of a request after this many failures, or nil to
-  give up. Unattended work, which has an end, goes on until then. A person can send
-  the request again, so for one it is better to tell the problem soon."
+  give up. A failure that can pass never ends the work of its own. Only a stop does,
+  or the end that unattended work has."
   [{:keys [retry-waits]} until failures {:keys [transient retry-after]}]
-  (when-let [own (when transient (or (get retry-waits failures) (when until (peek retry-waits))))]
+  (when-let [own (when transient (get retry-waits failures (peek retry-waits)))]
     ;; Agents that failed together must not all come back together.
     (let [wait (long (max (* 1000 (or retry-after 0)) (* 1000 own (- 1 (rand 0.25)))))]
-      (when (if until
-              (.isBefore (.plusMillis (Instant/now) wait) until)
-              (<= wait (* 1000 attended-wait)))
+      (when (or (nil? until) (.isBefore (.plusMillis (Instant/now) wait) until))
         wait))))
+
+(def ^:private ^DateTimeFormatter clock-time (DateTimeFormatter/ofPattern "EEE HH:mm"))
+
+(defn- when-text [wait]
+  (if (< wait 120000)
+    (str "in " (Math/round (/ wait 1000.0)) "s")
+    (str "on " (.format clock-time (.plusNanos (ZonedDateTime/now) (* 1000000 wait))))))
+
+(defn- retry-text [shown? wait since error]
+  (let [minutes (.toMinutes (Duration/between since (Instant/now)))]
+    (str (if shown? "This reply was cut off. It starts again " "Trying again ") (when-text wait)
+         " · " (ex-message error)
+         (when (pos? minutes) (str " · for " minutes " min now")))))
+
+(defn- sleep-until! [^Instant end]
+  ;; A sleeping computer stops the clock of Thread/sleep, but not that of the provider.
+  (loop []
+    (let [left (.toMillis (Duration/between (Instant/now) end))]
+      (when (pos? left)
+        (Thread/sleep (min left 10000))
+        (recur)))))
 
 (defn- with-retries
   "Calls request until it returns. A model request changes nothing, so it can be sent
   again. request gets a function to call when the first text of its reply shows."
   [connection {:keys [until observe]} request]
-  (loop [failures 0]
+  (loop [failures 0, since nil]
     (let [shown? (volatile! false)
           reply (try (request #(vreset! shown? true)) (catch ExceptionInfo e e))]
       (if-not (instance? ExceptionInfo reply)
         reply
-        (let [wait (or (retry-wait connection until failures (ex-data reply)) (throw reply))]
+        (let [wait (or (retry-wait connection until failures (ex-data reply)) (throw reply))
+              since (or since (Instant/now))]
           (when observe
-            (observe {:type :retry :shown? @shown?
-                      :text (str (if @shown? "This reply was cut off. It starts again in " "Trying again in ")
-                                 (Math/round (/ wait 1000.0)) "s · " (ex-message reply))}))
+            (observe {:type :retry :shown? @shown? :text (retry-text @shown? wait since reply)}))
           ;; A stop and the end of the time limit both interrupt this thread.
-          (Thread/sleep (long wait))
+          (sleep-until! (.plusMillis (Instant/now) wait))
           (when observe (observe {:type :status :text "Thinking"}))
-          (recur (inc failures)))))))
+          (recur (inc failures) since))))))
 
 (defn complete
   "Streams one model turn: calls :emit with each piece of text, and returns the
@@ -390,10 +420,11 @@
   first tool call starts, and one more with its :title if that arrives while the
   model still writes the call.
 
-  After a failure that can pass, it waits and sends the request again. :observe
+  After a failure that can pass, it waits and sends the request again, as often as
+  necessary. :observe
   then receives a :retry with :text for the user. With :shown?, a part of the failed
   reply has gone to :emit, and the new reply starts from its beginning. :until, an
-  Instant, is the end of unattended work, which tries again until then.
+  Instant, is the end of unattended work, which gives up when the next try is later.
 
   The message's metadata holds the turn as the endpoint sent it, with reasoning
   that a tool loop must send back. Only the same protocol, endpoint, and model
