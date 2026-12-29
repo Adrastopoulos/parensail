@@ -18,7 +18,6 @@
             [parensail.setup :as setup]
             [parensail.session.core :as session]
             [parensail.session.sessions :as sessions]
-            [parensail.ui.glass :as glass]
             [parensail.ui.terminal :as term]
             [parensail.workspace.directory :as workspace]
             [parensail.workspace.suggestions :as suggestions])
@@ -308,8 +307,6 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (or (not (:web settings)) (not (get (:web settings) :search true))))
       (throw (ex-info "Enable search with :web true or a named search provider first." {})))
-    (when (and interactive? (nil? action) (not (glass/able?)))
-      (throw (ex-info "This terminal cannot show a chat, because it cannot move its cursor (TERM is dumb or not set). Use another terminal, or give the prompt on the command line: parensail \"Explain this project\"" {})))
     (when (and image-files interactive?)
       (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
     (when-not (contains? #{nil "quiet" "compact" "full"} (:trace settings))
