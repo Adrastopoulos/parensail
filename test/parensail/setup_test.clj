@@ -75,8 +75,8 @@
           (testing "the search server is an entry like any other"
             (let [{:keys [web mcp]} (config/read-config (str (io/file dir "config.edn")))]
               (is (contains? mcp (get-in web [:search :server])))
-              (is (= mcp (web/servers web mcp)))
-              (is (not (web/unnamed? web mcp))))))))))
+              (is (nil? (web/check! web mcp)))
+              (is (not (web/unnamed? web))))))))))
 
 (deftest who-has-no-name-for-the-search-server-reads-once-what-to-add
   (let [root (.toFile (Files/createTempDirectory "search" (make-array FileAttribute 0)))
@@ -86,7 +86,7 @@
             text (search/advise! own)
             [web mcp] (map #(edn/read-string (second (re-find (re-pattern (str "(?m)^  " % " (.*)$")) text))) [:web :mcp])]
         (is (nil? (search/advise! own)))
-        (is (= mcp (web/servers web mcp)) "Both lines work as they are.")
+        (is (nil? (web/check! web mcp)) "Both lines work as they are.")
         (is (= "MY_KEY" (:api-key-env (val (first mcp))))))
       (is (some? (search/advise! (settings "other" {:web true}))))
       (doseq [more [{:web {:search false}} {} {:web true :save? false}

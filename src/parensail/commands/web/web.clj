@@ -8,7 +8,7 @@
    :suggest (fn [_ part] (commands/matching part [:on :ask :off]))
    :run (fn [{:keys [session]} & [scope]]
           (when-not (:search? session)
-            (throw (ex-info "Search is unavailable. Enable :web in trusted settings outside read-only mode." {})))
+            (throw (ex-info "Search is unavailable. Name a search server at :web in the settings, as parensail --help shows, and do not use read-only mode." {})))
           (when scope (client/permit-search! (keyword scope)))
           (:search @(:policy @client/current)))
    :show (fn [{:keys [ui]} scope] (term/note! ui (str "Agent web search: " scope " · page reads require approval")))})

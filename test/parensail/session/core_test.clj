@@ -353,7 +353,8 @@
   (with-workspace
     (fn [workspace _]
       (let [s (session/open-session {:workspace workspace :model "m" :effort "low" :interactive? true :event! identity
-                                     :commands true :web true :approve (constantly false)
+                                     :commands true :approve (constantly false)
+                                     :web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}
                                      :allowed-commands [["/bin/pwd"]]})
             cell #(session/evaluate! s "[(runtime/info) (session/info) (runtime/capabilities)]")]
         (try
