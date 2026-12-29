@@ -33,8 +33,9 @@
             ;; Browsers also ask for an icon.
             (or (not= path (.getPath uri)) (not= "GET" (.getRequestMethod exchange))) (reply! exchange 404 "Not found.")
             (realized? answer) (reply! exchange 410 "This sign-in has ended.")
-            (not= state (:state given)) (do (reply! exchange 400 "This answer is not for the current sign-in. Return to Parensail.")
-                                            (deliver answer {:wrong-state? true}))
+            ;; Some services leave out the state when the person declines.
+            (not= state (:state given (when (:error given) state))) (do (reply! exchange 400 "This answer is not for the current sign-in. Return to Parensail.")
+                                                                        (deliver answer {:wrong-state? true}))
             (:error given) (do (reply! exchange 200 "The sign-in did not succeed. Return to Parensail.")
                                (deliver answer given))
             :else (do (reply! exchange 200 "Parensail has the answer. You can close this page.")
