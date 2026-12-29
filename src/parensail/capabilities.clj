@@ -4,6 +4,7 @@
             [parensail.workspace.git :as git]
             [parensail.workspace.host :as host]
             [parensail.protocol.mcp :as mcp]
+            [parensail.protocol.mcp.arguments :as arguments]
             [parensail.workspace.web :as web]))
 
 (defn- server-id [servers id]
@@ -29,6 +30,10 @@
     (cond-> {:name name}
       (seq sentence) (assoc :description (if (> (count sentence) 160) (str (subs sentence 0 159) "…") sentence)))))
 
+(defn- check-arguments! [server tool args]
+  (when-let [problem (when tool (arguments/problem server tool args))]
+    (throw (ex-info problem {}))))
+
 (defn- mcp-operations [{:keys [mcp approve clients attach-image!]}]
   (let [clients (mcp/attended clients approve)
         servers (vec (sort (map name (keys mcp))))
@@ -51,8 +56,11 @@
                  :invoke (fn [id tool args]
                            (let [server (server-id mcp id)]
                              (when-not (and (string? tool) (map? args))
-                               (throw (ex-info "Expected a tool name and an argument map." {})))
+                               (throw (ex-info "Expected a tool name and an argument map." {:argument true})))
+                             ;; A call that cannot succeed is not worth a question to the person.
+                             (check-arguments! id (mcp/known-tool clients server tool) args)
                              (host/approve! approve {:mcp server :tool tool :arguments args})
+                             (check-arguments! id (mcp/tool-of-call clients server tool) args)
                              (mcp/redact (mcp server) (attach-images attach-image! (mcp/call clients server tool args)))))}}))
 
 (defn web-operations [{:keys [web-results event! approve] :as session}]
@@ -77,6 +85,7 @@
   ;; This table is both the host allow-list and the source of the worker's bindings.
   (cond-> (sorted-map "project/run"
                       {:usage "(project/run command & args) runs offline in the sandbox, or in an added directory with a last argument {:dir path}. Clojure can use dependencies prepared by install.sh. Returns :exit, :out and :err."
+                       :example "(project/run \"git\" \"log\" \"-3\")"
                        :invoke (fn [& args]
                                  (host/watched session (filter string? args)
                                                #(apply host/project (assoc session :progress! %1 :log %2) args)))})

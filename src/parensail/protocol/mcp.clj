@@ -265,24 +265,45 @@
 (defn forget-catalogs! [{:keys [connections]}]
   (doseq [{:keys [catalog]} (vals @connections)] (reset! catalog (Object.))))
 
+(defn- catalog-of [{:keys [connections]} server]
+  (some-> connections deref (get server) :catalog))
+
+(defn- discover! [session server listed?]
+  (let [active (catalog-of session server)
+        ticket (Object.)
+        _ (when active (reset! active ticket))
+        result (redact (get-in session [:servers server]) (tools session server))]
+    ;; A new connection starts at nil. A reset or list change during the
+    ;; request replaces the marker, so a late reply cannot undo it.
+    (when-let [catalog (catalog-of session server)]
+      (compare-and-set! catalog (when (identical? catalog active) ticket) {:tools result :listed? listed?}))
+    result))
+
 (defn catalog
   "One discovery yields every schema. Reuse that redacted result only on the
   connection it came from. A new request still needs permission, even on a miss."
-  [{:keys [connections] :as session} server refresh? authorize!]
-  (or (when (and connections (not refresh?))
-        (some-> (get @connections server) :catalog deref :tools))
+  [session server refresh? authorize!]
+  (let [{:keys [tools listed?] :as known} (some-> (catalog-of session server) deref)]
+    (if (and tools listed? (not refresh?))
+      tools
       (do
         ;; Approval precedes even starting the stdio process or running a header command.
         (authorize!)
-        (let [active (some-> connections deref (get server) :catalog)
-              ticket (Object.)
-              _ (when active (reset! active ticket))
-              result (redact (get-in session [:servers server]) (tools session server))]
-          ;; A new connection starts at nil. A reset or list change during the
-          ;; request replaces the marker, so a late reply cannot undo it.
-          (when-let [catalog (some-> connections deref (get server) :catalog)]
-            (compare-and-set! catalog (when (identical? catalog active) ticket) {:tools result}))
-          result))))
+        (if (and tools (not refresh?))
+          (do (compare-and-set! (catalog-of session server) known (assoc known :listed? true)) tools)
+          (discover! session server true))))))
+
+(defn known-tool
+  "A tool from the last discovery, or nil. Asks nobody."
+  [session server tool]
+  (some #(when (= tool (:name %)) %) (some-> (catalog-of session server) deref :tools)))
+
+(defn tool-of-call
+  "The tool of a call that is allowed, or nil if the server does not list it. This
+  can discover the tools, but does not let the caller list them."
+  [session server tool]
+  (when-not (:tools (some-> (catalog-of session server) deref)) (discover! session server false))
+  (known-tool session server tool))
 
 (defn call [session server tool arguments]
   (let [{:keys [content structuredContent isError]}
