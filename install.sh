@@ -52,7 +52,7 @@ else
     printf '"-Duser.home=%s"\n' "$root/deps" > "$version/clojure.jvm"
     CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @$version/clojure.jvm" clojure -Srepro -P -M:test
 fi
-if ! sh install/build.sh "$version" "$root/deps"; then
+if ! bin/build "$version" "$root/deps"; then
     echo 'Parensail was not installed.' >&2
     exit 1
 fi

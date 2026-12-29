@@ -18,9 +18,8 @@ cd "$home/a project"
 parensail=$home/.local/bin/parensail
 person "$parensail" --version
 
-if [ "$(uname -s)" = Linux ]; then
-    # The first start says what the sandbox needs, in one command.
-    person "$parensail" --eval 1 > "$home/said" 2>&1 || :
+if ! person "$parensail" --eval 1 > "$home/said" 2>&1; then
+    # The first start on Linux says what the sandbox needs, in one command.
     cat "$home/said"
     grep -o 'sudo sh -c .*' "$home/said" > "$home/prepare.sh"
     sh -e "$home/prepare.sh" > "$home/log" 2>&1 || { cat "$home/log" >&2; exit 1; }

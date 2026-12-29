@@ -34,7 +34,7 @@ jobs:
           sh -n bin/parensail
           sh -n bin/test
           sh -n install.sh
-          sh -n install/build.sh
+          sh -n bin/build
           sh -n site/install
           sh -n src/parensail/platform/macos/check.sh
           sh -n src/parensail/platform/linux/check.sh
