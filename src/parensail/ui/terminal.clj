@@ -40,7 +40,11 @@
       (.setSize (Size. cols rows)))))
 
 (defn input! [{:keys [^LineDisciplineTerminal terminal]} ^String text]
-  (.processInputBytes terminal (.getBytes text StandardCharsets/UTF_8)))
+  ;; JLine passes the bytes on one by one. Its reader takes this lock too, so it
+  ;; cannot see the Escape of Alt+C alone and stop the work instead.
+  (let [pipe (.input terminal)]
+    (locking pipe
+      (.processInputBytes terminal (.getBytes text StandardCharsets/UTF_8)))))
 
 (defn resize! [{:keys [^Terminal terminal]} cols rows]
   (.setSize terminal (Size. cols rows))
