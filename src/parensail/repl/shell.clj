@@ -9,6 +9,11 @@
   "Starts a process builder, so that a stop of the cell can end its commands."
   (fn [^ProcessBuilder builder] (.start builder)))
 
+(def ^:dynamic *go-on!*
+  "Throws if the cell was stopped. A command that the stop ended has an exit code
+  like any other, and code after it must not take that for a result."
+  (constantly nil))
+
 (defn- drain [^InputStream stream encoding]
   (with-open [in stream, out (ByteArrayOutputStream.)]
     (io/copy in out)
@@ -40,7 +45,9 @@
       (future (try (with-open [to (.getOutputStream process)]
                      (when in (if (string? in) (io/copy in to :encoding in-enc) (io/copy in to))))
                    (catch java.io.IOException _)))
-      {:exit (.waitFor process) :out @output :err @errors})))
+      (let [result {:exit (.waitFor process) :out @output :err @errors}]
+        (*go-on!*)
+        result))))
 
 (def ^:private shown-limit 4000)
 
