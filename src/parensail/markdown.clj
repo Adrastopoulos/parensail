@@ -158,9 +158,8 @@
     (beside (styled (str "  " indent)) (join (styled "↳ " (theme/style theme :dim)) (styled indent)) width
             #(wrap (.subSequence line (count indent) (.length line)) %))))
 
-(defn- code [{:keys [theme slack]} literal language width]
-  (let [width (+ width slack)
-        literal (str/replace literal #"\n\z" "")]
+(defn- code [{:keys [theme]} literal language width]
+  (let [literal (str/replace literal #"\n\z" "")]
     (when (seq literal)
       (let [texts (map (comp str styled) (str/split literal #"\n" -1))]
         (into [] (mapcat #(code-line theme % width))
@@ -236,9 +235,8 @@
     (when (re-find #"[^|\s]" tail)
       (str " " (str/replace (str/trim tail) #"\s*\|$" "")))))
 
-(defn- table [{:keys [source theme slack]} node width]
-  (let [width (+ width slack)
-        rows (mapcat children (children node))
+(defn- table [{:keys [source theme]} node width]
+  (let [rows (mapcat children (children node))
         cells (for [row rows]
                 (let [line (mapv #(inline % (theme/style theme (when (.isHeader ^TableCell %) :muted)) theme)
                                  (children row))]
@@ -301,13 +299,11 @@
 
 (defn render
   "Format Markdown for a terminal of width columns, without a trailing newline.
-  Tables and code can take up to wide columns. Styles never cross lines.
-  Without a theme, the result has no escape codes."
-  ([text width theme] (render text width theme width))
-  ([text width theme wide]
-   (->> (blocks {:source text :theme theme :base plain :slack (max 0 (- wide width))} (.parse parser text) (max 1 width) true)
-        (map (comp (if theme theme/ansi str) trim-end))
-        (str/join "\n"))))
+  Styles never cross lines. Without a theme, the result has no escape codes."
+  [text width theme]
+  (->> (blocks {:source text :theme theme :base plain} (.parse parser text) (max 1 width) true)
+       (map (comp (if theme theme/ansi str) trim-end))
+       (str/join "\n")))
 
 (defn preview
   "Return up to 1200 UTF-16 units of complete Markdown blocks. Render :source

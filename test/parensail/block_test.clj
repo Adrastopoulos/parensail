@@ -27,6 +27,11 @@
     (is (<= (.columnLength row) width) (pr-str kind width (str row)))
     (is (not (re-find #"[\p{Cc}]" (str row))) (pr-str kind width))))
 
+(deftest prose-uses-the-full-width-of-a-wide-terminal
+  (doseq [kind [:user :reply]
+          :let [rows (block/rows kind (str/join " " (repeat 100 "word")) 160 nil)]]
+    (is (< 150 (.columnLength ^AttributedString (first rows)) 161) (pr-str kind))))
+
 (deftest a-change-shows-its-lines-with-numbers-and-says-how-many-are-hidden
   (is (= ["    src/界/price.py:98  +5 −1"
           "      98 −   return int(cents)�[2J"

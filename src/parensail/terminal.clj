@@ -143,8 +143,7 @@
 (defn trace!
   ([ui label text] (trace! ui label text :muted))
   ([ui label text color]
-   (let [n (min 112 (width ui))]
-     (print! ui (style ui color (theme/clip (str label (one-line text)) n))))))
+   (print! ui (style ui color (theme/clip (str label (one-line text)) (width ui))))))
 
 (defn work!
   "Shows finished work: a :step, a :change to a file or a :failure of a command."
