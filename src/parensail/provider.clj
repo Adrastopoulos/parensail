@@ -343,6 +343,35 @@
       (let [title (json/read-str literal)]
         (when-not (re-find #"\p{Cntrl}|^\s*$" title) title)))))
 
+(defn- line-counter
+  "Returns a function that takes the next piece of a JSON text and returns how many
+  line ends its strings had so far. A piece can end within an escape."
+  []
+  (let [escaped? (volatile! false) lines (volatile! 0)]
+    (fn [^String piece]
+      (dotimes [i (.length piece)]
+        (let [c (.charAt piece i)]
+          (when (and @escaped? (= c \n)) (vswap! lines inc))
+          (vreset! escaped? (and (= c \\) (not @escaped?)))))
+      @lines)))
+
+(defn- progress-reporter
+  "Returns a function of each event that observes how many lines of code the calls
+  of this answer have so far, a few times a second. A person sees from it that a
+  long cell grows."
+  [call-parts observe]
+  (let [counters (volatile! {}) told (volatile! nil)]
+    (fn [event]
+      (when-let [parts (seq (filter #(seq (:arguments %)) (call-parts event)))]
+        (doseq [{:keys [index arguments]} parts]
+          (let [{count-lines :count} (or (@counters index) {:count (line-counter)})]
+            (vswap! counters assoc index {:count count-lines :lines (count-lines arguments)})))
+        (let [lines (transduce (map :lines) + (vals @counters))]
+          (when (and (pos? lines) (not= lines (:lines @told))
+                     (or (nil? @told) (< 250000000 (- (System/nanoTime) (:at @told)))))
+            (vreset! told {:lines lines :at (System/nanoTime)})
+            (observe {:type :writing :lines lines})))))))
+
 (defn- call-reporter
   "Returns a function of each event that observes the start of the first tool
   call and then, once, its title. Nothing else in the arguments is public."
@@ -366,7 +395,9 @@
               (when title (observe (assoc status :title title))))))))))
 
 (defn- measured-events [protocol input observe]
-  (let [report-call (call-reporter (:call-parts (adapters protocol)) observe)
+  (let [call-parts (:call-parts (adapters protocol))
+        report-call (call-reporter call-parts observe)
+        report-progress (progress-reporter call-parts observe)
         snapshot (volatile! {})]
     (map (fn [{:keys [usage message response] :as event}]
            (when-let [report (or usage (:usage message) (:usage response))]
@@ -375,6 +406,7 @@
                  (vreset! snapshot counts)
                  (observe (usage-event protocol counts)))))
            (report-call event)
+           (report-progress event)
            event)
          input)))
 
@@ -448,7 +480,8 @@
   not increments. Replace prior counts; :input includes reported cache use.
   Missing counters are unknown, not zero. It also receives a :status when the
   first tool call starts, and one more with its :title if that arrives while the
-  model still writes the call.
+  model still writes the call. :writing tells a few times a second how many :lines of
+  code the calls have so far.
 
   After a failure that can pass, it waits and sends the request again, as often as
   necessary. :observe

@@ -87,7 +87,7 @@
   definition applies to the next one."
   [{:keys [ui trace partial cells open receipt command] :as events}
    {:keys [type id code title text error? failed action args exit out] cell-id :cell :as event}]
-  (when-not (#{:delta :output :usage} type) (finish! events))
+  (when-not (#{:delta :output :usage :writing} type) (finish! events))
   (let [cell (running-cell events cell-id)
         compact? (= "compact" @trace)
         full? (= "full" @trace)]
@@ -118,6 +118,8 @@
                    (vreset! command short))
                  (term/status! ui (str "Running " label))
                  (when (and compact? (not cell)) (term/trace! ui "  $  " label)))
+      ;; A count that starts at one would flicker for short cells.
+      :writing (when (> (:lines event) 4) (term/progress! ui (str (:lines event) " lines")))
       :output (when-not (= "quiet" @trace) (term/progress! ui text))
       :sources (when (or (nil? cell) (not= "quiet" @trace))
                  (term/sources! ui (:sources event) (nil? cell)))
