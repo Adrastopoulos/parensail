@@ -3,7 +3,7 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.provider :as provider]
             [support.http :refer [api-key complete error-of frame respond sse
-                                             start! with-provider write!]]
+                                  start! with-provider write!]]
             [support.turns :refer [prompt protocols text-turn tool-turn]])
   (:import [java.io IOException]))
 
