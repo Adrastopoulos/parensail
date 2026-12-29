@@ -52,7 +52,10 @@ restart=
 if [ ! -t 0 ] || [ ! -t 1 ]; then launch "$@"; fi
 
 # (reload) exits the JVM first. Pass the session and workspace as data; never eval code.
-restart=$(mktemp -d)
+# The system deletes temporary files that a long chat does not use for days.
+cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/parensail
+mkdir -p "$cache"
+restart=$(mktemp -d "$cache/restart.XXXXXX")
 trap 'rm -rf -- "$restart"' EXIT
 resume=
 while :; do
