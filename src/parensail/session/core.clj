@@ -286,21 +286,16 @@
 
 (defn- evaluation
   "Runs a cell of the agent and returns a map: the :content of its result, whether
-  and how it :failed, its :images and the :notes of hooks."
-  [{:keys [background] :as session} code log]
-  (let [[result notes] (hooks/cell (:hooks-run session) code
-                                   #(try (evaluate! session code log)
-                                         ;; The turn goes on. Its next cell gets a new process.
-                                         (catch clojure.lang.ExceptionInfo e
-                                           (if (:reset-worker (ex-data e))
-                                             {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
-                                             (throw e)))))
-        images (first (reset-vals! (:attached *cell*) []))
-        away? @(:away? *cell*)]
-    ;; No turn takes the result of this cell any more.
-    (when (and notes away?) (jobs/tell! background {:id (jobs/new-id) :text notes}))
+  and how it :failed, and its :images."
+  [session code log]
+  (let [result (try (evaluate! session code log)
+                    ;; The turn goes on. Its next cell gets a new process.
+                    (catch clojure.lang.ExceptionInfo e
+                      (if (:reset-worker (ex-data e))
+                        {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
+                        (throw e))))
+        images (first (reset-vals! (:attached *cell*) []))]
     (cond-> (if (string? result) {:content result} (select-keys result [:content :failed]))
-      (and notes (not away?)) (assoc :notes notes)
       (seq images) (assoc :images images))))
 
 (def ^:private default-wait 10000)
@@ -370,10 +365,13 @@
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
           (event! {:type :status :text "Evaluating" :cell id})
-          (let [{:keys [content notes] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
-            (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
-            (let [context (not-empty (str/join "\n\n" (remove nil? [notes (background session (some-> (:memory session) memory/late!))])))]
-              (cond-> (dissoc result :notes) context (assoc :context context))))))
+          (if-let [reason (hooks/refusal (:hooks-run session) "repl" [code])]
+            (do (event! {:type :result :id id :text reason})
+                reason)
+            (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
+              (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
+              (let [context (background session nil)]
+                (cond-> result context (assoc :context context)))))))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
@@ -507,6 +505,7 @@
     ;; Restoring a session never runs code or submits a prompt automatically.
     (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true
                           :running-effort (if persistent? "persistent" (or effort "default"))})
+    (hooks/heard! (:hooks-run session) (assoc sent :role "user"))
     (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
           context (not-empty (str/join "\n\n" (remove nil? [(when end (time-limit limit end)) (background session found)])))
           prompt (attach-files session (if context (assoc sent :context context) prompt))
@@ -529,8 +528,8 @@
       (when (::agent/computed (peek completed))
         (event! {:type :delta :text (:content (peek completed))}))
       (delegate/tidy! (:agent-env session))
-      (when-let [memory (:memory session)]
-        (memory/completed! memory (subvec completed (min (count completed) (inc (count messages)))))))))
+      (doseq [message (drop (inc (count messages)) completed) :when (= "assistant" (:role message))]
+        (hooks/heard! (:hooks-run session) message)))))
 
 (defn- within! [^Duration budget run!]
   (if-not budget
@@ -734,23 +733,17 @@
         writes (or (:writes previous) (commit/open ledger))
         id (or (:id previous) (:id store) (str (random-uuid)))
         hooks-run (hooks/open (:hooks settings)
-                              {:session id :workspace (:workspace settings) :agent? false
-                               :notice! (fn [text] (event! {:type :notice :text (str text)}))
-                               :tell! (fn [text] (jobs/tell! background {:id (jobs/new-id) :text (str "From a hook of the user: " text)}))})
-        settings (cond-> settings connection (assoc :connection (hooks/on-requests connection hooks-run)))
+                              (let [notice (fn [text] {:id (str "hook-" (jobs/new-id)) :text (str "From a hook of the user: " text)})]
+                                {:session id :workspace (:workspace settings) :saved? (boolean store) :agent? false
+                                 :notice! (fn [text] (event! {:type :notice :text (str text)}))
+                                 :note! (fn [text] (jobs/note! background (notice text)))
+                                 :tell! (fn [text] (jobs/tell! background (notice text)))
+                                 :mcp (fn [server tool arguments] (mcp/call clients (keyword server) tool arguments))}))
         snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage :context])
                      (or branch
                          (cond-> (:snapshot store) (:worked-in store) (assoc :worked-in (:worked-in store)))))
-        closed? (or (:closed? kept) (volatile! false))
         memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
-                                         (try (memory/open {:settings settings :project @project :session-id id :clients clients :keep? (boolean store)
-                                                            :messages (:messages snapshot)
-                                                            :on-problem #(when-not @closed? (event! {:type :notice :text %}))})
-                      ;; A wrong setting must not leave the chat locked.
-                                              (catch Exception e
-                                                (.close ^Closeable clients)
-                                                (when (and store (nil? previous)) (.close ^Closeable store))
-                                                (throw e)))))
+                                         (memory/open settings @project (:messages snapshot))))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
         compaction (or (:compaction kept) (atom nil))
@@ -771,11 +764,6 @@
                         #(drop-spare! spare)
                         #(delegate/settle! (assoc settings :roster jobs :ledger ledger :background background :event! event!))
                         #(when navigation (code/close! navigation))
-                        #(when memory
-                           (vreset! closed? true)
-                           (try (memory/close! memory)
-                                (catch Exception e
-                                  (event! {:type :notice :text (str "Shared memory did not keep the last turns: " (ex-message e))}))))
                         #(when-let [signing (:git settings)] (when (realized? signing) ((:close! @signing))))
                         #(.close ^Closeable clients)
                         ;; Last, and always: another process cannot open the chat before this.
@@ -877,8 +865,8 @@
                                                   :invoke (partial add-dir! {:settings settings :dirs dirs :project project
                                                                              :approve (:approve broker)})})
                          agents? (into (delegate/operations agent-env)))
-            operations (cond-> operations memory (into (memory/operations memory)))
-            operations (merge (when-not read-only? (hooks/functions (:hooks settings))) operations)
+            operations (cond-> operations memory (into (memory/operations memory id)))
+            operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
             session {:id id :ledger ledger :writes writes :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
@@ -898,7 +886,7 @@
                                       (activity/during meter :approval
                                                        #(true? (approve (assoc action :operator? true)))))))
                      :search? (contains? operations "web/search")
-                     :typed (or (:typed kept) (atom [])) :closed? closed?
+                     :typed (or (:typed kept) (atom []))
                      :sources (:sources guidance) :skills (:skills guidance) :due-rules (rules/watcher (:rules guidance))
                      :rules (update-vals (:rules guidance) #(if (:always? %) "Always" (:description %)))
                      :messages (:messages @state) :pending (:pending @state) :pending-images (:pending-images @state) :close! close!}
@@ -916,7 +904,7 @@
           (delegate/resume! agent-env)
           (doseq [text (worktree/leftovers settings @project)] (event! {:type :notice :text text})))
         (when-let [ended (:hooks-ended kept)] ((first (reset-vals! ended (constantly nil)))))
-        (when connection (reset! hooks-ended (hooks/start! hooks-run (nil? previous))))
+        (when connection (reset! hooks-ended (hooks/start! hooks-run)))
         (assoc session :prompt! #(prompt! session % (:budget settings))
                :add-image! #(media/add! (:own images) (media/from-base64 %))
                :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted? :context])
