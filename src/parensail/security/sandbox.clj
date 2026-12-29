@@ -211,6 +211,8 @@
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
       (.put "GIT_OPTIONAL_LOCKS" "0")
+      ;; Not the option --no-lazy-fetch, which Git before 2.44 refuses.
+      (.put "GIT_NO_LAZY_FETCH" "1")
       ;; Each directory of the sandbox can be a mount of its own, where Git stops to
       ;; look for a repository.
       (.put "GIT_DISCOVERY_ACROSS_FILESYSTEM" "1")
