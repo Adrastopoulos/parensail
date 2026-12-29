@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.delegate :as delegate]
+            [parensail.agent.jobs :as jobs]
             [parensail.agent.worktree :as worktree]
             [parensail.provider.http :as http]
             [parensail.repl.host :as repl]
@@ -357,6 +358,14 @@
                      (try
                        (is (eventually #(= ["Checked and finished."] (map :report (vals @(:jobs again))))))
                        (is (str/includes? (pr-str (:body (peek @requests))) "4711"))
+                       (testing "the report reaches the model, also if that process dies before it could tell"
+                         (is (eventually #(jobs/news? (:background again))))
+                         (sh "cp" "-R" after (str after "2"))
+                         (let [third (session/open-session (assoc settings :state-dir (str after "2") :resume id))]
+                           (try (is (str/includes? (jobs/news! (:background third)) "Checked and finished."))
+                                ((:heard! third))
+                                (is (:collected? (first (vals @(:jobs third)))))
+                                (finally ((:close! third))))))
                        (finally ((:close! again)))))))))))
 
 (deftest an-agent-gets-only-the-rights-that-the-main-agent-has-and-gives
