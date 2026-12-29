@@ -409,23 +409,37 @@
         (Thread/sleep (min left 10000))
         (recur)))))
 
+(def ^:private doubt-ms "How long one server error lasts before it looks permanent." (* 10 60 1000))
+
+(defn- doubtful?
+  "Whether this failure is the server error that began at since, for a long time now."
+  [status since]
+  (boolean (and status (<= 500 status 599) (<= doubt-ms (.toMillis (Duration/between since (Instant/now)))))))
+
 (defn- with-retries
   "Calls request until it returns. A model request changes nothing, so it can be sent
   again. request gets a function to call when the first text of its reply shows."
   [connection {:keys [until observe]} request]
-  (loop [failures 0, since nil]
+  (loop [failures 0, since nil, same nil]
     (let [shown? (volatile! false)
           reply (try (request #(vreset! shown? true)) (catch ExceptionInfo e e))]
       (if-not (instance? ExceptionInfo reply)
         reply
         (let [wait (or (retry-wait connection until failures (ex-data reply)) (throw reply))
-              since (or since (Instant/now))]
+              since (or since (Instant/now))
+              status (:status (ex-data reply))
+              same (if (and same (= status (:status same))) same {:status status :since (Instant/now)})
+              doubt? (and (not (:told? same)) (doubtful? status (:since same)))]
+          (when (and observe doubt?)
+            (observe {:type :notice
+                      :text (str "The provider has answered HTTP " status " for " (quot doubt-ms 60000) " minutes. This may be permanent."
+                                 " I go on trying. To end it, stop the turn (Esc in the terminal) and check the model and the provider.")}))
           (when observe
             (observe {:type :retry :shown? @shown? :text (retry-text @shown? wait since reply)}))
           ;; A stop and the end of the time limit both interrupt this thread.
           (sleep-until! (.plusMillis (Instant/now) wait))
           (when observe (observe {:type :status :text "Thinking"}))
-          (recur (inc failures) since))))))
+          (recur (inc failures) since (cond-> same doubt? (assoc :told? true))))))))
 
 (defn complete
   "Streams one model turn: calls :emit with each piece of text, and returns the
