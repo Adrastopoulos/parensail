@@ -413,6 +413,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       1)))
 
 (defn -main [& args]
+  (platform/leave-terminal!)
   (let [code (apply start args)]
     (flush)
     ;; Work that did not react to its stop must not keep the process.

@@ -25,6 +25,7 @@
             [parensail.session.media :as media]
             [parensail.security.permissions :as permissions]
             [parensail.workspace.project :as project]
+            [parensail.platform :as platform]
             [parensail.provider :as provider]
             [parensail.provider.access :as access]
             [parensail.release :as release]
@@ -587,6 +588,8 @@
   "Gives everything that runs to the code that is loaded now. Changes nothing
   before the new release has passed its test turn."
   [{:keys [self current image settings offered] :as server} note]
+  ;; The release that started this process can have kept the terminal.
+  (platform/leave-terminal!)
   (let [;; The release before can have had no such entry.
         server (merge {:chosen (atom nil)} server)
         image (image/rewire image (wiring self server))
