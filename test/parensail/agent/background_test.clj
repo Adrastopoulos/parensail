@@ -48,7 +48,8 @@
 (deftest a-long-cell-goes-on-beside-other-cells-and-reports-its-end-once
   (with-session {}
     [(cells {:title "Slow sum" :wait 250 :code (str "(def base 40) (println \"started\") " (until "go") " (def total (+ base 2)) :summed")})
-     (cells {:code "(inc base)"})
+     ;; The first cell can go to the background before it has run anything.
+     (cells {:wait 30000 :code "(while (not (resolve 'base)) (Thread/sleep 10)) (inc (deref (resolve 'base)))"})
      (reply "Waiting.") (reply "The sum is there.")
      (cells {:code "total"}) (reply "42")]
     (fn [{:keys [s requests open! woken!]}]
