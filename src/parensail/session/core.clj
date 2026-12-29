@@ -443,7 +443,7 @@
 (defn- turn! [{:keys [event! state settings operations paths images measured compaction] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
-                     (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
+                     (fn [tool messages] (complete tool (media/for-model images messages)))))
         {:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
         sent (attachment/content prompt)
@@ -568,7 +568,7 @@
     (aside {:task question :model model :effort effort :context (dissoc context :start :told)
             :history (cond-> (vec messages)
                        pending (conj (cond-> {:role "user" :content pending} (seq pending-images) (assoc :images pending-images))))
-            :prepare #(media/resolve-images images (mapv attachment/expand %))
+            :images images
             :note (str "The last message is a side question. Answer only that, briefly, from the conversation and the workspace."
                        " You can only read. Do not continue the other work."
                        (when running-effort " That work is still running, so a step that says it was interrupted has only not finished."))})))
@@ -749,11 +749,7 @@
         attach! (fn [image]
                   (let [{:keys [attached away?]} *cell*]
                     (when @away? (throw (ex-info "No turn waits for this cell any more. Attach the image in a new cell." {})))
-                    (when (>= (count @attached) attachment/result-limit)
-                      (throw (ex-info (str "One result can have up to " attachment/result-limit " images.") {})))
-                    (let [ref (media/add! (:own images) image)]
-                      (swap! attached conj ref)
-                      ref)))
+                    (media/attach! images attached image)))
         close! (fn []
                  (each! #(@hooks-ended)
                         #(delegate/cancel! jobs)
