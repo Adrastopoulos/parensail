@@ -1,10 +1,12 @@
 (ns parensail.ui.glass-test
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.emulator :refer [at await! copied drag highlighted right shown with-screen]]
             [parensail.ui.client :as client]
             [parensail.ui.glass :as glass]
             [parensail.protocol.link :as link]
+            [parensail.ui.links :as links]
             [parensail.ui.screen :as screen]
             [parensail.ui.terminal :as terminal]))
 
@@ -246,3 +248,22 @@
       (doseq [text ["├── src" "│   └── a.clj" "│ quoted"]]
         (is (str/includes? (shown app) text)))
       (is (re-find #"(?m)^  ─$" (shown app))))))
+
+(deftest a-click-on-a-file-name-opens-that-file-and-a-drag-does-not
+  (let [root (.getCanonicalFile (.toFile (java.nio.file.Files/createTempDirectory "links" (make-array java.nio.file.attribute.FileAttribute 0))))
+        file (doto (io/file root "a b.txt") (spit "x"))
+        opened (atom [])]
+    (try
+      (with-screen {}
+        (fn [{:keys [glass]}]
+          (let [glass (assoc glass :mouse? true :find-file (links/finder (constantly [(str root)])) :on-open #(swap! opened conj %))
+                click (fn [from to] (glass/typed! glass (str "\033[<0;" from "M\033[<0;" to "m")))
+                ;; The row is the last one, because the conversation stands at the bottom.
+                row (:rows (glass/region glass))]
+            (glass/frame! glass {:rows ["see \033[36ma b.txt:3\033[0m, not c.txt"] :cursor [0 0] :dock 0})
+            (click (str "6;" row) (str "6;" row))
+            (is (= [file] @opened))
+            (click (str "6;" row) (str "9;" row))
+            (click (str "20;" row) (str "20;" row))
+            (is (= [file] @opened)))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
