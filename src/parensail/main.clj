@@ -113,9 +113,7 @@ Commits, branches and pushes of new commits to a task branch need no approval.
 :home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
 hooks in the sandbox may read. They find them at the same place in their own home.
 Memory keeps facts about each project on this computer: (memory) shows them, and
-:memory false turns it off. To share memory with other tools, name an MCP server:
-:memory {:shared {:type :hindsight :server :name}}
-It then receives your prompts and the answers, but no tool results.
+:memory false turns it off.
 :agents {:limit 8} sets how many agents can run at a time.
 Open chats can message each other: (peer/list) and (peer/send \"id\" \"text\"). They use the
 Agent2Agent protocol 1.0 on this computer only. A message and its answer survive a crash or
@@ -157,17 +155,17 @@ workspace grants, not arbitrary code. Full access is not a sandbox.
 To judge a line by the programs that it runs, and not by its words, see examples/policy.clj.
 :hooks-file names trusted Clojure beside config.edn that runs with your account. Its
 last value is a map of functions, all optional. Each gets a map with :session,
-:workspace, :agent? (true for a helper agent), and two functions of a text: :tell! gives
-the model a notification and starts a turn, :notice! shows you a line.
+:workspace, :saved? and :agent? (true for a helper agent), and functions: (note! text) is
+for the model with its next result or prompt, (tell! text) also starts a turn, (notice!
+text) shows you a line, (mcp \"server\" \"tool\" {...}) calls a tool of a server in :mcp.
  :before-call gets :function and :args of a call by the model. A cell is \"repl\" with its
   code, and a new helper is \"agent/spawn\". Return why it must not run and what to do
   instead, or nil. If this hook fails or takes 10 s, the call does not run.
- :after-call also gets :result or :error. Return text for the model, or nil.
- :before-request gets :model and :body of a request to the provider. Return another
-  body, or nil. Change the same messages always in the same way, for the prompt cache.
- :session-start runs once beside a chat that opens.
- :timers {\"name\" {:every seconds :run f}} run while the chat is open.
+ :on-message gets :role and :content of each prompt and answer. Nobody waits for it.
+ :beside runs beside the chat from its start and is interrupted at its end. It can loop
+  and sleep. It starts again after (reload) and in another directory.
  :functions {\"space/name\" {:usage \"(space/name x) …\" :invoke f}} are for the model and you.
+  f gets the map and then the arguments.
 (status) lists what is active. (reload) loads the file again. See examples/hooks.clj.
 At 70% of the model's context window, the model writes a summary in the background.
 It then replaces the older messages between two turns, or at 80% of the window. Your

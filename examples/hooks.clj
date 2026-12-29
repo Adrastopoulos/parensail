@@ -11,7 +11,7 @@
 
 (def forecast "The last forecast, or why there is none as :problem." (atom {:problem "not read yet"}))
 
-(defn refresh! [_]
+(defn refresh! []
   (reset! forecast
           (try (let [{:keys [exit out err]} (apply shell/sh forecast-command)]
                  (if (zero? exit)
@@ -28,13 +28,9 @@
     (str "Budget: " left " left, " per_hour " used per hour, renewed in " hours_to_renewal " hours. "
          (if (runs-dry? now) "New helpers are on hold." "Helpers are allowed."))))
 
-{:session-start refresh!
- :timers {"forecast" {:every 1800 :run refresh!}}
+{:beside (fn [_] (while true (refresh!) (Thread/sleep 1800000)))
  :before-call (fn [{:keys [function]}]
                 (when (and (= "agent/spawn" function) (runs-dry? @forecast))
                   (str (describe @forecast) " Finish the work yourself, without a helper.")))
- :after-call (fn [{:keys [function]}]
-               (when (and (= "agent/spawn" function) (:problem @forecast))
-                 (describe @forecast)))
  :functions {"budget/show" {:usage "(budget/show) reads the forecast and tells whether new helpers are allowed"
-                            :invoke (fn [] (describe (refresh! nil)))}}}
+                            :invoke (fn [_] (describe (refresh!)))}}}
