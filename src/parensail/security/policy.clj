@@ -4,7 +4,7 @@
   considering grants. Workspace rules and the worker cannot replace it."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.ui.command-line :as command-line]))
+            [parensail.workspace.command-line :as command-line]))
 
 (defn load-trusted
   "Runs a Clojure file of the person in the core. Returns its last value."
