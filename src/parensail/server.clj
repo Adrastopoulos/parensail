@@ -193,7 +193,7 @@
     (let [opened (open! server (cond-> (assoc (dissoc (:settings old) :fork :source) :resume id)
                                  fork? (assoc :fork (:id old) :source ((:fork-snapshot old)))))]
       (reset! current opened)
-      (when-let [post (:post settings)] (a2a/address! post opened))
+      (when-let [post (:post settings)] (a2a/serve! post opened))
       (reset! labels {})
       ((:close! old))
       {:from (:id old) :id (:id opened)})))
@@ -211,7 +211,7 @@
       (watch! server moved)
       (session/warm! moved)
       (reset! current moved)
-      (when-let [post (:post (:settings server))] (a2a/address! post moved))
+      (when-let [post (:post (:settings server))] (a2a/serve! post moved))
       (:workspace options))))
 
 (defn- resume-line [{:keys [id state store settings]}]
@@ -271,12 +271,13 @@
                                 ;; The var has the new code by then.
                                 #(#'take-over! server note))))))
 
-(defn- operations [{:keys [current glass settings windows finished] :as server}]
+(defn- operations [{:keys [current peer glass settings windows finished] :as server}]
   (let [session #(deref current)
         workspace #(get-in @current [:settings :workspace])
         op (fn [f] (fn [& args] (let [value (apply f args)] (push! server) value)))]
     (update-vals
      {:prompt (fn [text seconds]
+                (some-> (:post settings) a2a/person!)
                 (lasting! server seconds
                           #(if seconds
                              (session/prompt! (session) text (Duration/ofSeconds seconds))
@@ -363,7 +364,10 @@
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [_] (lasting! server nil #(session/wake! (session))))
-      :receive (fn [id] (session/receive! (session) id) nil)
+      :receive (fn [id]
+                 (let [link (:link @peer)]
+                   (session/receive! (session) id #(boolean (and link (link/closed? link)))))
+                 nil)
       :aside (fn [question] (session/aside! (session) question))
       :update (fn []
                 (try (update! server)
@@ -502,11 +506,13 @@
     (reset! server app)
     (try
       (reset! (:current app) (open! app {}))
-      (when post (a2a/address! post @(:current app)))
+      (when post (a2a/serve! post @(:current app)))
       (glass/start! glass #(deliver finished :exit))
       (image/start! live)
       (let [outcome @finished
             active @(:current app)]
+        ;; After a crash or a restart, the work on messages goes on.
+        (when (and post (= :exit outcome)) (a2a/cancel! post "The chat was closed."))
         (cond
           (:fatal outcome) (throw (ex-info (str (:fatal outcome) (when-let [line (some-> active resume-line)] (str "\n" line))) {}))
           (= :reload outcome) :reload

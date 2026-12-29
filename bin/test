@@ -11,7 +11,7 @@ mkdir -p target/classes target/test
 # Processes that download the same library at the same time get in each other's way.
 clojure -Srepro -P -M:compiled:test
 clojure -Srepro -J-Dclojure.compile.path=target/classes -M:compiled -e \
-    "(run! compile '[parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp])"
+    "(run! compile '[parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])"
 
 # Large files tend to take longest, so they start first.
 if [ $# = 0 ]; then
