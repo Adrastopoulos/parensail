@@ -9,6 +9,9 @@
            [java.nio.file.attribute FileAttribute]))
 
 (def ^:dynamic *changed!* nil)
+(def ^:dynamic *wrote!*
+  "Takes the absolute path of a file with its text before, or nil, and after a write."
+  nil)
 (def ^:dynamic *image!* "Sends the bytes of a stream to the host as an image." nil)
 (def ^:private edits (review/tracker))
 
@@ -133,6 +136,7 @@
         ;; not let a review label failure invalidate an already committed edit.
         (when-not (re-find #"[\p{Cntrl}]" path)
           (review/record! edits path original updated))
+        (when *wrote!* (*wrote!* (str file) original updated))
         (when *changed!*
           (*changed!* (edit-change path (or original "") updated (when (next replacements) replacements))))
         {:path path :changed true}))))
@@ -304,6 +308,22 @@
      (mapv apply-edit! plans)))
   ([path old replacement] (edit path [[old replacement]]))
   ([path pairs] (apply-edit! (prepare-edit path pairs))))
+
+(defn- text-at [^Path file]
+  (try (when (Files/isRegularFile file no-links) (Files/readString file)) (catch java.io.IOException _ nil)))
+
+(defn watch-spit!
+  "Lets spit in the forms of this process count as a write too."
+  []
+  (alter-var-root #'spit
+                  (fn [spit]
+                    (fn [target content & options]
+                      (let [^Path file (when (and *wrote!* (or (string? target) (instance? java.io.File target)))
+                                         (try (resolve-path target) (catch Exception _ nil)))
+                            new? (and file (Files/notExists file no-links))
+                            before (when file (text-at file))]
+                        (apply spit target content options)
+                        (when-let [after (when (or new? before) (some-> file text-at))] (*wrote!* (str file) before after)))))))
 
 (defn write
   "Replace or create a workspace text file."
