@@ -43,6 +43,17 @@
             (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
           (finally ((:close! s))))))))
 
+(deftest the-agent-names-the-chat-from-the-repl
+  (http/with-provider :openai-chat
+    [(calls (cell "a" "(session/name \"Fix  invoice\nrounding\")")) (answer "Done")]
+    (fn [connection _]
+      (let [s (session/open-session {:connection connection :workspace "." :model "model-a"
+                                     :interactive? true :event! identity})]
+        (try
+          (session/prompt! s "hello")
+          (is (= "Fix invoice rounding" (:name @(:state s))))
+          (finally ((:close! s))))))))
+
 (defn- listing [& models]
   (http/respond 200 {} (json/write-str {:data models})))
 

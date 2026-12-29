@@ -3,7 +3,8 @@
   and offers the live interface a fixed set of operations. While live code is
   as released, a command from it counts as the person's own. After a change, an
   operation that widens access or shows other data needs the person's key."
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [parensail.activity :as activity]
             [parensail.attachment :as attachment]
             [parensail.code :as code]
@@ -60,6 +61,8 @@
         (let [messages (vec (:messages @(:state session)))
               same? (identical? messages (:messages sent))
               now (view server session)]
+          (glass/title! (:glass server) (or (history/title @(:state session))
+                                            (.getName (io/file (get-in session [:settings :workspace])))))
           (when-not (and same? (= messages (:messages sent)))
             (link/tell! link :messages (transfer/change (or (:messages sent) []) messages)))
           (when-not (= now (:view sent)) (link/tell! link :session now))
