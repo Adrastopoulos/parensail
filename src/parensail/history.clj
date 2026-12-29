@@ -201,7 +201,7 @@
   (let [reported (into {} (filter (comp nat-int? val))
                        (when (map? (:usage state))
                          (select-keys (:usage state) [:input :output :cache-read :cache-write])))]
-    (cond-> (select-keys state [:model :effort :pending :pending-images :interrupted?])
+    (cond-> (select-keys state [:name :model :effort :pending :pending-images :interrupted?])
       (seq reported) (assoc :usage reported)
       (:activity state) (assoc :activity (activity/totals (:activity state))))))
 
@@ -266,8 +266,10 @@
         (vec cells)
         (recur (next tail) cells)))))
 
-(defn- title [{:keys [messages pending]}]
-  (let [prompt (or (some #(when (= "user" (:role %)) (:content %)) messages) pending)
+(defn title
+  "The name that the agent gave the chat, or the start of its first prompt."
+  [{:keys [name messages pending]}]
+  (let [prompt (or name (some #(when (= "user" (:role %)) (:content %)) messages) pending)
         text (-> (str (re-find #"(?s)\S.{0,200}" (str prompt)))
                  (str/replace #"[\s\p{Z}\p{C}]+" " ")
                  str/trim)

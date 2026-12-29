@@ -141,6 +141,18 @@
         (is (false? (deref answer 3000 :timeout)))
         (is (await! #(str/includes? (sent) "harmless")))))))
 
+(deftest the-tab-has-the-name-of-the-chat-without-control-characters-until-the-end
+  (with-screen {}
+    (fn [{:keys [glass sent]}]
+      (glass/title! glass "Fix\033]52;c;eA==\007 界")
+      (glass/title! glass "Fix\033]52;c;eA==\007 界")
+      (is (= ["Fix]52;c;eA== 界"] (map second (re-seq #"\033\]2;([^\033\007]*)\033\\" (sent)))))
+      (glass/leave! glass)
+      (is (< (str/index-of (sent) "\033[22;2t") (str/index-of (sent) "\033[23;2t")))
+      (let [before (sent)]
+        (glass/title! glass "Late")
+        (is (= before (sent)))))))
+
 (deftest leaving-restores-the-terminal-and-nothing-paints-afterwards
   (with-screen {}
     (fn [{:keys [ui glass read! sent]}]

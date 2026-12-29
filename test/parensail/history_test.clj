@@ -58,6 +58,13 @@
               (history/save! session shorter))
             (is (= shorter (resume settings id)))))))))
 
+(deftest a-name-replaces-the-first-prompt-in-the-list-and-survives-a-resume
+  (with-dirs
+    (fn [settings _]
+      (let [id (create settings first-turn (assoc stopped-turn :name "Fix the bug"))]
+        (is (= ["Fix the bug"] (map :title (history/recent settings))))
+        (is (= "Fix the bug" (:name (resume settings id))))))))
+
 (deftest a-save-cut-at-any-byte-leaves-the-previous-save-and-a-usable-session
   (with-dirs
     (fn [settings _]
