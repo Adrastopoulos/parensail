@@ -6,6 +6,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.once :refer [once]]
             [parensail.workspace.git :as git]
             [parensail.session.history :as history]
             [parensail.workspace.host :as host])
@@ -95,7 +96,7 @@
   "project identifies the repository, so that its worktrees share their facts."
   ([settings project] (open settings project nil))
   ([settings project messages]
-   {:settings settings :project project :prefix (delay (git/prefix (:workspace settings)))
+   {:settings settings :project project :prefix (once #(git/prefix (:workspace settings)))
     :cache (atom {}) :given (atom (given-in messages))}))
 
 ;; Sources

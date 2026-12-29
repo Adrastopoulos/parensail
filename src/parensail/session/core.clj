@@ -12,6 +12,7 @@
             [parensail.agent.capacity :as capacity]
             [parensail.agent.compaction :as compaction]
             [parensail.agent.context :as context]
+            [parensail.once :refer [once]]
             [parensail.workspace.code :as code]
             [parensail.workspace.git :as git]
             [parensail.security.grants :as grants]
@@ -776,14 +777,14 @@
                                        (mapv #(sandbox/executable (:workspace settings) %) (:executables settings)))
                         :home (when-not read-only? (home/locate (:home-paths settings)))
                         ;; Opened with the first command, not with the session.
-                        :git (if kept (:git settings) (when-not read-only? (delay (git/open (:workspace settings))))))
+                        :git (if kept (:git settings) (when-not read-only? (once #(git/open (:workspace settings))))))
         paths (or (:paths kept) (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings))))
         _ (doseq [path (concat @paths (:executables settings) (map second (:home settings)))]
             (history/check-mount! settings path)
             (policy/check! command-policy {:read path}))
         navigation (if kept (:navigation kept) (when-not read-only? (code/open (assoc settings :paths paths :dirs dirs))))
-        location (delay (git/location (:workspace settings)))
-        project (delay (:project @location))
+        location (once #(git/location (:workspace settings)))
+        project (once #(:project @location))
         policy (or (:policy kept)
                    (permissions/policy (assoc settings :kept-grants
                                               (when (and save? (not read-only?)) (grants/load-for settings @project)))))

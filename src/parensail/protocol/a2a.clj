@@ -5,6 +5,7 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [parensail.agent.jobs :as jobs]
+            [parensail.once :refer [once]]
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.a2a.sent :as sent]
             [parensail.protocol.a2a.tasks :as tasks]
@@ -211,7 +212,7 @@
         executor (Executors/newVirtualThreadPerTaskExecutor)
         url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/")
         post {:settings settings :event! event! :chat (atom nil) :url url
-              :sdk (delay ((requiring-resolve 'parensail.protocol.a2a.sdk/server) url executor))}]
+              :sdk (once #((requiring-resolve 'parensail.protocol.a2a.sdk/server) url executor))}]
     (.createContext server "/" (handler post))
     (.setExecutor server executor)
     (.start server)
