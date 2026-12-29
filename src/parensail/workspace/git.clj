@@ -4,6 +4,7 @@
   from the user's key, and pushes with the user's credentials."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.platform :as platform]
             [parensail.workspace.host :as host]
             [parensail.workspace.process :as process])
   (:import [java.io BufferedInputStream ByteArrayOutputStream EOFException File InputStream IOException RandomAccessFile]
@@ -24,7 +25,18 @@
   "SSH must fail instead of asking for a passphrase on the terminal that we draw on."
   {"SSH_ASKPASS" "/usr/bin/false" "SSH_ASKPASS_REQUIRE" "force"})
 
+(defonce ^:private found (atom nil))
+
+(defn- installed?
+  "Whether the person has Git. A session works without it."
+  []
+  (or @found
+      (reset! found (some (fn [dir] (let [file (io/file dir "git")]
+                                      (and (.canExecute file) (.isFile file) (not (platform/placeholder? file)))))
+                          (str/split (or (System/getenv "PATH") "") #":")))))
+
 (defn- execute [workspace argv]
+  (when-not (installed?) (throw (ex-info "Git is not installed on this computer. Install it, then try again." {})))
   (let [builder (host/command workspace argv)]
     (doto (.environment builder)
       (.put "GIT_TERMINAL_PROMPT" "0")
@@ -36,8 +48,9 @@
   (execute workspace (vec (concat ["git" "--no-pager"] safe args))))
 
 (defn- output [workspace & args]
-  (let [{:keys [exit stdout]} (apply git workspace args)]
-    (when (zero? exit) (not-empty (str/trim-newline (or stdout ""))))))
+  (when (installed?)
+    (let [{:keys [exit stdout]} (apply git workspace args)]
+      (when (zero? exit) (not-empty (str/trim-newline (or stdout "")))))))
 
 (defn- setting [workspace name] (output workspace "config" "--get" name))
 (defn- enabled? [workspace name] (= "true" (output workspace "config" "--type=bool" "--get" name)))

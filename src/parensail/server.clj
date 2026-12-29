@@ -581,6 +581,7 @@
         app (assoc app :settings settings)
         app (assoc app :operations (operations app))]
     (reset! server app)
+    (Thread/startVirtualThread release/remove-unused!)
     (try
       (reset! (:current app) (open! app {}))
       (cut-off! app)

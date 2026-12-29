@@ -14,11 +14,23 @@ launch() {
     cd "$app" || exit 1
     if [ -f .parensail-install ]; then
         jdk=$(cat .parensail-install)
-        java=${JAVA_CMD:-${JAVA_HOME:+$JAVA_HOME/bin/java}}
+        if [ -d runtime ]; then
+            # Complete with its own Java. A Clojure CLI is only for Clojure projects.
+            java=runtime/bin/java
+            clojure=$(PATH=$PATH:/opt/homebrew/bin:/usr/local/bin command -v clojure || :)
+            if [ -n "$clojure" ]; then
+                set -- "-Dparensail.clojure=$(dirname "$(dirname "$(realpath "$clojure")")")" @launch.args "$@"
+            else
+                set -- @launch.args "$@"
+            fi
+        else
+            java=${JAVA_CMD:-${JAVA_HOME:+$JAVA_HOME/bin/java}}
+            set -- @launch.args "$@"
+        fi
         if [ -z "$java" ]; then
             if [ -x "$jdk/bin/java" ]; then java=$jdk/bin/java; else java=java; fi
         fi
-        set -- "-Dparensail.workspace=$workspace" @launch.args "$@"
+        set -- "-Dparensail.workspace=$workspace" "$@"
         if [ -n "$restart" ]; then
             set -- "-Dparensail.restart=$restart/id" "-Dparensail.resume=$resume" "$@"
         fi
