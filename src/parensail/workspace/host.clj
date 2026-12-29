@@ -2,6 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.ui.command-line :as command-line]
+            [parensail.workspace.failure :as failure]
             [parensail.workspace.home :as home]
             [parensail.workspace.output :as output]
             [parensail.security.policy :as policy]
@@ -133,7 +134,7 @@
   (when event! (event! {:type :command :args shown}))
   (let [log (if open-log! (open-log!) (output/open))
         {:keys [cut?] :as result} (run (when event! #(event! {:type :output :text %})) log)]
-    (when event! (event! {:type :exit :workspace workspace :exit (:exit result) :out (output/ending log 4096)}))
+    (when event! (event! {:type :exit :workspace workspace :exit (:exit result) :out (failure/cause result)}))
     (cond-> (dissoc result :cut?)
       (and cut? keep-log!) (assoc :full (keep-log! log (str/join " " shown) (:exit result))))))
 

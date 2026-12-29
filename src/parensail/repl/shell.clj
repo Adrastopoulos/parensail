@@ -1,6 +1,7 @@
 (ns parensail.repl.shell
   (:require [clojure.java.io :as io]
-            [clojure.java.shell :as shell])
+            [clojure.java.shell :as shell]
+            [parensail.workspace.failure :as failure])
   (:import [java.io ByteArrayOutputStream InputStream]
            [java.nio.charset Charset]))
 
@@ -12,6 +13,10 @@
 (def ^:dynamic *go-on!*
   "Throws if the cell was stopped. A command that the stop ended has an exit code
   like any other, and code after it must not take that for a result."
+  (constantly nil))
+
+(def ^:dynamic *returned!*
+  "Gets the result of each command that the cell itself has to look at."
   (constantly nil))
 
 (defn- drain [^InputStream stream encoding]
@@ -29,11 +34,7 @@
                        (into {} (map #(vec (.split ^String % "=" 2))) env)))))
     builder))
 
-(defn sh
-  "Runs a program and returns :exit, :out and :err. One string is a shell
-  command line; several strings are a program and its exact arguments.
-  Options such as :dir and :in follow, as for clojure.java.shell/sh."
-  [& args]
+(defn- run [args]
   (let [[command options] (split-with string? args)
         {:keys [in in-enc out-enc dir env] :or {in-enc "UTF-8" out-enc "UTF-8" dir shell/*sh-dir* env shell/*sh-env*}} options]
     (when *check!* (apply *check!* command))
@@ -49,21 +50,27 @@
         (*go-on!*)
         result))))
 
-(def ^:private shown-limit 4000)
+(defn sh
+  "Runs a program and returns :exit, :out and :err. One string is a shell
+  command line; several strings are a program and its exact arguments.
+  Options such as :dir and :in follow, as for clojure.java.shell/sh."
+  [& args]
+  (let [result (run args)]
+    (*returned!* result)
+    result))
 
-(defn- ending [text]
-  (if (> (count text) shown-limit) (str "…" (subs text (- (count text) shown-limit))) text))
+(def ^:private shown-limit 4000)
 
 (defn sh!
   "Run sh and return its stdout only on success. A nonzero exit stops the
   cell, so earlier output from a failed command cannot become an answer."
   [& args]
-  (let [{:keys [exit out err]} (apply sh args)]
+  (let [{:keys [exit out err] :as result} (run args)]
     (when-not (zero? exit)
       (let [output (or (not-empty err) out)
             ;; What the message cannot have, the output of the cell has.
             print? (or (and (seq out) (seq err)) (> (count output) shown-limit))]
         (when print? (print out) (print err))
         (throw (ex-info (if (and print? (> (count output) shown-limit)) (str "Command exited " exit ".") (str "Command exited " exit ": " output))
-                        {:exit exit :output (ending output)}))))
+                        {:exit exit :output (failure/cause result)}))))
     out))

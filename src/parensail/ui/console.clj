@@ -298,9 +298,9 @@
       :job-ready
       (do (refresh-files! app)
           ((:workspace! bench))
-          (if (:wake? event)
-            (interaction/enqueue! app (str "Job " (:id event)) :background #(client/wake! (:id event)))
-            (term/note! (:ui app) (:text event))))
+          (interaction/handle-event! app event)
+          (when (:wake? event)
+            (interaction/enqueue! app (str "Job " (:id event)) :background #(client/wake! (:id event)))))
       (interaction/handle-event! app event))))
 
 (defn input! [text] (when-let [{:keys [ui]} @app] (term/input! ui text)))

@@ -107,11 +107,14 @@
     (if (or (not (string? code)) (str/blank? code))
       (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
       (try
-        (let [message (merge result {:failed false}
-                             (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title) (when (int? wait) wait))))]
-          (if-let [answer (when (true? final) (computed-answer message))]
-            (with-meta message {::answer answer})
-            message))
+        (let [{:keys [failed] :as message}
+              (merge result {:failed false}
+                     (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title) (when (int? wait) wait))))]
+          (cond
+            ;; It goes on in the background.
+            (nil? failed) (dissoc message :failed)
+            (and (true? final) (computed-answer message)) (with-meta message {::answer (computed-answer message)})
+            :else message))
         (catch clojure.lang.ExceptionInfo e
           (if (:redirected (ex-data e))
             (assoc result :skipped? true :content (ex-message e))
