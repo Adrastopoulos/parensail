@@ -125,6 +125,21 @@
           (is (str/includes? (:content (nth conversation 2)) "Valid now:\nShort."))
           (is (str/includes? (:content (peek conversation)) "rolled back")))))))
 
+(deftest a-loop-that-hangs-is-rolled-back-but-a-slow-model-and-a-slow-cell-are-not
+  (let [hanging (changed "parensail.agent.loop/step" "(when (Thread/interrupted)"
+                         "(when (= \"Hang.\" (:content (peek (:messages state)))) (Thread/sleep 600000)) (when (Thread/interrupted)")
+        slow (fn [exchange] (Thread/sleep 3000) ((answer "Slow.") exchange))]
+    (with-session [(cell "a" "(do (Thread/sleep 3000) 42)") slow (answer "Back.")] {}
+      (fn [s live _]
+        (with-redefs [image/loop-ms 1500]
+          (session/prompt! s "Take your time.")
+          (is (= "Slow." (:content (peek (:messages @(:state s))))))
+          (image/redefine! live "parensail.agent.loop/step" hanging)
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)did nothing.*rolled back|rolled back.*did nothing" (session/prompt! s "Hang.")))
+          (is (= [] (:definitions (image/status live))))
+          (session/prompt! s "Go on.")
+          (is (= "Back." (:content (peek (:messages @(:state s)))))))))))
+
 (deftest live-code-has-no-credentials-files-or-network-and-cannot-widen-access
   (with-session [(cell "a" (redefine "parensail.agent.loop/initial-history"
                                      (str "(defn initial-history [session] [{:role \"system\" :content (pr-str (vec (keys session)) (get session :connection))}])")))

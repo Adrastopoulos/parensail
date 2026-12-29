@@ -606,9 +606,52 @@
                  (checkpoint! (check-transcript! ((:messages transcript)) strict?))
                  nil)})
 
+(def ^:private loop-ms
+  "How long the loop can work by itself. Between two calls of the core it only puts
+  messages together, so one that takes this long goes in circles or waits for nothing."
+  (* 5 60 1000))
+
+(defn- tracked
+  "The calls of a turn. The atom work then knows how many are :open, and :since when
+  the loop works by itself."
+  [work calls]
+  (update-vals calls
+               (fn [f]
+                 (fn [& args]
+                   (swap! work update :open inc)
+                   (try (apply f args)
+                        (finally (swap! work #(-> % (update :open dec) (assoc :since (System/nanoTime))))))))))
+
+(defn- while-it-works
+  "Runs a turn, and ends it when the loop works by itself for loop-ms."
+  [work run!]
+  (let [caller (Thread/currentThread)
+        state (atom :running)
+        idle? #(let [{:keys [open since]} @work]
+                 (and (zero? open) (> (- (System/nanoTime) since) (* 1000000 (long loop-ms)))))]
+    (Thread/startVirtualThread
+     (fn []
+       (loop []
+         (Thread/sleep (long (min 1000 loop-ms)))
+         (locking state
+           (when (and (= :running @state) (idle?))
+             (clojure.core/reset! state :hung)
+             (.interrupt caller)))
+         (when (= :running @state) (recur)))))
+    (try (run!)
+         (catch InterruptedException e
+           (throw (if (= :hung @state)
+                    (ex-info (str "The agent loop did nothing for " (quot loop-ms 60000) " minutes, so I ended this turn.") {:defect true})
+                    e)))
+         (finally
+           (locking state
+             ;; The turn can end in the moment in which it is given up.
+             (when (= :hung @state) (Thread/interrupted))
+             (clojure.core/reset! state :over))))))
+
 (defn run-turn!
   "Runs one turn of the loop in the image, with the core's functions of params.
-  If a changed loop breaks, restores the last definitions that worked."
+  If a changed loop breaks or hangs, restores the last definitions that worked."
   [{:keys [state active natives] :as image} params messages prompt]
   (let [messages (mapv (partial keep-native! image) messages)
         [request transcript] (repeatedly 2 #(inlet image (:known-image? params) (into [nil] messages)))
@@ -616,11 +659,12 @@
         strict? (transcript? (into [{:role "system"}] messages))
         {:keys [link] :as running} (current! image)
         started (:entries @state)
-        note (:note @state)]
+        note (:note @state)
+        work (atom {:open 0 :since (System/nanoTime)})]
     (try
-      (clojure.core/reset! active (turn-calls image params request transcript strict?))
+      (clojure.core/reset! active (tracked work (turn-calls image params request transcript strict?)))
       (send-messages! link messages)
-      (link/call! link :turn (assoc (plain-params params) :live-note note) prompt)
+      (while-it-works work #(link/call! link :turn (assoc (plain-params params) :live-note note) prompt))
       (let [completed (check-transcript! ((:messages transcript)) strict?)]
         (when-not (and (= "system" (:role (first completed))) (= "assistant" (:role (peek completed))))
           (throw (ex-info "The agent loop returned an incomplete turn." {:defect true})))
