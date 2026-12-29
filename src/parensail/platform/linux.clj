@@ -6,7 +6,8 @@
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.nio ByteBuffer ByteOrder]
-           [java.nio.file Files Path]))
+           [java.nio.file Files Path]
+           [java.util.concurrent TimeUnit]))
 
 ;; System calls
 
@@ -152,18 +153,23 @@
 
 (defonce ^:private ready? (atom false))
 
+(defn- defect
+  "Why the sandbox does not work here, or nil."
+  []
+  (try
+    (let [proc (.start (doto (ProcessBuilder. ^java.util.List
+                              (vec (command profile [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"])))
+                         (.redirectErrorStream true)))]
+      (cond (not (.waitFor proc 20 TimeUnit/SECONDS)) (do (.destroyForcibly proc) "Bubblewrap did not answer within 20 seconds.")
+            (not (zero? (.exitValue proc))) (or (not-empty (str/trim (slurp (.getInputStream proc))))
+                                                "The AppArmor profile is not enforced.")))
+    (catch java.io.IOException e (ex-message e))))
+
 (defn- check!
   "Refuses to run anything with a part of the sandbox missing."
   []
   (when-not @ready?
-    (let [problem (try
-                    (let [proc (.start (doto (ProcessBuilder. ^java.util.List
-                                              (vec (command profile [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"])))
-                                         (.redirectErrorStream true)))
-                          text (slurp (.getInputStream proc))]
-                      (when-not (zero? (.waitFor proc))
-                        (or (not-empty (str/trim text)) "The AppArmor profile is not enforced.")))
-                    (catch java.io.IOException e (ex-message e)))]
+    (let [problem (defect)]
       (when problem
         (throw (ex-info (str "The sandbox cannot start. It needs Bubblewrap and Parensail's AppArmor profile. "
                              "Run install.sh, which names the command that adds them.\n" problem) {})))
@@ -187,7 +193,10 @@
        (catch java.io.IOException _ nil)))
 
 (def ^:private clipboard-script
-  "if [ -n \"$WAYLAND_DISPLAY\" ]; then wl-paste --type image/png; else xclip -selection clipboard -target image/png -out; fi > \"$1\"
+  "need() { command -v \"$1\" > /dev/null || { echo \"Install $2 to paste images.\"; exit; }; }
+   if [ -n \"$WAYLAND_DISPLAY\" ]; then need wl-paste wl-clipboard; wl-paste --type image/png > \"$1\"
+   elif [ -n \"$DISPLAY\" ]; then need xclip xclip; xclip -selection clipboard -target image/png -out > \"$1\"
+   else echo 'This session has no desktop and so no clipboard. Type the path of an image file instead.'; fi
    [ -s \"$1\" ] || rm -f \"$1\"")
 
 (def functions
@@ -198,7 +207,7 @@
    :program-directories ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"]
    :language-server-directories ["/usr/local/bin" "/usr/bin"]
    :locale "C.UTF-8"
-   :shared-parent? #{"/mnt" "/media" "/home"}
+   :shared-parent? (fn [path] (boolean (re-matches #"/home|/mnt|(?:/run)?/media(?:/[^/]+)?" path)))
    :clipboard-image (fn [file] {:argv ["/bin/sh" "-c" clipboard-script "sh" file]
                                 :env ["PATH" "WAYLAND_DISPLAY" "DISPLAY" "XDG_RUNTIME_DIR" "XAUTHORITY"]})
    :open-url (fn [url] ["/usr/bin/xdg-open" url])})

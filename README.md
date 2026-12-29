@@ -8,7 +8,7 @@ Most coding agents give the model a list of tools. Parensail gives it one: a per
 
 - **One REPL that you share.** A line that starts with `(` runs as code. Everything else goes to the model. Both see the same definitions.
 - **It can rebuild itself while it runs.** Ask it to change its commands, its terminal or its agent loop. `(live)` shows the changes, `(live :undo)` takes the last one back, and `(live :save)` keeps them. If a change breaks a turn, the last working version returns.
-- **The operating system draws the line.** Code of the model runs in a sandbox. It can write in your project only, and it has no network.
+- **The operating system draws the line.** Code of the model runs in a sandbox. It can write only in your project and in a temporary home, and it has no network.
 - **Approvals that code cannot fake.** The part of Parensail that can change never decides about access. What leaves the sandbox needs a key press from you, or a permission that you gave before.
 - **Your models.** It speaks the OpenAI Chat, OpenAI Responses and Anthropic Messages protocols, to a hosted service or to a server on your computer.
 
@@ -58,6 +58,8 @@ $ parensail --eval '(spit "/tmp/outside.txt" "x")'
 parensail: Execution error (FileNotFoundException) at java.io.FileOutputStream/open0 (FileOutputStream.java:-2).
 /tmp/outside.txt (Operation not permitted)
 ```
+
+On Linux the reason in the last line is different, because there the file and its directory do not exist for the code.
 
 How much it may do without asking is up to you:
 
