@@ -467,8 +467,12 @@
   (reset! offered nil)
   (push! server)
   (let [[note] (reset-vals! notes nil)
-        [again?] (reset-vals! started true)]
-    (link/call! link :start (assoc interface :inline? (:inline? glass) :colors (glass/colors glass) :draft @draft :attachments @labels :note note :again? again?)))
+        [again?] (reset-vals! started true)
+        colors (glass/colors glass)]
+    (link/call! link :start (assoc interface :inline? (:inline? glass) :colors colors :draft @draft :attachments @labels :note note :again? again?))
+    ;; A slow terminal can answer while the interface opens and takes no messages yet.
+    (let [now (glass/colors glass)]
+      (when-not (= colors now) (link/tell! link :colors now))))
   (link/tell! link :size (glass/region glass))
   (locking peer (swap! peer #(when % (assoc % :ready? true))))
   (continue-lost! server)
