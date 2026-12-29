@@ -49,11 +49,17 @@
 (def ^:private ^:dynamic *cell*
   "The evaluation that this thread serves: whether the person :denied? a request,
   the images :attached, the :command that runs, :away? when no turn waits for it
-  any more, and the :clock that stops while the person is asked."
+  any more, the :clock that stops while the person is asked, and the :shown ID of
+  the cell on the screen."
   nil)
 
-(defn- new-cell []
-  {:denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
+(defn- tagged
+  "An event with the cell that it belongs to."
+  [event]
+  (if-let [id (:shown *cell*)] (assoc event :cell id) event))
+
+(defn- new-cell [shown]
+  {:shown shown :denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
 
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
@@ -99,9 +105,9 @@
 
 (defn- start-worker
   "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
-  [{:keys [settings operations attach!]} {:keys [paths dirs]}]
+  [{:keys [settings operations attach! event!]} {:keys [paths dirs]}]
   (let [{:keys [workspace read-only? executables git home]} settings]
-    (repl/start workspace {:operations operations :read-paths paths :event! (:event! settings)
+    (repl/start workspace {:operations operations :read-paths paths :event! #(event! (tagged %))
                            :read-only? read-only? :executables executables :git git :home home :dirs dirs
                            :image! #(attach! (media/prepare %))})))
 
@@ -226,7 +232,7 @@
   "Runs a form to its end, however long it takes. log gets its whole output."
   ([session code] (evaluate! session code (output/open)))
   ([{:keys [event! dirs settings] :as session} code log]
-   (binding [*cell* (or *cell* (new-cell))]
+   (binding [*cell* (or *cell* (new-cell nil))]
      (let [open @dirs
            running (volatile! nil)]
        (try
@@ -307,10 +313,10 @@
 
 (defn- run-cell!
   "Runs a cell. Returns its result, or what tells the model that it goes on."
-  [{:keys [background event!] :as session} code title ms]
+  [{:keys [background event!] :as session} shown code title ms]
   (let [id (jobs/new-id)
         log (output/open id)
-        cell (new-cell)
+        cell (new-cell shown)
         label (or title (clipped code))
         {:keys [value error] :as outcome}
         (binding [*cell* cell]
@@ -343,8 +349,8 @@
             (throw (ex-info (if (get-in session [:settings :interactive?]) "Cell declined."
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
-          (event! {:type :status :text "Evaluating"})
-          (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session code title ms))]
+          (event! {:type :status :text "Evaluating" :cell id})
+          (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
             (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
             (let [context (background session (some-> (:memory session) memory/late!))]
               (cond-> result context (assoc :context context))))))
@@ -764,7 +770,7 @@
                                       (permissions/typed-url? (cons pending (keep #(when (= "user" (:role %)) (:content %)) messages)) GET))))
             ;; The screen shows the cell that a turn waits for.
             cell-event! (fn [{:keys [type] :as event}]
-                          (when-not (and *cell* @(:away? *cell*) (#{:command :output :exit :host :status :sources} type)) (event! event)))
+                          (when-not (and *cell* @(:away? *cell*) (#{:command :output :exit :host :status :sources} type)) (event! (tagged event))))
             asking! (fn [ask]
                       (if-let [clock (:clock *cell*)]
                         (let [since (System/nanoTime)]

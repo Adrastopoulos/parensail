@@ -26,8 +26,18 @@
   [meter usage]
   (swap! meter (partial merge-with +) (assoc usage :requests 1 :reports 1)))
 
-(defn- switch [activity phase now]
-  (cond-> (settle activity now) phase (assoc :phase phase :since now)))
+(defn- switch
+  "Applies f to the operations that run, of which the last one gets the time."
+  [activity f now]
+  (let [activity (update (settle activity now) :running f)
+        phase (peek (:running activity))]
+    (cond-> activity phase (assoc :phase phase :since now))))
+
+(defn- without
+  "Operations can overlap, so the one that ends need not be the last."
+  [phase running]
+  (let [at (.lastIndexOf ^java.util.List running phase)]
+    (into (subvec running 0 at) (subvec running (inc at)))))
 
 (defn during
   "Instrument one operation in the session's serial work lane. Keep monotonic
@@ -35,7 +45,7 @@
   [meter phase f]
   (if-not meter
     (f)
-    (let [[before] (swap-vals! meter #(-> % (switch phase (System/nanoTime))
-                                          (update (counters phase) (fnil inc 0))))]
-      (try (f)
-           (finally (swap! meter switch (:phase before) (System/nanoTime)))))))
+    (do (swap! meter #(-> % (switch (fn [running] (conj (or running []) phase)) (System/nanoTime))
+                          (update (counters phase) (fnil inc 0))))
+        (try (f)
+             (finally (swap! meter switch (partial without phase) (System/nanoTime)))))))

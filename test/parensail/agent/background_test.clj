@@ -155,6 +155,25 @@
                        (take-while some?))]
         (is (str/includes? (str/join (map :out pages)) "\n49999\n50000\n50001\n"))))))
 
+(deftest reads-of-one-answer-run-together-and-writes-keep-their-order
+  (let [events (atom [])
+        meet (fn [mine other] {:reads true :wait 30000 :title mine
+                               :code (str "(spit " (pr-str mine) " \"\") " (until other) " " (pr-str mine))})]
+    (with-session {:event! #(swap! events conj (select-keys % [:type :id :cell]))}
+      ;; Each of the first two ends only if the other one has started.
+      [(cells {:code "(spit \"order\" \"1\" :append true)"}
+              (meet "a" "b") (meet "b" "a")
+              {:code "(spit \"order\" \"2\" :append true)"} {:code "(slurp \"order\")"})
+       (reply "Done.")]
+      (fn [{:keys [s requests]}]
+        (is (not= :late (deref (future (session/prompt! s "Compare")) 30000 :late)))
+        (is (= ["\"a\"" "\"b\"" "nil" "\"12\""]
+               (mapv :content (take-last 4 (get-in @requests [1 :body :messages])))))
+        (let [shown (map :id (filter #(= :cell (:type %)) @events))]
+          (is (= 5 (count (distinct shown)) (count (filter #(= :result (:type %)) @events))))
+          (is (every? (set shown) (keep :cell @events))))
+        (is (nil? (:phase @(:meter s))) "the clocks of calls that overlap have all stopped")))))
+
 (deftest a-message-sent-now-cuts-off-the-reply-and-both-stay-in-the-chat
   (let [message (atom nil)
         written (promise)
