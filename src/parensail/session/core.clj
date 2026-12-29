@@ -15,6 +15,7 @@
             [parensail.agent.guidance :as guidance]
             [parensail.agent.guidance.rules :as rules]
             [parensail.session.history :as history]
+            [parensail.session.ledger :as ledger]
             [parensail.workspace.home :as home]
             [parensail.workspace.host :as host]
             [parensail.image :as image]
@@ -536,6 +537,7 @@
         background (if kept (:background kept) (when (and (:background? settings) (not read-only?)) (jobs/open)))
         cancel-work! (fn [] (delegate/cancel! jobs) (when background (jobs/cancel! background false)))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
+        ledger (ledger/open store)
         id (or (:id previous) (:id store) (str (random-uuid)))
         snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage])
                      (or branch (:snapshot store)))
@@ -642,7 +644,7 @@
                          (and (not read-only?) agents connection)
                          (into (delegate/operations (assoc broker :operations-in inspect-in :model-now #(:model @state)) jobs)))
             operations (cond-> operations memory (into (memory/operations memory)))
-            session {:id id :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :ledger ledger :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom nil))
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker

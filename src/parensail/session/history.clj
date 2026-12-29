@@ -291,6 +291,7 @@
         ;; Nothing lists a session without a save, so nothing can wait for this lock.
         ;; Other lock files must stay: a new file would not conflict with a held lock.
         (when (zero? (:end @saved))
+          (run! #(io/delete-file % true) (reverse (file-seq (io/file (.getParentFile path) (str id ".ledger")))))
           (io/delete-file path true)
           (io/delete-file lock-path true))
         (.close file)
@@ -436,20 +437,29 @@
   ^File [{:keys [^File path]}]
   (io/file (.getParentFile path) "images"))
 
+(defn write-private!
+  "Writes a file of only this user, in place of an earlier one. A crash cannot
+  leave part of it there."
+  [^File dir name ^bytes data]
+  (private-directory! dir)
+  (let [permissions (PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-------"))
+        temp (Files/createTempFile (.toPath dir) ".new-" ".tmp" (into-array FileAttribute [permissions]))]
+    (try (Files/write temp data (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/SYNC]))
+         (Files/move temp (.toPath (io/file dir name)) (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))
+         (finally (Files/deleteIfExists temp)))))
+
 (defn save-image!
-  "Writes data once under its SHA-256. A crash cannot leave part of it there."
+  "Writes data once under its SHA-256."
   [^File dir id ^bytes data]
-  (let [path (.toPath (io/file dir id))]
-    (when-not (Files/exists path no-follow)
-      (try
-        (private-directory! dir)
-        (let [permissions (PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-------"))
-              temp (Files/createTempFile (.toPath dir) ".image-" ".tmp" (into-array FileAttribute [permissions]))]
-          (try (Files/write temp data (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/SYNC]))
-               (Files/move temp path (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))
-               (finally (Files/deleteIfExists temp))))
-        (catch IOException e
-          (throw (ex-info (str "Unable to save an image: " e) {:storage true} e)))))))
+  (when-not (Files/exists (.toPath (io/file dir id)) no-follow)
+    (try (write-private! dir id data)
+         (catch IOException e
+           (throw (ex-info (str "Unable to save an image: " e) {:storage true} e))))))
+
+(defn ledger-directory
+  "Where a session keeps what it has accepted and not finished yet."
+  ^File [{:keys [^File path id]}]
+  (io/file (.getParentFile path) (str id ".ledger")))
 
 (defn fork-state
   "Copy only what could be recovered from a journal in the same workspace.
