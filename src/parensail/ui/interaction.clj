@@ -161,7 +161,7 @@
                        (catch InterruptedException _))))
         client (events ui verbose)]
     (when trace (reset! (:trace client) trace))
-    (assoc client :runner executor :forms (one-at-a-time) :form (atom nil) :ticker ticker :active (atom {:generation 0}))))
+    (assoc client :runner executor :forms (one-at-a-time) :form (atom nil) :asides (atom #{}) :ticker ticker :active (atom {:generation 0}))))
 
 (defn- withdraw-for-correction!
   "A correction never authorizes a request. It ends one that is still open."
@@ -205,12 +205,26 @@
                        (term/refresh! ui)))))
     done))
 
+(defn beside!
+  "Runs f beside the agent, the forms and other such work, until it ends or the
+  person stops all work."
+  [{:keys [ui asides]} f]
+  (let [run (bound-fn []
+              (try (f)
+                   (catch InterruptedException _ (term/note! ui "Side question stopped."))
+                   (catch clojure.lang.ExceptionInfo e (term/error! ui (str "Side question: " (ex-message e))))
+                   (finally (swap! asides disj (Thread/currentThread)))))
+        thread (.unstarted (Thread/ofVirtual) ^Runnable run)]
+    (swap! asides conj thread)
+    (.start thread)))
+
 (defn settle-forms!
   "Waits for the forms that the person has typed so far."
   [{:keys [^ThreadPoolExecutor forms]}]
   (.get (.submit forms ^Runnable (fn []))))
 
-(defn stop! [{:keys [^ThreadPoolExecutor runner active form]}]
+(defn stop! [{:keys [^ThreadPoolExecutor runner active form asides]}]
+  (run! #(.interrupt ^Thread %) @asides)
   ;; (stop) is a form too, and must not interrupt itself.
   (when-let [^Thread thread @form]
     (when-not (identical? thread (Thread/currentThread)) (.interrupt thread)))

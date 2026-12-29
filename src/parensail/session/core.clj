@@ -374,6 +374,22 @@
        (throw (ex-info "An image in this prompt is not part of the conversation. Attach it again." {}))))
    (within! budget #(turn! session prompt budget))))
 
+(defn aside!
+  "Answers a question beside the conversation, also during a turn. Neither the
+  question nor the answer becomes part of it."
+  [{:keys [state images aside]} question]
+  (when-not (and (string? question) (not (str/blank? question)))
+    (throw (ex-info "Ask a question, such as (btw \"Where is the retry code?\")." {})))
+  (when-not aside (throw (ex-info "A side question needs a model." {})))
+  (let [{:keys [messages pending pending-images model effort running-effort]} @state]
+    (aside {:task question :model model :effort effort
+            :history (cond-> (vec messages)
+                       pending (conj (cond-> {:role "user" :content pending} (seq pending-images) (assoc :images pending-images))))
+            :prepare #(media/resolve-images images (mapv attachment/expand %))
+            :note (str "The last message is a side question. Answer only that, briefly, from the conversation and the workspace."
+                       " You can only read. Do not continue the other work."
+                       (when running-effort " That work is still running, so a step that says it was interrupted has only not finished."))})))
+
 (defn wake!
   "Runs on the regular turn lane. Only this session's uncollected jobs can wake it."
   [{:keys [background event!] :as session} id]
@@ -631,6 +647,7 @@
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker
                      :jobs jobs :background background :cancel-work! cancel-work! :navigation navigation
+                     :aside (when connection (partial delegate/aside (assoc broker :operations-in inspect-in)))
                      :operations operations :event! event! :authorize! authorize! :denied? denied?
                      :images images :attached attached :attach! attach!
                      :web-results sources

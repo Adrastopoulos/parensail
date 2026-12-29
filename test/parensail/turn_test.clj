@@ -153,3 +153,25 @@
               (is (not (.exists (io/file ws "file"))))
               (is (nil? (:pending @(:state s))))
               (is (= "op0" (:tool_call_id (last (:messages @(:state s)))))))))
+
+(deftest a-side-question-knows-the-running-turn-but-never-becomes-part-of-it
+  (run-task [(response (tool 0 "(do (println \"fact\" 4711) (spit \"step\" \"x\"))"))
+             (response (tool 0 "(while (not (.exists (io/file \"go\"))) (Thread/sleep 10))"))
+             (response (tool 0 "(spit \"changed\" \"x\")"))
+             (response)
+             (response)] {:commands true :full true}
+            (fn [s ws requests]
+              (let [turn (future (session/prompt! s "Main work"))]
+                (while (< (count @requests) 2) (Thread/sleep 10))
+                (is (= "finished" (session/aside! s "On the side?")))
+                (is (not (realized? turn)))
+                (spit (io/file ws "go") "x")
+                @turn
+                (let [[_ _ side _ main] (map #(pr-str (get-in % [:body :messages])) @requests)]
+                  (is (str/includes? side "Main work"))
+                  (is (str/includes? side "fact 4711"))
+                  (is (not (.exists (io/file ws "changed"))) "A side question can only read.")
+                  (is (not (str/includes? main "On the side?")))
+                  (is (not (str/includes? (pr-str (:messages @(:state s))) "On the side?"))))
+                (is (thrown? clojure.lang.ExceptionInfo (session/aside! s "  ")))
+                (is (= 5 (count @requests)))))))

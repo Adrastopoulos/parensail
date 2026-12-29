@@ -117,3 +117,17 @@
             (is (= "low" (get-in reopened [:snapshot :effort])))
             (is (= "new" (get-in reopened [:snapshot :model]))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest work-beside-a-turn-ends-with-it-only-when-the-person-stops-everything
+  (with-open [ui (interface)]
+    (let [app (interaction/begin ui {})
+          started (promise) stopped (promise)]
+      (try
+        (interaction/beside! app #(try (deliver started true) (Thread/sleep 60000)
+                                       (catch InterruptedException e (deliver stopped true) (throw e))))
+        (is (true? (deref started 5000 :timeout)))
+        (is (true? (deref (interaction/form! app (constantly nil)) 5000 :timeout)))
+        (is (not (realized? stopped)))
+        (interaction/stop! app)
+        (is (true? (deref stopped 5000 :timeout)))
+        (finally (interaction/close! app))))))
