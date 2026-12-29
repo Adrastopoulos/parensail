@@ -104,12 +104,12 @@
     (fn [root project]
       ;; An empty directory is the only one that a redirected removal could delete.
       (let [outside (doto (io/file root "outside") .mkdir)
-            {:keys [exit out]}
+            {:keys [out]}
             (host/project {:workspace project} "sh" "-c"
-                          "printf '%s' \"$HOME\"; rmdir \"$HOME\" && ln -s \"$1\" \"$HOME\"" "sh" (str outside))]
-        (is (zero? exit))
+                          "echo \"$HOME\"; rmdir \"$HOME\" && ln -s \"$1\" \"$HOME\"" "sh" (str outside))]
+        ;; A system can also refuse to replace the home.
         (is (.isDirectory outside))
-        (is (Files/notExists (.toPath (io/file out)) (into-array [LinkOption/NOFOLLOW_LINKS])))))))
+        (is (Files/notExists (.toPath (io/file (first (str/split-lines out)))) (into-array [LinkOption/NOFOLLOW_LINKS])))))))
 
 (deftest an-inspection-reads-the-workspace-but-not-libraries-and-cannot-write-anywhere
   (with-project

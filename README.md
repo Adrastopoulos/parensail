@@ -16,7 +16,7 @@ It also has saved chats, side questions, background jobs, helper agents, web sea
 
 ## Install
 
-Parensail runs on macOS. It needs JDK 25 or newer and the [Clojure CLI](https://clojure.org/guides/install_clojure).
+Parensail runs on macOS and Linux (Ubuntu 24.04 or newer, Debian 13 or newer). It needs JDK 25 or newer and the [Clojure CLI](https://clojure.org/guides/install_clojure).
 
 ```sh
 git clone https://github.com/gabeql/parensail

@@ -1,16 +1,20 @@
 (ns parensail.platform
   "What depends on the operating system. Each system has one namespace with the
   same functions. The rest of the application calls only this one."
-  (:require [parensail.platform.macos :as macos])
+  (:require [parensail.platform.linux :as linux]
+            [parensail.platform.macos :as macos])
   (:import [java.lang ProcessHandle]))
 
-(def ^:private system macos/functions)
+(def ^:private system
+  (if (= "Linux" (System/getProperty "os.name")) linux/functions macos/functions))
 
 (defn confined
   "The command line that runs :argv under these limits. Paths are canonical.
   :root             the workspace, readable, and writable unless :read-only?
+  :cwd              the directory to start in
   :scratch          a writable directory, or nil
-  :write            more writable directories and files
+  :write            more writable directories
+  :replace          files that can be written, created and replaced
   :read             readable directories, with all that is in them, and files
   :executables      readable files, never directories
   :jdk              the Java installation, readable
@@ -18,12 +22,14 @@
   :protect-git?     no Git configuration, hook or new .git can be written anywhere
   :pipe             a named pipe in a readable directory that can be written to, or nil
   :project-runtime? the public configuration that installed runtimes read at their start
-  There is no network and no socket of another program. Installed programs are readable. Any other file is missing."
+  There is no network and no socket of another program. Installed programs are
+  readable. Any other file is missing."
   [limits]
   ((:confined system) limits))
 
 (defn program
-  "The process that :argv of confined became, when the system starts others around it."
+  "The process that :argv of confined became, also when the system starts others
+  around it. nil while it starts."
   ^ProcessHandle [^Process proc]
   ((:program system) proc))
 

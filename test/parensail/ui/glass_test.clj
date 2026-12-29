@@ -159,7 +159,8 @@
       (read! "one")
       (glass/leave! glass)
       (let [before (sent)]
-        (is (str/ends-with? before "\033[?1049l"))
+        ;; Some terminal descriptions also restore the title.
+        (is (re-find #"\033\[\?1049l(\033\[23;0;0t)?\z" before))
         (is (< (str/last-index-of before "\033[?1002h") (str/last-index-of before "\033[?1002l")))
         (is (= 1 (count (re-seq #"\033\[\?1007s\033\[\?1007l" before)) (count (re-seq #"\033\[\?1007h\033\[\?1007r" before))))
         (screen/append! (:screen ui) :styled "late output")

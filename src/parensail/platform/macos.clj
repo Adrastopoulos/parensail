@@ -28,10 +28,10 @@
 (defn- allow [access kind name]
   (format "\n(allow %s (%s (param \"%s\")))" access kind name))
 
-(defn- confined [{:keys [root read-only? scratch write read executables jdk protected protect-git? pipe project-runtime? argv]}]
+(defn- confined [{:keys [root read-only? scratch write replace read executables jdk protected protect-git? pipe project-runtime? argv]}]
   (let [reads (numbered "READ" read)
         programs (numbered "PROGRAM" executables)
-        writes (numbered "WRITE" write)
+        writes (numbered "WRITE" (concat write replace))
         denials (numbered "GIT" protected)
         profile (str rules
                      (str/join (for [[name path] reads]

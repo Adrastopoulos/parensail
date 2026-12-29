@@ -5,7 +5,10 @@
             [clojure.test :refer [deftest is]]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox])
-  (:import [java.nio.file Files LinkOption Path]
+  (:import [java.lang ProcessHandle]
+           [java.net InetAddress ServerSocket StandardProtocolFamily UnixDomainSocketAddress]
+           [java.nio.channels ServerSocketChannel]
+           [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute]))
 
 (defn- link! [link target]
@@ -70,7 +73,9 @@
             home (System/getProperty "user.home")]
         (.mkdirs workspace)
         (link! (io/file workspace "home") home)
-        (doseq [path ["/" "~" "~/" "~/.." home "/Users" "/System/Volumes/Data/Users" "/usr" "home" "." ".."]]
+        (doseq [path (into ["/" "~" "~/" "~/.." home "/usr" "home" "." ".."]
+                           ;; One directory with two names on macOS.
+                           (filter #(.exists (io/file %))) ["/Users" "/System/Volumes/Data/Users"])]
           (is (thrown-with-msg? Exception #"too broad" (sandbox/read-path workspace path)) path))
         (is (thrown-with-msg? Exception #"does not exist" (sandbox/read-path workspace "missing")))
         (is (thrown-with-msg? Exception #"not a regular file" (sandbox/read-path workspace "/dev/null")))))))
@@ -143,6 +148,19 @@
                            "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
             (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
+
+(deftest a-cell-reaches-no-other-program
+  (with-directory
+    (fn [root]
+      (let [address (str (io/file root "s"))]
+        (with-open [web (ServerSocket. 0 5 (InetAddress/getLoopbackAddress))
+                    local (.bind (ServerSocketChannel/open StandardProtocolFamily/UNIX) (UnixDomainSocketAddress/of address))
+                    worker (repl/start root {})]
+          (is (.isOpen local))
+          (doseq [form [(format "(java.net.Socket. \"127.0.0.1\" %d)" (.getLocalPort web))
+                        (format "(java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of %s))" (pr-str address))]]
+            (is (denied? (repl/evaluate worker form)) form))
+          (is (not= "0" (repl/evaluate worker (format "(:exit (sh \"kill\" \"-0\" \"%d\"))" (.pid (ProcessHandle/current)))))))))))
 
 (deftest java-can-list-its-open-descriptors-so-that-a-command-starts-fast
   ;; Without the list it closes a million possible ones before each command.

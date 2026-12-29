@@ -7,7 +7,8 @@
            [java.lang ProcessBuilder$Redirect ProcessHandle]
            [java.nio.file Files LinkOption Path]
            [java.nio.file.attribute FileAttribute]
-           [java.util.concurrent TimeUnit]))
+           [java.util.concurrent TimeUnit]
+           [java.util.stream Stream]))
 
 (defn- end-descendants! [^ProcessHandle proc]
   (with-open [children (.descendants proc)]
@@ -18,7 +19,7 @@
   children in keep, by the process IDs that the program sees, with all that
   these started."
   [proc keep]
-  (with-open [children (.children (platform/program proc))]
+  (with-open [children (or (some-> (platform/program proc) .children) (Stream/empty))]
     (doseq [^ProcessHandle child (iterator-seq (.iterator children)) :when (not (contains? keep (platform/inner-id child)))]
       (with-open [started (.descendants child)]
         ;; Parents first. A shell whose command ends would go on with its next one.
@@ -47,13 +48,14 @@
                     (.redirectError ProcessBuilder$Redirect/DISCARD)
                     (.redirectOutput ProcessBuilder$Redirect/DISCARD))
           proc (.start builder)]
-      (if (-> (.onExit proc) (.completeOnTimeout nil 10 TimeUnit/SECONDS) .join)
-        (zero? (.exitValue proc))
-        (do (.destroyForcibly proc) false)))
-    (catch IOException _ false)))
+      (when-not (-> (.onExit proc) (.completeOnTimeout nil 10 TimeUnit/SECONDS) .join)
+        (.destroyForcibly proc)))
+    (catch IOException _ nil)))
 
 (defn- remove-scratch! [path]
-  (or (remove-empty! path) (remove-contents! path)))
+  ;; The directory itself can be a mount of the sandbox, which only the host can remove.
+  (or (remove-empty! path)
+      (do (remove-contents! path) (remove-empty! path))))
 
 (defonce ^:private owned
   (delay

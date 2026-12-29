@@ -8,6 +8,7 @@ root, texts, cancelled = os.getcwd(), {}, 0
 encoding = "utf-8" if "utf-8" in modes else "utf-16"
 indexing = "slow" in modes or "endless" in modes
 lock = threading.Lock()
+RUN = os.urandom(8).hex()
 
 
 def send(message):
@@ -58,7 +59,7 @@ def answer(method, params):
     if method == "workspace/symbol":
         first = sorted(texts)[0]
         return [{"name": name, "kind": 12, "location": location(first, 0, 0, 1)}
-                for name in ("pid-%d" % os.getpid(), "cancelled-%d" % cancelled)]
+                for name in ("run-" + RUN, "cancelled-%d" % cancelled)]
     if method == "textDocument/documentSymbol":
         return []
     name, position = path(params["textDocument"]["uri"]), params["position"]
