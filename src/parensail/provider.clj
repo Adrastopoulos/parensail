@@ -121,6 +121,17 @@
 (defn- header [^HttpResponse response name]
   (.orElse (.firstValue (.headers response) name) nil))
 
+(defn- too-long
+  "What an endpoint tells about a request that does not fit in the window of its model:
+  its :tokens and the :window, if it names them. Nil for any other failure."
+  [status body]
+  (let [error (error-of body)
+        {:keys [code message]} (when (map? error) error)
+        [_ tokens window] (re-find #"prompt is too long: (\d+) tokens > (\d+) maximum" (str message))]
+    (cond
+      tokens {:tokens (parse-long tokens) :window (parse-long window)}
+      (or (= 413 status) (#{"context_too_large" "context_length_exceeded"} code)) {})))
+
 (defn- transient-status? [status]
   (or (contains? #{408 409 429} status) (<= 500 status 599)))
 
@@ -147,6 +158,7 @@
                   "true" true
                   "false" false
                   (and (transient-status? status) (not (no-credit? status body))))
+     :too-long (too-long status body)
      :retry-after (asked-wait response)}))
 
 (defn- refusal-summary [status body]
@@ -276,7 +288,8 @@
                           {:keys [code type]} (when (map? error) error)]
                       (fail connection "Provider reported a stream error" event
                             ;; Some gateways put the status of the model's own provider in the code.
-                            {:transient (boolean (or (transient-codes code) (transient-codes type)
+                            {:too-long (too-long nil event)
+                             :transient (boolean (or (transient-codes code) (transient-codes type)
                                                      (and (int? code) (transient-status? code))))})))
                   event))))))
 
@@ -464,15 +477,21 @@
 
 (defn completer
   "The :complete function of an agent loop, for one connection and model. It keeps
-  the size of its last request in the atom :measured, for `context/capacity`."
+  the size of its last request in the atom :measured, for `context/capacity`, also of
+  one that the provider refused as too long."
   [{:keys [meter model measured observe] :as request}]
   (fn [tool messages]
     (let [size (delay (context/size messages))
           observe (fn [{:keys [type input] :as event}]
                     (when (and measured (= :usage type) (pos-int? input))
-                      (reset! measured {:model model :chars @size :tokens input}))
+                      (swap! measured #(cond-> {:model model :chars @size :tokens input}
+                                         (and (= model (:model %)) (:window %)) (assoc :window (:window %)))))
                     (when observe
                       (observe (if-let [cost (when (= :usage type) (prices/cost model event))]
                                  (assoc event :cost cost :priced 1)
                                  event))))]
-      (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages)))))
+      (try (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages))
+           (catch ExceptionInfo e
+             (when-let [refused (when measured (:too-long (ex-data e)))]
+               (reset! measured (merge {:model model :chars @size} (or (not-empty refused) {:refused? true}))))
+             (throw e))))))
