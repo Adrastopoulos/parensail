@@ -8,17 +8,17 @@
     (cond-> {:id id :agent model :task task :writes (boolean write?) :state state :step (or requests 0)}
       doing (assoc :doing doing) question (assoc :question question))))
 
-(defn- line [{:keys [id label state outcome exit agent task writes step doing question]}]
+(defn- line [{:keys [id label state exit agent task writes step doing question]}]
   (if agent
     (str id "  " (case state
                    :running (str "step " step (when doing (str " · " doing)))
                    :asking (str "asks: " question)
                    (name state))
          "  " (if writes "writes" "reads") "  " agent "\n    " (first (str/split-lines task)))
-    (str id "  " (name (or outcome state)) (when exit (str " (exit " exit ")")) "  " label)))
+    (str id "  " (name state) (when exit (str " (exit " exit ")")) "  " label)))
 
 (def command
-  {:repl? true :args "[id [offset]]" :help "Show agents, commands and watches, or the output of one job. (stop-job \"id\") stops it"
+  {:repl? true :args "[id [offset]]" :help "Show agents and commands, or the output of one job. (stop-job \"id\") stops it"
    :run (fn ;; The rows of agents tell more than their entries in the table of jobs.
           ([_] (into (vec (agents)) (remove #(= :agent (:kind %))) (client/call! :jobs)))
           ([_ id] (client/call! :job-result id nil))
