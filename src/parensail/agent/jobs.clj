@@ -8,6 +8,7 @@
             [parensail.workspace.host :as host]
             [parensail.workspace.output :as output]
             [parensail.security.permissions :as permissions]
+            [parensail.security.policy :as policy]
             [parensail.workspace.pull :as pull]))
 
 (def ^:private entry-limit 64)
@@ -66,6 +67,11 @@
   "How many entries have not ended."
   [jobs]
   (count (filter #(= :running (:state %)) (vals (:entries @jobs)))))
+
+(defn fleeting
+  "How many of these end with this process. A watch starts again in the next one."
+  [jobs]
+  (count (filter #(and (= :running (:state %)) (not (:again %))) (vals (:entries @jobs)))))
 
 (defn- entry! [jobs id]
   (or (get-in @jobs [:entries id]) (throw (ex-info "Unknown job. See (job/list)." {}))))
@@ -242,7 +248,7 @@
 (defn- run-job [run]
   (try
     (let [{:keys [exit outcome out err]} (run)]
-      (cond-> {:state (if (or (and exit (not (zero? exit))) (#{:checks-failed :conflict :left-queue} outcome)) :failed :finished)}
+      (cond-> {:state (if (or (and exit (not (zero? exit))) (and outcome (not= :merged outcome))) :failed :finished)}
         exit (assoc :exit exit) outcome (assoc :outcome outcome) out (assoc :out out) (not (str/blank? err)) (assoc :errors err)))
     (catch InterruptedException _ {:state :stopped})
     (catch Exception e {:state :failed :errors (or (ex-message e) "Job failed.")})))
@@ -250,7 +256,7 @@
 (defn start!
   "Starts a job. prepare asks for permission on the calling thread, and returns the
   function that runs in the background, with a function that takes progress."
-  [{:keys [background event! wake?]} {:keys [kind label watch] :as entry} prepare]
+  [{:keys [background event! wake?]} {:keys [kind label watch quiet?] :as entry} prepare]
   (when permissions/*unattended*
     (throw (ex-info "Background work cannot outlive a timed turn. Run the command directly." {})))
   (let [{:keys [generation entries]} @background]
@@ -261,9 +267,9 @@
           (let [run (prepare)
                 id (or (:id entry) (new-id))
                 progress (volatile! nil)
-                quiet? (not (and wake? (wake?)))
+                quiet? (if (some? quiet?) quiet? (not (and wake? (wake?))))
                 thread (.unstarted (Thread/ofVirtual) #(end! background id (run-job (fn [] (run (fn [text] (vreset! progress text))))) quiet?))
-                entry (assoc entry :id id :kind (or kind :command) :label label :progress progress :stop! #(do (.interrupt thread) (.join thread)))]
+                entry (assoc entry :id id :kind (or kind :command) :label label :quiet? quiet? :progress progress :stop! #(do (.interrupt thread) (.join thread)))]
             ;; Stop can race a permission question. Do not start a process after
             ;; stop, or let it finish before it can be found by its caller.
             (locking background
@@ -313,6 +319,28 @@
                 ;; The log has both streams in their order.
                 (fn [progress!] (select-keys (run progress!) [:exit :err])))))))
 
+(defn- start-watch!
+  "again is plain data, from which a later process can start the same watch."
+  [{:keys [background workspace] :as session} {:keys [id] :as entry} {:keys [repo number since] :as again} permit!]
+  (let [{:keys [ref] :as target} (pull/target repo number)
+        id (or id (new-id))
+        warn! (fn [text] (when-not (get-in @background [:entries id :quiet?]) (tell! background {:id id :text text})))]
+    (start! session (assoc entry :id id :kind :watch :label (str "Watch " ref) :watch (str/lower-case ref) :again again)
+            (fn []
+              (permit! ref)
+              (fn [progress!] (pull/watch! workspace (assoc target :since since :seen? (some? (:id entry))) {:progress! progress! :warn! warn!}))))))
+
+(defn watch-again!
+  "Takes up a watch of an earlier process of this chat. Returns whether that is
+  allowed here. The person agreed to it then, and it only reads."
+  [{:keys [commands command-policy workspace wakes?] :as session} id {:keys [again quiet?]}]
+  (try
+    (when (and wakes? commands)
+      (start-watch! session {:id id :quiet? (boolean quiet?)} again
+                    (fn [_] (policy/command! command-policy workspace ["gh" "api" "graphql"])))
+      true)
+    (catch clojure.lang.ExceptionInfo _ false)))
+
 (defn- result-operation [background]
   {"job/result" {:usage (str "(job/result id) state, :exit, start and end of :out, and what went to :err."
                              " (job/result id offset) a page of :out from there; pass :next for more")
@@ -333,10 +361,7 @@
     (and wakes? commands)
     (assoc "job/watch-pr"
            {:usage (str "(job/watch-pr \"owner/repo\" number) watches with gh. Returns :id and wakes you on merge, close,"
-                        " a failed required check, queue exit or a conflict after repair. Do not poll.")
+                        " a failed required check, queue exit or a conflict after repair. Do not poll. It goes on after a crash or restart.")
             :invoke (fn [repo number]
-                      (let [{:keys [ref] :as target} (pull/target repo number)]
-                        (start! session {:kind :watch :label (str "Watch " ref) :watch (str/lower-case ref)}
-                                (fn []
-                                  (host/approve! approve {:watch-pr ref :cwd workspace})
-                                  (partial pull/watch! workspace target)))))})))
+                      (start-watch! session nil {:repo repo :number number :since (System/currentTimeMillis)}
+                                    #(host/approve! approve {:watch-pr % :cwd workspace})))})))
