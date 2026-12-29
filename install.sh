@@ -5,7 +5,6 @@
 set -eu
 
 cd "$(dirname "$0")"
-source=$(pwd -P)
 root=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
 bin=$HOME/.local/bin
 app=$root/app
@@ -41,73 +40,22 @@ fi
 # The sandbox mounts only this store of libraries, apart from Maven settings and
 # the user's other caches.
 mkdir -p "$root/deps" "$root/versions" "$bin"
-# HotSpot accepts a cache only for the exact paths of its training, so build in
-# the final place.
 version=$(mktemp -d "$(cd "$root/versions" && pwd -P)/$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
-trial=$(mktemp -d)
-finish() {
-    if [ ! "$version" -ef "$app" ]; then rm -rf -- "$version"; fi
-    rm -rf -- "$trial"
-}
-trap finish EXIT
+trap 'if [ ! "$version" -ef "$app" ]; then rm -rf -- "$version"; fi' EXIT
 trap 'exit 1' HUP INT TERM
 
-# Bind the source commit to this build. An export has no commit, and must not
-# report the commit of a repository around it.
-checkout() { git --no-optional-locks --git-dir=.git --work-tree=. "$@" 2>/dev/null; }
-if commit=$(checkout rev-parse --verify HEAD) &&
-    changes=$(checkout status --porcelain --untracked-files=all -- deps.edn src bin install install.sh); then
-    revision="\"$commit${changes:+-dirty}\""
-else
-    revision=nil
-fi
-
-cp -R src "$version/"
 if [ -d "$app/.cpcache" ] && cmp -s deps.edn "$app/deps.edn"; then
     # The same libraries need no new search. Keep the times, which show that.
     cp -Rp "$app/deps.edn" "$app/.cpcache" "$version/"
-    resolved=yes
 else
-    cp deps.edn "$version/"
-    resolved=
+    # Project checks also need the test runner.
+    printf '"-Duser.home=%s"\n' "$root/deps" > "$version/clojure.jvm"
+    CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @$version/clojure.jvm" clojure -Srepro -P -M:test
 fi
-mkdir -p "$version/bin" "$version/classes/parensail"
-install -m 755 bin/parensail "$version/bin/parensail"
-printf '{:revision %s :built-at "%s"}\n' "$revision" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    > "$version/classes/parensail/build.edn"
-
-# Installed clients may be launched by an editor without the shell PATH, so
-# keep where Clojure is.
-cli=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")
-cd "$version"
-printf '"-Duser.home=%s"\n' "$root/deps" > clojure.jvm
-CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @clojure.jvm"
-export CLJ_JVM_OPTS
-if [ -z "$resolved" ]; then clojure -Srepro -P -M:test; fi
-clojure -Srepro -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 -J-Dclojure.compile.path=classes \
-    "-J-Dparensail.clojure=$cli" -M:compile "$source/install/build.clj"
-rm -rf src classes clojure.jvm
-
-jdk=$(cat .jdk)
-run_trial() {
-    env -u PARENSAIL_CONFIG "XDG_STATE_HOME=$trial/state" "$jdk/bin/java" -XX:AOTCacheOutput=client.aot @trial.args \
-        "$source/install/trial.clj" "$version" "$trial" || return 1
-    for process in $(cat "$trial/processes"); do
-        tries=600
-        while kill -0 "$process" 2>/dev/null && [ "$tries" -gt 0 ]; do
-            sleep 0.1
-            tries=$((tries - 1))
-        done
-    done
-    ls client.aot worker.aot image.aot
-}
-if ! run_trial > "$trial/log" 2>&1; then
-    cat "$trial/log" >&2
-    echo 'Parensail was not installed, because the new release failed its trial chat.' >&2
+if ! sh install/build.sh "$version" "$root/deps"; then
+    echo 'Parensail was not installed.' >&2
     exit 1
 fi
-rm trial.args
-mv .jdk .parensail-install
 
 # An installation by an earlier installer is a directory, not a link.
 if [ ! -L "$app" ] && [ -d "$app" ]; then mv "$app" "$version.replaced"; fi

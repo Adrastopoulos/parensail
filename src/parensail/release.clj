@@ -33,7 +33,7 @@
 (defn- launch-files
   "What fixes the libraries, the options and the JDK of a process."
   [dir]
-  (mapv #(let [file (io/file dir %)] (when (.isFile file) (slurp file))) ["launch.args" ".parensail-install"]))
+  (mapv #(let [file (io/file dir %)] (when (.isFile file) (slurp file))) ["launch.args" ".parensail-install" "runtime/release"]))
 
 (defn- own-directory ^File [] (.getCanonicalFile (io/file (System/getProperty "user.dir"))))
 
@@ -61,18 +61,17 @@
   (with-open [channel (lock-file dir)]
     (some? (.tryLock channel))))
 
-(def ^:private unfinished-ms 3600000)
+(def ^:private settled-ms 3600000)
 
 (defn remove-unused!
   "Deletes the versions that no process runs, except the current one and the one
-  of this process. An installation can still be at work on an incomplete one."
+  of this process. An installation can still be at work on a new one."
   []
   (let [own (own-directory)
         keep? (conj (set (keys @held)) own (directory))]
     (doseq [^File dir (some-> (.getParentFile own) .listFiles)
             :when (and (= "versions" (.getName (.getParentFile dir))) (.isDirectory dir) (not (keep? dir))
-                       (or (.isFile (io/file dir ".parensail-install"))
-                           (< (.lastModified dir) (- (System/currentTimeMillis) unfinished-ms)))
+                       (< (.lastModified dir) (- (System/currentTimeMillis) settled-ms))
                        (unused? dir))]
       (run! #(io/delete-file % true) (reverse (file-seq dir))))))
 
@@ -150,12 +149,18 @@
     (.setContextClassLoader thread loader)
     (try (f) (finally (.setContextClassLoader thread before)))))
 
+(defonce ^:private launched-with
+  (select-keys (System/getProperties) ["java.class.path" "parensail.deps"]))
+
 (defn- run-from!
-  "Makes the processes that this one starts use the files of a version."
+  "Makes the processes that this one starts use the files of a version. A path of
+  the launch is relative if the version has that file itself."
   [dir]
   (hold! dir)
-  (let [[_ & libraries] (str/split (System/getProperty "java.class.path") (re-pattern File/pathSeparator))]
-    (System/setProperty "java.class.path" (str/join File/pathSeparator (cons (io/file dir "parensail.jar") libraries))))
+  (doseq [[property paths] launched-with]
+    (System/setProperty property (str/join File/pathSeparator
+                                           (map #(if (.isAbsolute (io/file %)) % (str (io/file dir %)))
+                                                (str/split paths (re-pattern File/pathSeparator))))))
   (doseq [kind ["worker" "image"]
           :let [property (str "parensail." kind "-cache")]
           :when (System/getProperty property)]

@@ -1,0 +1,84 @@
+name: Release
+# A tag v1.2.3 makes a draft of that release. A person publishes it, and only then
+# does the installer find it. A run by hand builds and checks without a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      matrix:
+        include:
+          - {platform: macos-arm64, system: macos-26}
+          - {platform: linux-x64, system: ubuntu-24.04}
+          - {platform: linux-arm64, system: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clojure
+      - name: Build
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          case $GITHUB_REF in refs/tags/v*) export PARENSAIL_VERSION="${GITHUB_REF_NAME#v}" ;; esac
+          mkdir -p dist build/parensail
+          sh install/build.sh --portable build/parensail
+          tar -czf "dist/parensail-$PLATFORM.tar.gz" -C build parensail
+          (cd dist && shasum -a 256 *.tar.gz > SHA256SUMS && ls -l)
+          du -sh build/parensail build/parensail/*
+      - name: Take Java, Clojure and Git away from this machine
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            sudo mkdir /private/away
+            for path in /Applications/Xcode*.app /Library/Developer/CommandLineTools /Library/Java/JavaVirtualMachines /opt/homebrew; do
+              if [ -e "$path" ]; then sudo mv "$path" /private/away/; fi
+            done
+            sudo xcode-select --reset || :
+          else
+            sudo apt-get remove -y -q git bubblewrap > /dev/null
+            sudo rm -f /usr/bin/java /usr/bin/javac
+          fi
+      - name: Install and use it as a new person
+        env:
+          RELEASES: file://${{ github.workspace }}/dist
+        run: sh test/install/new-person.sh "$RELEASES"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*.tar.gz
+          compression-level: 0
+          retention-days: 5
+
+  release:
+    name: Draft the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the checksums
+        run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Parensail ${GITHUB_REF_NAME#v}"

@@ -130,6 +130,21 @@
   []
   (or @found-tools (reset! found-tools (platform/developer-tools))))
 
+(defn- development-kit
+  "The canonical path of a complete JDK, or nil."
+  [home]
+  (when (and home (every? #(.isFile (io/file home %)) ["bin/javac" "lib/modules"])) (canonical home)))
+
+(def ^:private project-jdk
+  "The Java of the person's own programs. The one that runs this application can be
+  a part of a JDK that is only for it."
+  (delay (or (development-kit jdk)
+             (development-kit (System/getenv "JAVA_HOME"))
+             (some #(let [file (io/file % "javac")]
+                      (when (.isFile file) (development-kit (.getParentFile (.getParentFile (.getCanonicalFile file))))))
+                   (str/split (or (System/getenv "PATH") "") #":"))
+             (development-kit (platform/java-home)))))
+
 (defn- with-libraries
   "Access to the files that Clojure programs need, for the worker and project commands."
   [access]
@@ -163,13 +178,14 @@
                              (cons (protected-metadata (io/file root) private)
                                    (map #(protected-metadata (io/file %) (pointer (io/file %) ".git" "gitdir: ")) dirs))))
         readable (concat (:readable tools)
+                         (some-> @project-jdk list)
                          (:read linked)
                          (mapcat :read other)
                          (some-> (:read git) list)
                          (map second home)
                          read-paths)
         writable (vec (when-not read-only? (concat dirs (:write linked) (mapcat :write other))))
-        bins (concat [(str jdk "/bin")]
+        bins (concat (when-let [jdk @project-jdk] [(str jdk "/bin")])
                      (when cli [(str cli "/bin")])
                      (platform/program-directories (:directories tools))
                      (when scratch
@@ -187,7 +203,6 @@
     (doto (.environment builder)
       .clear
       (.put "HOME" (or scratch "/var/empty"))
-      (.put "JAVA_HOME" jdk)
       (.put "PATH" (str/join File/pathSeparator (distinct bins)))
       (.put "GIT_CONFIG_NOSYSTEM" "1")
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
@@ -197,6 +212,7 @@
       ;; look for a repository.
       (.put "GIT_DISCOVERY_ACROSS_FILESYSTEM" "1")
       (.put "LANG" (platform/locale)))
+    (when-let [jdk @project-jdk] (.put (.environment builder) "JAVA_HOME" jdk))
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
     (.putAll (.environment builder) (or (:env tools) {}))
     (.putAll (.environment builder) (or (:env git) {}))

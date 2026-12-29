@@ -10,7 +10,6 @@
             [parensail.main :as main]
             [parensail.platform :as platform]
             [parensail.protocol.acp]
-            [parensail.release :as release]
             [parensail.ui.glass :as glass]
             [parensail.workspace.process :as process])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
@@ -127,5 +126,4 @@
                 glass/connect connect]
     (main/-main "--config" (str config) "--provider" "trial" "--model" "trial"))
   (.stop server 0)
-  (release/remove-unused!)
   (spit (io/file home "processes") (str/join " " (map Process/.pid @ended))))
