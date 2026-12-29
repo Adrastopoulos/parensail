@@ -1,0 +1,35 @@
+#!/bin/sh
+# Checks the model of a turn in test/model with TLC, which it downloads once. Then takes
+# the limits out of the model. TLC must find a chat that hangs, or the check is blind.
+set -eu
+
+cd "$(dirname "$0")/../test/model"
+version=1.8.0
+sum=660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8
+cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/parensail
+jar=$cache/tla2tools-$version.jar
+if [ ! -f "$jar" ]; then
+    mkdir -p "$cache"
+    curl -fsSL --retry 3 "https://github.com/tlaplus/tlaplus/releases/download/v$version/tla2tools.jar" -o "$jar.$$"
+    if [ "$(shasum -a 256 "$jar.$$" | cut -d ' ' -f 1)" != "$sum" ]; then
+        rm "$jar.$$"
+        echo 'The download of TLC has another checksum than expected.' >&2
+        exit 1
+    fi
+    mv "$jar.$$" "$jar"
+fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+tlc() { java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE -metadir "$work/$1" -config "$1.cfg" Turn.tla > "$work/$1.log" 2>&1; }
+
+if ! tlc Turn; then cat "$work/Turn.log"; exit 1; fi
+grep '^[0-9]* states generated' "$work/Turn.log"
+code=0
+tlc Unlimited || code=$?
+# TLC ends with 13 when something that must happen does not.
+if [ $code != 13 ]; then
+    cat "$work/Unlimited.log"
+    echo 'Without the limits, TLC did not find the chat that hangs.' >&2
+    exit 1
+fi
+echo 'Without the limits, a chat can hang, as expected.'
