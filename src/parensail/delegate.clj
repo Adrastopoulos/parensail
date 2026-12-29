@@ -6,6 +6,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.agent :as agent]
+            [parensail.capacity :as capacity]
             [parensail.git :as git]
             [parensail.guidance.rules :as rules]
             [parensail.history :as history]
@@ -30,13 +31,17 @@
   "Runs one agent to its end. It has no way to ask anyone, so nothing outside
   its sandbox is available. Its loop runs in the core as released, so a live
   change to the main agent's loop cannot influence its reviewers."
-  [{:keys [connection guidance progress! rules]} {:keys [model effort task workspace operations read-only? note requests] :as options}]
+  [{:keys [connection guidance progress! rules] :as settings}
+   {:keys [model effort task workspace operations read-only? note requests] :as options}]
   (with-open [worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
     (let [due (rules/watcher rules)
+          measured (atom nil)
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    :on-request (fn [_] (progress! nil))
-                   :complete (provider/completer {:connection connection :model model :effort effort :emit (constantly nil)})
+                   :capacity (capacity/of settings model measured)
+                   :complete (provider/completer {:connection connection :model model :effort effort :measured measured
+                                                  :emit (constantly nil)})
                    :evaluate (fn [code title]
                                (when title (progress! title))
                                (or (:text (due code)) (repl/evaluate worker code)))}]

@@ -5,6 +5,7 @@
   (:refer-clojure :exclude [reset!])
   (:require [clojure.string :as str]
             [parensail.attachment :as attachment]
+            [parensail.context :as context]
             [parensail.image.store :as store]
             [parensail.introspection :as introspection]
             [parensail.link :as link]
@@ -110,6 +111,7 @@
                             (fail "The changed agent loop kept calling the model after it answered."))]))
            :cell (fn [code _] (swap! script update :evaluated (fnil conj []) code) "42")
            :on-request (constantly nil)
+           :capacity (constantly context/default-capacity)
            :checkpoint (fn [change]
                          (swap! script update :messages #(transfer/apply-change (or % []) change))
                          nil)}})
@@ -525,7 +527,7 @@
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))
 
-(defn- turn-calls [image {:keys [complete evaluate on-request checkpoint! known-image?]} transcript strict?]
+(defn- turn-calls [image {:keys [complete evaluate on-request capacity checkpoint! known-image?]} transcript strict?]
   {:complete (fn [tool packed]
                (spend! image)
                (let [reply (keep-native! image (complete tool (restore image known-image? (transfer/unpack packed))))]
@@ -534,6 +536,7 @@
                (when-not (and (string? code) (or (nil? title) (string? title))) (fail "Invalid cell."))
                (evaluate code title))
    :on-request (fn [projection] (when on-request (on-request projection)) nil)
+   :capacity (or capacity (constantly context/default-capacity))
    :checkpoint (fn [change]
                  (vswap! transcript transfer/apply-change change)
                  (checkpoint! (check-transcript! (restore image known-image? @transcript) strict?))
@@ -600,7 +603,7 @@
                         :revision (:revision loaded) :problem (:problem loaded)})
           :options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
-                                                  :checkpoint :checkpoint}]
+                                                  :capacity :capacity :checkpoint :checkpoint}]
                                    [op (forward active name)]))
                     :tells (assoc tells :defect
                                   (fn [text]
