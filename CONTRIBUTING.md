@@ -50,3 +50,15 @@ These rules apply to messages, help texts, docstrings, comments and commits.
 - Use the same word for the same thing.
 - An error says what failed and why, and then what to do.
 - Leave out decoration, praise and claims that the code does not show.
+
+## Release
+
+The last of the three numbers changes for repairs only and the middle one for something new or different; 1.0 comes when settings and hooks are a promise. Chats of every release open in all later ones, and `test/samples` guards that.
+
+1. Push a tag such as `v0.1.0`. No file has the number. The workflow [Release](.github/workflows/release.yml) builds each platform, uses the result on a machine without Java, Clojure and Git, and makes a draft.
+2. Write three to five plain sentences into the draft: what is new, and what is different for the person.
+3. Publish it with `gh release edit v0.1.0 --draft=false --latest`. From then on `site/install` finds it.
+
+To take back a bad release, mark the one before as the latest with `gh release edit v0.1.0 --latest`, or if there is none, turn it into a draft again with `gh release edit v0.1.0 --draft`. Installed copies stay as they are until the next release, so publish a repair soon.
+
+`bin/build DIRECTORY` builds the same for your own platform, with JDK 25 and its `jlink`.
