@@ -167,11 +167,11 @@
 
 (defn problem
   "Why this process cannot take a release, as :text, or nil. :restart? tells that a
-  new process can."
+  new process can, and :current? that this one has it."
   [running release]
   (cond
     (or (nil? running) (nil? release)) {:text "This process did not start from an installed release." :restart? true}
-    (= (:build running) (:build release)) {:text "This is the installed release already."}
+    (= (:build running) (:build release)) {:text "This is the installed release already." :current? true}
     (not= (:launch running) (:launch release)) {:text "The new release needs other libraries, options or another JDK." :restart? true}
     ;; The state of a namespace would stay behind under its old name.
     (not-every? (names @(:files release)) (filter find-ns (names @(:files running))))

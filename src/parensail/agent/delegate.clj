@@ -15,6 +15,7 @@
             [parensail.agent.loop :as agent]
             [parensail.agent.rights :as rights]
             [parensail.agent.worktree :as worktree]
+            [parensail.hooks :as hooks]
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
             [parensail.session.activity :as activity]
@@ -44,10 +45,11 @@
   "Runs one turn after history and returns its :messages, and the :context that the
   next turn needs to send the same start. The loop runs in the core as released, so
   a live change to the main agent's loop cannot influence its reviewers."
-  [{:keys [connection guidance rules meter] :as settings}
+  [{:keys [connection guidance rules hooks meter] :as settings}
    {:keys [model effort task workspace operations read-only? note requests history prepare context progress! checkpoint! steer! stop?]
     :or {history [] prepare identity progress! (constantly nil)} :as options}]
-  (with-open [^Closeable worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
+  (with-open [^Closeable worker (repl/start workspace (assoc (select-keys options [:read-only? :git :home :executables])
+                                                             :operations (hooks/around hooks (constantly true) operations)))]
     (let [due (rules/watcher rules)
           measured (atom (:measured context))
           held (atom context)
@@ -68,7 +70,11 @@
                    :steer! steer! :stop? stop?
                    :evaluate (fn [code title _]
                                (when title (progress! title))
-                               (or (:text (due code)) (repl/evaluate worker code)))}
+                               (or (:text (due code))
+                                   (let [[result notes] (hooks/cell hooks code #(repl/evaluate worker code))]
+                                     (cond (nil? notes) result
+                                           (string? result) (str result "\n\n" notes)
+                                           :else (update result :content str "\n\n" notes)))))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
                                              :job notes :capacity (capacity/of settings model measured)
                                              :complete (complete {:measured measured}) :summarize (complete nil)
