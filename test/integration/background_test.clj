@@ -69,6 +69,20 @@
       (session/prompt! s "How much?")
       (is (= "42" (sent requests 5))))))
 
+(deftest where-nobody-can-stop-a-cell-one-without-a-sign-of-work-ends-and-the-turn-goes-on
+  (with-session {:background? false}
+    [(cells {:code "(do (println \"before\") (Thread/sleep 600000))"})
+     (cells {:code "(sh \"sleep 600\")"})
+     (cells {:code "(do (dotimes [i 8] (println i) (Thread/sleep 500)) :counted)"})
+     (reply "Done.")]
+    (fn [{:keys [s requests]}]
+      (with-redefs [session/quiet-ms 2000]
+        (session/prompt! s "Work")
+        (is (re-find #"(?s)^Stopped: this cell showed no sign of work.*before" (sent requests 1)))
+        (is (re-find #"^Stopped: " (sent requests 2)))
+        (is (re-find #"(?s)7\n:counted" (sent requests 3)) "Output is a sign of work.")
+        (is (= "Done." (:content (peek (:messages @(:state s))))))))))
+
 (deftest a-step-whose-command-failed-is-not-shown-as-done
   (let [events (atom [])]
     (with-session {:event! #(swap! events conj %)}

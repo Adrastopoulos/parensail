@@ -228,8 +228,10 @@
   to its end without ms, and never while the person has a message for the turn. ms
   does not count the time that paused gives, in milliseconds or nil while the
   person is asked. Returns {:value v}, {:error e}, or nil when it goes on, then as
-  an entry that ends with (ending outcome). An interrupt of the caller stops the work."
-  [jobs {:keys [ms paused away! ending] :as entry} work]
+  an entry that ends with (ending outcome). An interrupt of the caller stops the work.
+  Without ms, quiet-left tells the milliseconds after which the work counts as stuck,
+  or nil while the person is asked. Then it is stopped, and the result is :stuck."
+  [jobs {:keys [ms paused quiet-left away! ending] :as entry} work]
   (let [outcome (atom nil)
         commands (atom #{})
         kill! #(run! process/terminate! @commands)
@@ -244,15 +246,17 @@
                 (not (:runs-on (ex-data (some-> @outcome :error ex-cause)))))
         started (System/nanoTime)
         left (when ms (timer ms))
-        remaining (fn [] (when left (when-let [held (paused)] (+ (left) held))))]
+        remaining (fn [] (if left (when-let [held (paused)] (+ (left) held)) (when quiet-left (quiet-left))))
+        end-now! #(when (= ::late (process/bounded stop-limit-ms stop! ::late)) (Thread/startVirtualThread kill!))]
     (.start thread)
     (try
       (wait-for! jobs #(or @outcome (pressing? jobs)) remaining)
       (catch InterruptedException e
-        (when (= ::late (process/bounded stop-limit-ms stop! ::late)) (Thread/startVirtualThread kill!))
+        (end-now!)
         (throw e)))
     (or @outcome
-        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :away! :ending) (assoc :stop! stop! :kill! kill! :started started))))]
+        (when-not (or ms (pressing? jobs)) (end-now!) :stuck)
+        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :quiet-left :away! :ending) (assoc :stop! stop! :kill! kill! :started started))))]
           (away!)
           (Thread/startVirtualThread (fn [] (.join thread) (end! jobs id (ending @outcome))))
           nil))))
