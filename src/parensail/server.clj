@@ -471,7 +471,6 @@
   "Serves one interactive terminal until the person leaves. Returns :reload, or a
   command line that resumes the conversation, or nil."
   [settings]
-  (release/remember!)
   (let [server (atom nil)
         peer (atom nil)
         tries (atom 0)

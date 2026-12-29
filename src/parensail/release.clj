@@ -1,7 +1,10 @@
 (ns parensail.release
   "Loads another installed release into this process. Functions are vars, so what
   runs calls the new code with its next call, and defonce keeps the state.
-  A release that needs other libraries or another JDK needs a new process."
+  A release that needs other libraries or another JDK needs a new process.
+
+  Each installation is a directory in `versions`, and the link `app` beside that
+  names the current one. A process keeps a lock on each version that it uses."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -9,6 +12,8 @@
             [parensail.runtime :as runtime])
   (:import [java.io File StringReader]
            [java.net URL URLClassLoader]
+           [java.nio.channels FileChannel]
+           [java.nio.file OpenOption StandardOpenOption]
            [java.util.jar JarFile]))
 
 (defn- read-entry [^JarFile jar name]
@@ -30,35 +35,73 @@
   [dir]
   (mapv #(let [file (io/file dir %)] (when (.isFile file) (slurp file))) ["launch.args" ".parensail-install"]))
 
-(defn- directory [] (io/file (System/getProperty "user.dir")))
+(defn- own-directory ^File [] (.getCanonicalFile (io/file (System/getProperty "user.dir"))))
+
+(defn- directory
+  "The installation that a new process would run."
+  ^File []
+  (let [own (own-directory)
+        current (io/file own "../../app")]
+    (if (.isFile (io/file current ".parensail-install")) (.getCanonicalFile current) own)))
+
+(defn- lock-file ^FileChannel [dir]
+  (FileChannel/open (.toPath (io/file dir "in-use"))
+                    (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/READ StandardOpenOption/WRITE])))
+
+(defonce ^{:private true :doc "The open locks by directory. They end with the process."} held (atom {}))
+
+(defn- hold! [^File dir]
+  (locking held
+    (when-not (@held dir)
+      (let [channel (lock-file dir)]
+        (.lock channel 0 Long/MAX_VALUE true)
+        (swap! held assoc dir channel)))))
+
+(defn- unused? [dir]
+  (with-open [channel (lock-file dir)]
+    (some? (.tryLock channel))))
+
+(def ^:private unfinished-ms 3600000)
+
+(defn remove-unused!
+  "Deletes the versions that no process runs, except the current one and the one
+  of this process. An installation can still be at work on an incomplete one."
+  []
+  (let [own (own-directory)
+        keep? (conj (set (keys @held)) own (directory))]
+    (doseq [^File dir (some-> (.getParentFile own) .listFiles)
+            :when (and (= "versions" (.getName (.getParentFile dir))) (.isDirectory dir) (not (keep? dir))
+                       (or (.isFile (io/file dir ".parensail-install"))
+                           (< (.lastModified dir) (- (System/currentTimeMillis) unfinished-ms)))
+                       (unused? dir))]
+      (run! #(io/delete-file % true) (reverse (file-seq dir))))))
 
 (defonce ^:private current (atom nil))
 
 (defn remember!
-  "Notes what this process started from. Another installation replaces the files."
+  "Notes what this process started from, and keeps that version installed."
   []
   (when (= :installed (:mode (runtime/info)))
+    (hold! (own-directory))
     (compare-and-set! current nil {:build (dissoc (runtime/info) :mode) :files (introspection/files)
-                                   :launch (launch-files (directory))
+                                   :directory (own-directory) :launch (launch-files (own-directory))
                                    :loader (.getContextClassLoader (Thread/currentThread))})))
 
 (defn running [] @current)
 
 (defn installed
-  "The release that is installed now: :build, :files by path, :launch and :loader.
-  It has a copy of the JAR, because Java keeps an opened JAR by its path."
+  "The release that is installed now: :build, :files by path, :launch, :loader and
+  its :directory."
   []
   (let [dir (directory)
         file (io/file dir "parensail.jar")]
     (when (.isFile file)
-      (let [copy (doto (File/createTempFile "parensail-" ".jar") .deleteOnExit)]
-        (io/copy file copy)
-        (with-open [jar (JarFile. copy)]
-          (let [build (read-entry jar "parensail/build.edn")
-                files (read-entry jar "parensail/sources.edn")]
-            (when (and build files)
-              {:build (edn/read-string build) :files (delay (edn/read-string files)) :launch (launch-files dir)
-               :loader (resources-of copy (.getContextClassLoader (Thread/currentThread)))})))))))
+      (with-open [jar (JarFile. file)]
+        (let [build (read-entry jar "parensail/build.edn")
+              files (read-entry jar "parensail/sources.edn")]
+          (when (and build files)
+            {:build (edn/read-string build) :files (delay (edn/read-string files)) :directory dir :launch (launch-files dir)
+             :loader (resources-of file (.getContextClassLoader (Thread/currentThread)))}))))))
 
 (defn- declaration [text]
   (binding [*read-eval* false] (read-string text)))
@@ -107,7 +150,19 @@
     (.setContextClassLoader thread loader)
     (try (f) (finally (.setContextClassLoader thread before)))))
 
-(defn- load-code! [{:keys [files loader]}]
+(defn- run-from!
+  "Makes the processes that this one starts use the files of a version."
+  [dir]
+  (hold! dir)
+  (let [[_ & libraries] (str/split (System/getProperty "java.class.path") (re-pattern File/pathSeparator))]
+    (System/setProperty "java.class.path" (str/join File/pathSeparator (cons (io/file dir "parensail.jar") libraries))))
+  (doseq [kind ["worker" "image"]
+          :let [property (str "parensail." kind "-cache")]
+          :when (System/getProperty property)]
+    (System/setProperty property (str (io/file dir (str kind ".aot"))))))
+
+(defn- load-code! [{:keys [files loader directory]}]
+  (some-> directory run-from!)
   (with-loader loader #(load-files! @files (needed @files))))
 
 (defn problem
