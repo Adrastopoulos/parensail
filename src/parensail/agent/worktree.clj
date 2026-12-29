@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.once :refer [once]]
+            [parensail.platform :as platform]
             [parensail.session.history :as history]
             [parensail.workspace.git :as git]
             [parensail.workspace.host :as host]
@@ -28,7 +29,7 @@
 
 (defn- record! [folder {:keys [dir branch]} project]
   (let [pid (.pid (ProcessHandle/current))]
-    (spit (io/file folder "agent.edn") (pr-str {:pid pid :started (process/started pid) :project project :dir dir :branch branch}))))
+    (spit (io/file folder "agent.edn") (pr-str {:pid pid :started (platform/started pid) :project project :dir dir :branch branch}))))
 
 (defn leftovers
   "Where agents of this project left work that no commit has, because Git refused
@@ -37,7 +38,7 @@
   (vec (for [^File folder (sort (.listFiles (worktrees settings)))
              :let [file (io/file folder "agent.edn")
                    {:keys [pid dir branch] :as found} (try (edn/read-string (slurp file)) (catch Exception _ nil))]
-             :when (and (= project (:project found)) (not= (:started found) (process/started pid)))
+             :when (and (= project (:project found)) (not (process/runs? pid (:started found))))
              :let [there? (.exists (io/file dir))]
              ;; The person removed the worktree.
              :when (or there? (do (io/delete-file file true) (.delete folder) false))]

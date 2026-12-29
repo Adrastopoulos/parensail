@@ -7,7 +7,7 @@
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.nio ByteBuffer ByteOrder]
-           [java.nio.file Files Path]))
+           [java.nio.file Files NoSuchFileException Path]))
 
 ;; System calls
 
@@ -202,6 +202,17 @@
   (try (some->> (slurp (str "/proc/" (.pid child) "/status")) (re-find #"(?m)^NSpid:.*\s(\d+)$") second parse-long)
        (catch java.io.IOException _ nil)))
 
+(defn- started
+  "The boot of the computer and the ticks from there to the start of the process. Java
+  gives a time of day, which changes when somebody sets the clock."
+  [pid]
+  (try (let [;; Not slurp, which asks how much there is, and this file refuses that.
+             stat (Files/readString (Path/of (str "/proc/" pid "/stat") (make-array String 0)))
+             ;; The name of the program stands in parentheses and can have any character.
+             fields (str/split (subs stat (+ 2 (str/last-index-of stat ")"))) #" ")]
+         (str (str/trim (slurp "/proc/sys/kernel/random/boot_id")) "/" (nth fields 19)))
+       (catch NoSuchFileException _ nil)))
+
 (def ^:private clipboard-script
   "need() { command -v \"$1\" > /dev/null || { echo \"Install $2 to paste images.\"; exit; }; }
    if [ -n \"$WAYLAND_DISPLAY\" ]; then need wl-paste wl-clipboard; wl-paste --type image/png > \"$1\"
@@ -216,6 +227,7 @@
    :confined confined
    :program program
    :inner-id inner-id
+   :started started
    :developer-tools (constantly nil)
    :program-directories (constantly ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"])
    :language-server-directories ["/usr/local/bin" "/usr/bin"]

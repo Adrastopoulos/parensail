@@ -7,6 +7,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.platform :as platform]
             [parensail.workspace.process :as process]
             [parensail.session.history :as history])
   (:import [java.io File IOException]
@@ -49,7 +50,7 @@
 (defn publish! [settings {:keys [id url secret workspace]}]
   (history/shared-directory! settings)
   (let [pid (.pid (ProcessHandle/current))]
-    (write! (directory settings) id {:id id :url url :secret secret :workspace workspace :pid pid :started (process/started pid)}))
+    (write! (directory settings) id {:id id :url url :secret secret :workspace workspace :pid pid :started (platform/started pid)}))
   (doseq [^File program (programs settings)]
     (write! program id {:id id :url url :token (token secret (.getName program)) :workspace workspace})))
 
@@ -63,7 +64,7 @@
         :when (str/ends-with? (.getName file) ".json")
         :let [{:keys [pid started] :as peer} (try (json/read-str (slurp file) :key-fn keyword) (catch Exception _ nil))]
         ;; A crash leaves the file, and another process can get the number.
-        :when (and (:id peer) (not= id (:id peer)) started (= started (process/started pid)))]
+        :when (and (:id peer) (not= id (:id peer)) (process/runs? pid started))]
     peer))
 
 (defn find-chat
