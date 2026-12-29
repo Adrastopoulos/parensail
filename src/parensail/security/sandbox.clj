@@ -135,7 +135,9 @@
                    (some-> (prepared-dependencies) list)
                    (when-let [cli (System/getProperty "parensail.clojure")]
                      (map (partial io/file cli)
-                          ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"]))
+                          ["bin/clojure" "deps.edn" "tools.edn" "example-deps.edn" "libexec"
+                           ;; The official installer for Linux has the files here.
+                           "lib/clojure"]))
                    %)))
 
 (defn- builder

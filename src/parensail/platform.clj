@@ -17,14 +17,21 @@
   :replace          files that a program can create and replace as Git does, through
                     NAME.lock and NAME.new beside them
   :read             readable directories, with all that is in them, and files
-  :executables      readable files, never directories
+  :executables      readable files. A directory among them is not readable
   :jdk              the Java installation, readable
-  :protected        directories in a writable one that must not change
+  :protected        existing directories in a writable one that must not change. A system
+                    can protect the outermost directory around one instead, because a
+                    program could move that and put a link in its place
   :protect-git?     no Git configuration, hook or new .git can be written anywhere
-  :pipe             a named pipe in a readable directory that can be written to, or nil
-  :project-runtime? the public configuration that installed runtimes read at their start
-  There is no network and no socket of another program. Installed programs are
-  readable. Any other file is missing."
+  :pipe             a named pipe in a readable directory that can be written to, or nil.
+                    Linux cannot tell pipes apart, so there a program can write to each
+                    one in a readable directory. That needs a pipe that the person made
+                    in a directory that they allowed
+  :project-runtime? whether installed runtimes need their public configuration, which on
+                    Linux is always readable
+  There is no network and no socket of another program. Installed programs and the
+  public settings of the system are readable. Any other file cannot be read. Its name
+  can be visible or not."
   [limits]
   ((:confined system) limits))
 
@@ -67,8 +74,9 @@
   ((:shared-parent? system) (str path)))
 
 (defn clipboard-image
-  "A command that writes the image on the clipboard to a file as PNG, or no file:
-  :argv, and :env with the names of the variables that it needs."
+  "A command that writes the image on the clipboard to a file as PNG: :argv, and
+  :env with the names of the variables that it needs. Without a file, its output
+  can say why."
   [file]
   ((:clipboard-image system) (str file)))
 
