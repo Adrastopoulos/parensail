@@ -35,6 +35,7 @@ jobs:
           sh -n bin/test
           sh -n install.sh
           sh -n bin/build
+          sh -n bin/model
           sh -n site/install
           sh -n src/parensail/platform/macos/check.sh
           sh -n src/parensail/platform/linux/check.sh
@@ -42,3 +43,5 @@ jobs:
         run: clojure-lsp diagnostics --raw --diagnostics-level warning
       - name: Check formatting
         run: clojure-lsp format --dry --raw
+      - name: Check the model of a turn
+        run: bin/model
