@@ -41,6 +41,21 @@
 
 (defn- last-work [requests] (last (filter :body (remove notes? requests))))
 
+(deftest a-resumed-chat-hears-once-that-its-definitions-are-gone
+  (let [root (.toFile (Files/createTempDirectory "fresh" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "work") .mkdir)]
+    (try
+      (http/with-provider :openai-chat [(calls (cell "a" "(def x 1)")) (answer "One.") (answer "Two.") (answer "Three.") (answer "Four.")]
+        (fn [connection requests]
+          (let [open #(session/open-session {:connection connection :workspace workspace :model "m" :save? true :resume %
+                                             :state-dir (io/file root "state") :interactive? true :event! identity})
+                ask! (fn [id text] (let [s (open id)] (try (session/prompt! s text) (:id s) (finally ((:close! s))))))
+                id (ask! nil "Define x")]
+            (run! #(ask! id %) ["Second" "Third" "Fourth"])
+            (is (= [false true false false]
+                   (mapv #(str/includes? (:content (peek (get-in % [:body :messages]))) "Fresh REPL") (rest @requests)))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest the-agent-names-the-chat-from-the-repl
   (http/with-provider :openai-chat
     [(calls (cell "a" "(session/name \"Fix  invoice\nrounding\")")) (answer "Done")]

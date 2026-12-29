@@ -382,11 +382,16 @@
    :text (str "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
 
 (defn- keep-facts!
-  "Keeps how the requests of this chat start, together with the messages that followed."
-  [{:keys [state measured]} {:keys [start told]}]
+  "Keeps how the requests of this chat start, together with the messages that followed.
+  The start has the guidance of one directory, so it holds only there."
+  [{:keys [state measured settings]} {:keys [start told]}]
   (swap! state update :context merge
          {:measured @measured}
-         (when start {:start start :told (when (not= start told) told)})))
+         (when start {:start start :told (when (not= start told) told) :workspace (:workspace settings)})))
+
+(defn- start-here [{:keys [state settings]}]
+  (let [context (:context @state)]
+    (cond-> context (not= (:workspace settings) (:workspace context)) (dissoc :start :told))))
 
 (defn- turn! [{:keys [event! state settings operations paths images measured compaction] :as session} prompt time-budget]
   (let [complete (fn [request]
@@ -405,13 +410,14 @@
                       (swap! state assoc :usage usage)))
                   (event! event))
         facts (volatile! nil)
+        heard? (volatile! false)
         request {:connection (:connection settings) :model model :effort effort
                  :long-cache? (not (:prompt settings)) :emit (constantly nil)}
         spent (volatile! nil)
         params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))
-                      :model model :effort effort :operations operations :context (:context @state)
+                      :model model :effort effort :operations operations :context (start-here session)
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy) :mode (:mode @policy) :shared? (some? (:controls settings))
                       ;; A live loop calls back on another thread. Keep a timed turn's
@@ -438,7 +444,11 @@
                                        notes)))
                       :checkpoint! (fn [all]
                                      (keep-facts! session @facts)
-                                     (checkpoint! session {:messages (subvec all 1) :pending nil :pending-images nil}))}))]
+                                     ;; The first save has the prompt that told of a fresh REPL, and comes
+                                     ;; before a cell runs. A restart after it is news for the next turn.
+                                     (checkpoint! session (cond-> {:messages (subvec all 1) :pending nil :pending-images nil}
+                                                            (not @heard?) (assoc :restarted? false)))
+                                     (vreset! heard? true))}))]
     (when persistent? (event! {:type :notice :text (str "Persistent reasoning · up to " limit)}))
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.
@@ -458,8 +468,8 @@
                            (throw e))
                          (finally (swap! state dissoc :running-effort :previous-input)))]
       (keep-facts! session @facts)
-      (try (checkpoint! session {:messages (subvec completed 1) :interrupted? false :pending nil :pending-images nil
-                                 :restarted? false})
+      (try (checkpoint! session (cond-> {:messages (subvec completed 1) :interrupted? false :pending nil :pending-images nil}
+                                  (not @heard?) (assoc :restarted? false)))
            (catch Exception e (give-again!) (throw e)))
       ;; Computed answers have no provider stream. Deliver once, after the
       ;; same checkpoint as an ordinary final answer.
