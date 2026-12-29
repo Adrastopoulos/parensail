@@ -182,7 +182,7 @@
                    "\n  sshCommand = " (io/file repo "evil") "\n  fsmonitor = " (io/file repo "evil") "\n"))
         (with-session repo true
           (fn [cell _]
-            (is (str/includes? (cell (shell commit)) "not available in the sandbox"))
+            (is (str/includes? (cell (shell commit)) "The sandbox does not sign"))
             (is (not (str/includes? (cell (shell "cat \"$(git config core.excludesFile)\"")) "hidden words")))
             (is (str/includes? (cell "(git/push)") "which the agent can change"))))
         (is (not (.exists ran)))))))
