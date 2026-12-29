@@ -25,7 +25,9 @@
  {:compile {:extra-paths ["classes"]}
   :compiled {:extra-paths ["target/classes"]}
   :run  {:main-opts ["-m" "parensail.main"]
-         :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-XX:+UseSerialGC" "-Xms64m"]}
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-XX:+UseSerialGC" "-Xms64m"
+                    ;; One collection in a chat that rests gives its garbage back to the system.
+                    "-XX:-ShrinkHeapInSteps" "-XX:MinHeapFreeRatio=20" "-XX:MaxHeapFreeRatio=40"]}
   :test {:extra-paths ["test"]
          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
          :extra-deps {io.github.cognitect-labs/test-runner
