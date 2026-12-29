@@ -11,6 +11,7 @@
             [parensail.provider.services :as services]
             [parensail.security.secrets :as secrets]
             [parensail.setup.numbered :as numbered]
+            [parensail.setup.search :as search]
             [parensail.ui.glass :as glass])
   (:import [java.io File]
            [java.net URI]))
@@ -276,7 +277,9 @@
       (with-credential! context id state profile
         #(edit/write-new! file (str ";; Settings of Parensail. (setup) changes the services. `parensail --help` explains every entry.\n"
                                     "{:provider " id "\n :providers {" id " " (pr-str profile) "}\n"
-                                    " :web true :commands true :agents true}\n")))
+                                    " ;; The server that searches the web, and its entry below. Any MCP server with a search tool can take its place.\n"
+                                    " :web " (pr-str search/web-entry) "\n :mcp " (pr-str search/mcp-entry) "\n"
+                                    " :commands true :agents true}\n")))
       {:text (str "Using " (:model state) " at " (shown-name state) ". Saved in " (config/shown file) ".")
        :use {:provider id :model (:model state)}})))
 
