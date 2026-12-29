@@ -626,6 +626,18 @@
                        (and (nil? (:running-effort now)) (identical? messages (:messages now))
                             (zero? (jobs/running background)) (not (jobs/news? background))))))))
 
+(def ^:private rest-ms "How long a chat does nothing until it counts as resting." 30000)
+
+(defn- give-memory-back!
+  "Most of the heap is garbage after a turn, and nothing collects it while the chat rests."
+  [{:keys [state]}]
+  (let [{:keys [messages]} @state]
+    (Thread/startVirtualThread
+     (fn []
+       (Thread/sleep (long rest-ms))
+       (let [now @state]
+         (when (and (nil? (:running-effort now)) (identical? messages (:messages now))) (System/gc)))))))
+
 (defn prompt!
   "Runs one turn. The prompt is text or, with images, a map of :content and :images."
   ([session prompt] (prompt! session prompt nil))
@@ -639,7 +651,8 @@
         (rests! session prompt nil)
         ;; Who stops a turn is there.
         (catch InterruptedException e (throw e))
-        (catch Exception e (rests! session prompt e) (throw e)))))
+        (catch Exception e (rests! session prompt e) (throw e))
+        (finally (when (get-in session [:settings :interactive?]) (give-memory-back! session))))))
 
 (defn aside!
   "Answers a question beside the conversation, also during a turn. Neither the
