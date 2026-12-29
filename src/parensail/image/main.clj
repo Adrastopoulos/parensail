@@ -60,21 +60,25 @@
     (let [text (pr-str (load-string code))]
       (if (> (count text) value-limit) (str (subs text 0 value-limit) "\n[output truncated]") text))))
 
-(defn- turn [link params packed prompt]
-  (let [sent (volatile! [])
-        change! (fn [messages]
-                  (let [change (transfer/change @sent messages)]
-                    (vreset! sent messages)
-                    change))
+(defn- turn [link params messages prompt]
+  ;; Both the transcript and each request begin with a system prompt that the core
+  ;; does not have yet, before messages that it has.
+  (let [known (into [nil] messages)
+        requested (transfer/outlet link :request known)
+        transcript (transfer/outlet link :transcript known)
         session (assoc params
                        :complete (fn [tool messages]
-                                   (first (transfer/unpack [(link/call! link :complete tool (transfer/pack messages))])))
+                                   (transfer/send! requested (vec messages))
+                                   (first (transfer/unpack [(link/call! link :complete tool)])))
                        :evaluate (fn [code title] (link/call! link :cell code title))
                        :on-request (fn [projection] (link/call! link :on-request projection))
                        :capacity (fn [size] (link/call! link :capacity size))
-                       :checkpoint! (fn [messages] (link/call! link :checkpoint (change! messages)))
+                       :checkpoint! (fn [messages]
+                                      (transfer/send! transcript (vec messages))
+                                      (link/call! link :checkpoint))
                        :steer! (fn [] (console/steer!)))]
-    (change! (agent/run session (transfer/unpack packed) prompt))))
+    (transfer/send! transcript (vec (agent/run session messages prompt)))
+    true))
 
 (defn- boot [definitions]
   ;; Later definitions can use earlier ones.
@@ -154,7 +158,7 @@
                                               (catch Exception e (throw (ex-info (str/trim (str e)) {})))))
                                  :pulse (fn [] true)
                                  :ping (fn [] (and (keys?) (console/alive?)))
-                                 :turn (fn [params messages prompt] (turn @connection params messages prompt))}}))
+                                 :turn (fn [params prompt] (turn @connection params (client/messages) prompt))}}))
     (reset! client/core @connection)
     @ended
     (System/exit 0)))

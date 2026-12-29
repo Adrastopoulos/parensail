@@ -67,6 +67,7 @@
                                  (when-not @stopping?
                                    (Thread/startVirtualThread
                                     #(when-let [running (deref started start-ms nil)] (on-end running reason)))))))
+        peer (assoc peer ::conversation (transfer/outlet peer :messages []))
         stop! (fn [] (vreset! stopping? true) (link/close! peer) (process/terminate! proc))
         running {:link peer :process proc :errors errors :stop! stop!}]
     (try
@@ -79,16 +80,23 @@
                  (ex-info (str "The live image stopped while starting. " (str/trim @errors)) {})
                  e))))))
 
+(defn send-messages!
+  "Makes the image at this link have the messages of the conversation. Returns
+  whether that needed a change."
+  [link messages]
+  ;; During an update, an image of the release before can still run.
+  (when-let [conversation (::conversation link)]
+    (transfer/send! conversation (vec messages))))
+
 ;; Trial. A spare image runs one scripted turn before a change goes live.
 
 (def ^:private trial-prompt "Live image trial prompt")
 (def ^:private trial-answer "Live image trial answer")
 
 (defn- trial-turn! [peer script]
-  (let [transcript (within trial-ms "The changed agent loop did not finish a test turn."
-                           #(link/call! peer :turn {:workspace "/trial" :model "trial" :operations {}} [] trial-prompt))
-        messages (transfer/apply-change (:messages @script []) transcript)
-        {:keys [requests evaluated]} @script
+  (within trial-ms "The changed agent loop did not finish a test turn."
+          #(link/call! peer :turn {:workspace "/trial" :model "trial" :operations {}} trial-prompt))
+  (let [{:keys [requests evaluated] messages :transcript} @script
         contents (fn [request] (keep :content request))]
     (cond
       (not= ["(+ 20 22)"] evaluated)
@@ -102,9 +110,10 @@
       (fail "The changed agent loop did not return the model's answer."))))
 
 (defn- trial-options [script]
-  {:calls {:complete (fn [_ packed]
-                       (let [messages (transfer/unpack packed)
-                             n (count (:requests (swap! script update :requests (fnil conj []) messages)))]
+  {:updates (into {} (for [op [:request :transcript]]
+                       [op (fn [change] (swap! script update op #(transfer/apply-change (or % [nil]) change)))]))
+   :calls {:complete (fn [_]
+                       (let [n (count (:requests (swap! script #(update % :requests (fnil conj []) (:request %)))))]
                          [(case n
                             1 {:role "assistant" :content ""
                                :tool_calls [{:id "trial_1" :type "function"
@@ -114,9 +123,7 @@
            :cell (fn [code _] (swap! script update :evaluated (fnil conj []) code) "42")
            :on-request (constantly nil)
            :capacity (constantly context/default-capacity)
-           :checkpoint (fn [change]
-                         (swap! script update :messages #(transfer/apply-change (or % []) change))
-                         nil)}})
+           :checkpoint (constantly nil)}})
 
 (def ^:private trial-view
   {:id "00000000-0000-4000-8000-000000000000" :saved? false :state {:model "trial" :messages []}
@@ -543,19 +550,34 @@
       (assoc :operations (update-vals (:operations params) #(select-keys % [:usage]))
              :functions (into (sorted-map) (update-vals (:functions params) #(select-keys % [:usage]))))))
 
-(defn- turn-calls [image {:keys [complete evaluate on-request capacity checkpoint! known-image?]} transcript strict?]
-  {:complete (fn [tool packed]
+(defn- inlet
+  "The core's side of a conversation that the image sends. :receive! keeps a
+  change, and :messages applies what arrived and returns the core's own copy."
+  [image known-image? before]
+  (let [state (atom {:messages before :changes []})
+        accept #(restore image known-image? %)]
+    {:receive! (fn [change] (swap! state update :changes conj change))
+     :messages (fn []
+                 (locking state
+                   (let [{:keys [changes]} @state
+                         messages (reduce #(transfer/apply-change %1 %2 accept) (:messages @state) changes)]
+                     (swap! state #(-> % (assoc :messages messages) (update :changes subvec (count changes))))
+                     messages)))}))
+
+(defn- turn-calls [image {:keys [complete evaluate on-request capacity checkpoint!]} request transcript strict?]
+  {:request (:receive! request)
+   :transcript (:receive! transcript)
+   :complete (fn [tool]
                (spend! image)
-               (let [reply (keep-native! image (complete tool (restore image known-image? (transfer/unpack packed))))]
+               (let [reply (keep-native! image (complete tool ((:messages request))))]
                  (first (transfer/pack [reply]))))
    :evaluate (fn [code title]
                (when-not (and (string? code) (or (nil? title) (string? title))) (fail "Invalid cell."))
                (evaluate code title))
    :on-request (fn [projection] (when on-request (on-request projection)) nil)
    :capacity (or capacity (constantly context/default-capacity))
-   :checkpoint (fn [change]
-                 (vswap! transcript transfer/apply-change change)
-                 (checkpoint! (check-transcript! (restore image known-image? @transcript) strict?))
+   :checkpoint (fn []
+                 (checkpoint! (check-transcript! ((:messages transcript)) strict?))
                  nil)})
 
 (defn run-turn!
@@ -563,16 +585,17 @@
   If a changed loop breaks, restores the last definitions that worked."
   [{:keys [state active natives] :as image} params messages prompt]
   (let [messages (mapv (partial keep-native! image) messages)
-        transcript (volatile! [])
+        [request transcript] (repeatedly 2 #(inlet image (:known-image? params) (into [nil] messages)))
         ;; An older journal may not meet the rules. It must stay usable.
         strict? (transcript? (into [{:role "system"}] messages))
         {:keys [link] :as running} (current! image)
         started (:entries @state)
         note (:note @state)]
     (try
-      (clojure.core/reset! active (turn-calls image params transcript strict?))
-      (let [change (link/call! link :turn (assoc (plain-params params) :live-note note) (transfer/pack messages) prompt)
-            completed (check-transcript! (restore image (:known-image? params) (transfer/apply-change @transcript change)) strict?)]
+      (clojure.core/reset! active (turn-calls image params request transcript strict?))
+      (send-messages! link messages)
+      (link/call! link :turn (assoc (plain-params params) :live-note note) prompt)
+      (let [completed (check-transcript! ((:messages transcript)) strict?)]
         (when-not (and (= "system" (:role (first completed))) (= "assistant" (:role (peek completed))))
           (throw (ex-info "The agent loop returned an incomplete turn." {:defect true})))
         ;; A turn that ends with the definitions that it started with proves them.
@@ -605,6 +628,9 @@
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
                                                   :capacity :capacity :checkpoint :checkpoint}]
                                    [op (forward active name)]))
+                    :updates (into {} (for [op [:request :transcript]]
+                                        ;; What arrives after the end of its turn has no use.
+                                        [op (fn [change] (when-let [receive! (get @active op)] (receive! change)))]))
                     :tells (assoc tells :defect
                                   (fn [text]
                                     (Thread/startVirtualThread

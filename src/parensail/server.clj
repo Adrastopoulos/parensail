@@ -27,7 +27,7 @@
             [parensail.security.sandbox :as sandbox]
             [parensail.session.core :as session]
             [parensail.session.sessions :as sessions]
-            [parensail.protocol.transfer :as transfer]
+            [parensail.session.transcript :as transcript]
             [parensail.workspace.directory :as workspace])
   (:import [java.time Duration]
            [java.util.concurrent ExecutorService Executors]))
@@ -60,16 +60,13 @@
   (locking peer
     (when-let [{:keys [link] :as sent} @peer]
       (when-let [session @current]
-        (let [messages (vec (:messages @(:state session)))
-              same? (identical? messages (:messages sent))
-              now (view server session)]
+        (let [now (view server session)
+              changed? (image/send-messages! link (:messages @(:state session)))]
           (glass/title! (:glass server) (or (history/title @(:state session))
                                             (.getName (io/file (get-in session [:settings :workspace])))))
-          (when-not (and same? (= messages (:messages sent)))
-            (link/tell! link :messages (transfer/change (or (:messages sent) []) messages)))
           (when-not (= now (:view sent)) (link/tell! link :session now))
-          (when-not (and same? (= now (:view sent))) (link/tell! link :changed))
-          (swap! peer #(when % (assoc % :messages messages :view now))))))))
+          (when (or changed? (not= now (:view sent))) (link/tell! link :changed))
+          (swap! peer #(when % (assoc % :view now))))))))
 
 (defn- watch! [server {:keys [state policy paths web-results jobs]}]
   (doseq [source [state policy paths web-results jobs]]
@@ -321,9 +318,10 @@
       :find-chat (fn [selector]
                    (confirm! server "Let changed live code list your saved conversations?" :chats)
                    (find-chat server selector))
-      :read-chat (fn [selector]
+      :read-chat (fn [selector what]
                    (confirm! server (str "Show saved conversation " selector "?"))
-                   (select-keys (history/read-snapshot (:settings (session)) selector) [:id :messages]))
+                   (let [{:keys [id messages]} (history/read-snapshot (:settings (session)) selector)]
+                     {:id id :messages (transcript/select messages what)}))
       ;; The agent has the same facts, and can also remove them.
       :memories (fn [] (if-let [memory (:memory (session))]
                          (mapv #(-> (select-keys % [:id :text :scope :stale :always :at])

@@ -13,6 +13,13 @@
                          {:index (- (count messages) i) :role role :content content})))
        (take n) reverse vec))
 
+(defn select
+  "What a person asked to see of a chat: the end, one message by number, or a search."
+  [messages what]
+  (cond (nil? what) (latest messages 20)
+        (integer? what) [(recall/read-message messages what)]
+        :else (vec (recall/search messages what))))
+
 (defn- clip [{:keys [content] :as item} offset limit]
   (let [end (min (count content) (+ offset limit))]
     (when (> offset (count content))
