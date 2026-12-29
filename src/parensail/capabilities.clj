@@ -103,6 +103,6 @@
     commands (assoc "project/home" {:usage "(project/home) returns the host home path (not the worker's user.home)"
                                     :invoke (fn [] (System/getProperty "user.home"))}
                     "host/run" {:usage (str "(host/run \"yt-dlp URL -o ~/Downloads/clip.mp4 && ls -l ~/Downloads/clip.mp4\") runs a shell line"
-                                            " outside the sandbox, (host/run \"gh\" \"pr\" \"list\") exact arguments. For the network and for files"
+                                            " outside the sandbox, (host/run \"make\" \"install\") exact arguments. For the network and for files"
                                             " outside the working directory. Returns :exit, :out and :err.")
                                 :invoke (fn [& args] (commit/during writes (str/join " " args) #(apply host/run session args)))})))

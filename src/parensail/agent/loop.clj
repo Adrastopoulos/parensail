@@ -43,7 +43,7 @@
                   (when (and (not unattended?) (contains? operations "job/start"))
                     (str "\nNothing has to finish before you go on: a cell that takes longer than its wait keeps running, and the end wakes you if your turn is over."
                          " (job/start \"shell line\") starts a command that way at once"
-                         (when (contains? operations "job/watch-pr") ", with {:host true} outside the sandbox, and (job/watch-pr \"owner/repo\" number) watches a pull request")
+                         (when (contains? operations "host/run") ", with {:host true} outside the sandbox")
                          ". Do other work, or end the turn. Do not poll."))
                   (when (contains? operations "policy/check")
                     "\nPersonal command policy applies even in full access. Respect refusals.")

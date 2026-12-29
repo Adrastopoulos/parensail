@@ -24,7 +24,6 @@
     push (str (if rewrite? "Rewrite" "Push to") " branch " (pr-str push) " on " remote " (" url ")"
               (when rewrite? ". Commits that are only on the remote are removed from the branch.")
               (when changes (str "\n" changes)))
-    (:watch-pr action) (str "Watch " (:watch-pr action) " with your GitHub account?\nRead pull request status and required checks with gh.")
     hook (str "Run the " hook " hook of this project outside the sandbox?\n"
               "It can run any command that the project's files name, with your account.")
     read-session (str "Share text from saved conversation " read-session " with this agent and its model?\n"
