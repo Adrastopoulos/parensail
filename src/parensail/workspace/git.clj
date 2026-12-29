@@ -390,16 +390,19 @@ exit 1
         (lines (output workspace "for-each-ref" "--format=%(objectname) %(refname:lstrip=2)" "refs/heads"))))
 
 (defn add-worktree!
-  "Checks HEAD out on a new branch below parent. Returns what finish-worktree!
-  needs: the new :dir, its :name in Git, its :branch and :base, and the :heads of
-  all branches before."
+  "Checks a branch out below parent, or HEAD on a new branch of that name. Returns
+  what finish-worktree! needs: the new :dir, its :name in Git, its :branch and
+  :base, and the :heads of all branches before."
   [workspace parent branch]
   (check-config! workspace)
-  (let [base (or (output workspace "rev-parse" "--verify" "--quiet" "HEAD^{commit}")
+  (let [before (heads workspace)
+        base (or (before branch)
+                 (output workspace "rev-parse" "--verify" "--quiet" "HEAD^{commit}")
                  (fail! "An agent that writes needs a Git repository with a commit."))
         dir (str (io/file parent (.getName (io/file workspace))))
-        before (heads workspace)
-        {:keys [exit err]} (git workspace "worktree" "add" "--quiet" "--no-track" "-b" branch dir base)]
+        {:keys [exit err]} (if (before branch)
+                             (git workspace "worktree" "add" "--quiet" dir branch)
+                             (git workspace "worktree" "add" "--quiet" "--no-track" "-b" branch dir base))]
     (when-not (zero? exit) (fail! (str "Git: " (str/trim (str err)))))
     {:dir (.getCanonicalPath (io/file dir)) :branch branch :base base :heads before
      ;; Read this before an agent can change the file.
@@ -458,7 +461,7 @@ exit 1
                                   {:branch name :commits commits
                                    :files (lines (output workspace "diff" "--stat=100" "--no-ext-diff" "--no-textconv" (str base "...refs/heads/" name)))})))
                             mine)]
-    (when-not (some #(= branch (:branch %)) (cons main also))
+    (when-not (or (before branch) (some #(= branch (:branch %)) (cons main also)))
       (git workspace "branch" "--delete" "--force" branch))
     (cond-> (merge {:branch nil :commits [] :files []} main {:base (subs base 0 9)})
       (seq also) (assoc :also (vec also)))))

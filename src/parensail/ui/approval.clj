@@ -10,6 +10,9 @@
   [action answer]
   (contains? (permissions/scopes action) answer))
 
+(defn- rights [{:keys [web mcp code host]}]
+  (str/join ", " (concat (when web ["the web"]) (map #(str "MCP " %) mcp) (when code ["code navigation"]) (when host ["host commands"]))))
+
 (defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments agent write? add-dir same-project? model
                          read-session save-definitions login widen control continue push remote url rewrite? changes hook] :as action}]
   (cond
@@ -37,7 +40,8 @@
     GET (str "HTTP GET " (pr-str GET))
     search (str "Search via " provider " · " limit " results\n  " (pr-str search))
     mcp (str "MCP " (symbol mcp) " · " (or tool "list tools") (when arguments (str " " (pr-str arguments))))
-    agent (str "Start an agent that " (if write? "writes on its own branch" "only reads") " · " model "\n" agent)
+    agent (str "Start an agent that " (if write? "writes on its own branch" "only reads")
+               (when-let [more (:rights action)] (str " and can use " (rights more))) " · " model "\n" agent)
     add-dir (str "Let the agent also change files in " (pr-str add-dir) "?"
                  (when same-project? "\nIt is a worktree of this repository."))
     (:list-peers action) "Show this agent the titles and directories of your other open chats?"
@@ -45,7 +49,7 @@
     :else (pr-str action)))
 
 (defn panel [action]
-  (assoc (pager/document (if (:cell action) "Cell approval" "Action approval") (describe action))
+  (assoc (pager/document (if (:cell action) "Cell approval" "Action approval") (str (when-let [id (:agent-id (meta action))] (str "Agent " id " asks. ")) (describe action)))
          :literal? true :scopes (permissions/scopes action)))
 
 (defn layout [request cols height]

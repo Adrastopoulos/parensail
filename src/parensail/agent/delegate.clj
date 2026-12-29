@@ -1,289 +1,443 @@
 (ns parensail.agent.delegate
   "Agents that the main agent starts. A reader uses the same directory and cannot
   change it. A writer has a worktree and a branch of its own, so no two agents
-  edit the same files. The main agent reviews its commits and merges them."
-  (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
+  edit the same files. The main agent reviews its commits and merges them.
+
+  An agent works in turns. It reports by itself when it ends or has a question,
+  and a message to it starts the next turn. Its transcript and what the chat knows
+  about it are on disk, so it goes on after a crash of this process."
+  (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.agent.loop :as agent]
             [parensail.agent.capacity :as capacity]
             [parensail.agent.compaction :as compaction]
-            [parensail.workspace.git :as git]
             [parensail.agent.guidance.rules :as rules]
-            [parensail.session.history :as history]
-            [parensail.workspace.host :as host]
-            [parensail.workspace.process :as process]
+            [parensail.agent.jobs :as jobs]
+            [parensail.agent.loop :as agent]
+            [parensail.agent.rights :as rights]
+            [parensail.agent.worktree :as worktree]
             [parensail.provider :as provider]
-            [parensail.repl.host :as repl])
-  (:import [java.io File]
-           [java.lang ProcessHandle]
-           [java.util.concurrent CancellationException ExecutionException]))
+            [parensail.repl.host :as repl]
+            [parensail.session.history :as history]
+            [parensail.session.ledger :as ledger]
+            [parensail.session.transcript :as transcript]
+            [parensail.workspace.git :as git]
+            [parensail.workspace.host :as host]
+            [parensail.workspace.process :as process])
+  (:import [java.io Closeable]))
 
-(def default-limit "Agents at a time. Each has a JVM of its own." 8)
-(def ^:private reader-requests 60)
-(def ^:private writer-requests 200)
+(def default-limit "Agents that run at a time. Each has a JVM of its own." 8)
+(def ^:private default-requests "Model requests of one turn. Then the agent reports what it has." 200)
+(def ^:private kept-limit "Agents at rest that a chat still knows." 64)
+(def ^:private stop-limit-ms "How long a stop waits for Git. A hook or a signature can take long." 30000)
 
 (defn limit [{:keys [agents]}]
   (let [n (when (map? agents) (:limit agents))]
     (when-not (or (nil? n) (pos-int? n)) (throw (ex-info "Expected a positive integer for :agents {:limit n}." {})))
     (or n default-limit)))
 
+(defn running? [{:keys [state]}] (= :running state))
+
+;; One turn
+
 (defn- answer
-  "Runs one agent to its end. It has no way to ask anyone, so nothing outside
-  its sandbox is available. Its loop runs in the core as released, so a live
-  change to the main agent's loop cannot influence its reviewers."
-  [{:keys [connection guidance progress! rules] :as settings}
-   {:keys [model effort task workspace operations read-only? note requests history prepare context]
-    :or {history [] prepare identity} :as options}]
-  (with-open [worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
+  "Runs one turn after history and returns its :messages, and the :context that the
+  next turn needs to send the same start. The loop runs in the core as released, so
+  a live change to the main agent's loop cannot influence its reviewers."
+  [{:keys [connection guidance rules] :as settings}
+   {:keys [model effort task workspace operations read-only? note requests history prepare context progress! checkpoint! steer! stop?]
+    :or {history [] prepare identity progress! (constantly nil)} :as options}]
+  (with-open [^Closeable worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
     (let [due (rules/watcher rules)
           measured (atom (:measured context))
           held (atom context)
           notes (atom nil)
+          now #(assoc @held :measured @measured)
           complete (fn [options]
                      (let [complete (provider/completer (merge {:connection connection :model model :effort effort :emit (constantly nil)} options))]
                        (fn [tool messages] (complete tool (prepare messages)))))
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
-                   :on-request (fn [_] (progress! nil))
+                   ;; Only an agent's own transcript keeps its start.
+                   :context (when checkpoint! (select-keys context [:start :told]))
+                   :on-request (fn [{:keys [start told]}]
+                                 (when start (swap! held assoc :start start :told (when (not= start told) told)))
+                                 (progress! nil))
+                   :steer! steer! :stop? stop?
                    :evaluate (fn [code title _]
                                (when title (progress! title))
                                (or (:text (due code)) (repl/evaluate worker code)))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
                                              :job notes :capacity (capacity/of settings model measured)
-                                             :complete (complete {:measured measured}) :summarize (complete nil)})]
-      (try (:content (peek (agent/run (merge session window) history task)))
+                                             :complete (complete {:measured measured}) :summarize (complete nil)
+                                             ;; The first message is the system prompt.
+                                             :checkpoint! (when checkpoint! #(checkpoint! {:messages (subvec % 1) :context (now)}))})]
+      (try {:messages (subvec (agent/run (merge session window) history task) 1) :context (now)}
            (finally (compaction/stop! notes))))))
-
-(defn- read-task [{:keys [workspace operations-in] :as settings} request]
-  (answer settings (assoc request :workspace workspace :read-only? true :operations (operations-in workspace) :requests reader-requests)))
 
 (defn aside
   "Answers a :task from the :history of a conversation, which does not change.
   :prepare makes its messages ready for the model. It can look things up in the
   workspace as a reader does."
-  [settings request]
-  (read-task (assoc settings :progress! (constantly nil)) request))
+  [{:keys [workspace operations-in] :as settings} request]
+  (:content (peek (:messages (answer settings (assoc request :workspace workspace :read-only? true :operations (operations-in workspace)
+                                                     :requests default-requests))))))
 
-(def ^:private save-rest
-  "Takes the agent's branch. On another branch, which can be the person's, the
-  commit must not move it."
-  "git add -A || exit 1
-   git diff --cached --quiet && exit 0
-   on=$(git symbolic-ref -q HEAD)
-   [ -z \"$on\" ] || [ \"$on\" = \"refs/heads/$1\" ] || git switch -q --detach || exit 1
-   git commit -q -m 'Save unfinished work of an agent'")
+;; What the chat knows about its agents. The roster maps an ID to an agent. Its
+;; metadata has a generation, which a stop changes, and tells whether the chat closes.
 
-;; A worktree lies with the saved chats, not with temporary files, because its
-;; work must survive the end of this process. agent.edn beside it tells whose it is.
+(def ^:private fleeting "Belongs to this process." [:thread :ended :log])
 
-(defn- worktrees ^File [settings] (io/file (history/shared-directory settings) "worktrees"))
+(defn- change!
+  "Applies f to an agent, and saves the agent."
+  [{:keys [roster ledger]} id f & args]
+  (locking roster
+    (let [entry (get (apply swap! roster update id f args) id)]
+      (ledger/put! ledger :agents id (apply dissoc entry fleeting))
+      entry)))
 
-(defn started
-  "When a process started. With its number this tells it from a later one."
-  [pid]
-  (-> (ProcessHandle/of pid) (.flatMap #(.startInstant (.info ^ProcessHandle %))) (.map str) (.orElse nil)))
+(defn- known [{:keys [roster]} id]
+  (or (get @roster id) (throw (ex-info "Unknown agent. See (agent/list)." {}))))
 
-(defn- record! [folder {:keys [dir branch]} project]
-  (let [pid (.pid (ProcessHandle/current))]
-    (spit (io/file folder "agent.edn") (pr-str {:pid pid :started (started pid) :project project :dir dir :branch branch}))))
+(defn- take-messages!
+  "What the main agent sent since the last round, or nil."
+  [{:keys [roster]} id]
+  (let [[before] (swap-vals! roster update id dissoc :inbox)]
+    (not-empty (str/join "\n\n" (get-in before [id :inbox])))))
 
-(defn leftovers
-  "Where agents of this project left work that no commit has, because Git refused
-  it or the process ended too early. One line for each."
-  [settings project]
-  (vec (for [^File folder (sort (.listFiles (worktrees settings)))
-             :let [file (io/file folder "agent.edn")
-                   {:keys [pid dir branch] :as found} (try (edn/read-string (slurp file)) (catch Exception _ nil))]
-             :when (and (= project (:project found)) (not= (:started found) (started pid)))
-             :let [there? (.exists (io/file dir))]
-             ;; The person removed the worktree.
-             :when (or there? (do (io/delete-file file true) (.delete folder) false))]
-         (str "An agent left unfinished work in " dir " (branch " branch "). Ask me to look at it, or delete it with git worktree remove --force."))))
+;; The transcript
 
-(defn- explain [^Throwable e]
-  (or (when (instance? clojure.lang.ExceptionInfo e) (ex-message e)) (.getSimpleName (class e))))
+(defn- transcripts [{:keys [workspace] :as settings}]
+  {:workspace workspace :state-dir (io/file (history/shared-directory settings) "agents") :global-resume? true})
 
-(defn- finish-writing!
-  "Commits what is left in the worktree, then deletes it. If Git refuses the
-  commit, the worktree stays, because nothing else has that work."
-  [{:keys [workspace]} {:keys [folder dir branch] :as worktree} access]
-  (let [problem (try (let [{:keys [exit out err]} (host/project (assoc access :workspace dir) "/bin/sh" "-c" save-rest "sh" branch)]
-                       (when-not (zero? exit) (str/trim (str out err))))
-                     (catch Exception e (explain e)))
-        signing (:git access)]
-    (when (realized? signing) ((:close! @signing)))
-    ;; The sandbox deletes the files.
-    (when-not problem (process/discard! folder))
-    (cond-> (try (git/finish-worktree! workspace worktree)
-                 (catch clojure.lang.ExceptionInfo e {:branch nil :commits [] :note (str "look at the branch " branch ": " (ex-message e))}))
-      problem (assoc :worktree dir :uncommitted problem))))
+(defn- log!
+  "Changes a transcript: its :messages, its :context, or the :pending text that starts a turn."
+  [{:keys [model effort task]} log store changes]
+  (let [state (swap! log merge changes)]
+    (when store (history/save! store (assoc state :model model :effort effort :name (history/title {:name task}))))))
 
-(defn- place [{:keys [also worktree note] :as result}]
-  (let [branches (for [{:keys [branch commits]} (cons result also) :when branch]
-                   (str (count commits) (if (= 1 (count commits)) " commit" " commits") " on " branch))]
-    (str/join " · " (or (seq (concat branches
-                                     (when worktree [(str "work that Git did not commit is in " worktree)])
-                                     (when note [note])))
-                        ["no changes"]))))
+(defn- with-log
+  "Calls f with the open transcript, or with nil if chats are not saved."
+  [{:keys [ledger] :as env} {:keys [transcript]} f]
+  (if ledger
+    (with-open [store (history/open-session (transcripts env) transcript)] (f store))
+    (f nil)))
 
-(defn- write-task [{:keys [workspace operations-in home executables command-timeout-seconds event! jobs] :as settings} id request]
-  (let [finished (promise)
-        finish! (fn [f]
-                  ;; A stop interrupts the caller, but not this thread. settle! waits for it.
-                  (Thread/startVirtualThread #(deliver finished (try (f) (catch Throwable e {:branch nil :commits [] :note (explain e)})))))
-        branch (str "parensail/" (subs id 0 8))
-        _ (history/shared-directory! settings)
-        folder (str (doto (io/file (worktrees settings) (subs id 0 8)) .mkdirs))
-        worktree (try (assoc (git/add-worktree! workspace folder branch) :folder folder)
-                      (catch Exception e (process/discard! folder) (throw e)))
-        dir (:dir worktree)
-        access {:git (delay (git/open dir)) :home home :executables executables :command-policy (:command-policy settings)}
-        run (fn [& args] (apply host/project (assoc access :workspace dir :command-timeout-seconds command-timeout-seconds) args))]
-    (record! folder worktree (git/project workspace))
-    (swap! jobs vary-meta assoc-in [::writers (subs id 0 8)] {:finished finished :dir dir})
-    (let [[report error] (try [(answer settings
-                                       (merge request access
-                                              {:workspace dir :requests writer-requests
-                                               :operations (assoc (operations-in dir) "project/run"
-                                                                  {:usage "(project/run command & args) runs offline in the sandbox. Returns :exit and :out." :invoke run})
-                                               :note (str "You are alone in a separate Git worktree, on the branch " branch ". Commit your work there."
-                                                          " Do not use git stash, because all worktrees share it. Files that Git ignores are deleted at the end."
-                                                          " Nobody can answer questions. End with what you changed, how you checked it and what is open.")}))]
-                              (catch Throwable e [nil e]))]
-      (finish! (fn []
-                 (let [{:keys [also] :as result} (finish-writing! settings worktree access)]
-                   ;; tidy! deletes these. Another branch can be the person's.
-                   (swap! jobs vary-meta update ::branches (fnil into #{}) (filter #(str/starts-with? % branch)) (keep :branch (cons result also)))
-                   ;; At the end of a session, settle! tells this.
-                   (when-not (::closing (meta @jobs))
-                     (event! {:type :notice
-                              :text (str "Agent " (subs id 0 8) (cond (nil? error) " finished" (contains? @jobs id) " failed" :else " stopped")
-                                         " · " (place result))}))
-                   result)))
-      (let [result @finished]
-        (if error
-          (throw (ex-info (str (explain error) " Its work: " (place result) ".") {} error))
-          (merge {:report report} result))))))
+(defn- messages [env {:keys [log transcript]}]
+  (:messages (or (some-> log deref) (when transcript (history/read-snapshot (transcripts env) transcript)))))
+
+;; A turn of an agent
+
+(def ^:private common-note
+  " If you need a decision that is not yours, ask with (agent/ask \"question\"). The main agent can also send you messages while you work.")
+
+(defn- note [{:keys [write? id]}]
+  (if write?
+    (str "You are alone in a separate Git worktree, on the branch parensail/" id ". Commit your work there."
+         " Do not use git stash, because all worktrees share it. Files that Git ignores are deleted at the end."
+         " End with what you changed, how you checked it and what is open." common-note)
+    (str "You work for another agent, which gets only your final answer." common-note)))
+
+(defn- ask [question]
+  {"agent/ask" {:usage "(agent/ask \"question\") asks the main agent. Your turn ends, and the answer is your next message. Say what you know and what you would do."
+                :invoke (fn [text]
+                          (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the question as text." {})))
+                          (reset! question text)
+                          "Asked. Your turn ends now.")}})
+
+(defn- place!
+  "Where the agent works, and what it can use there."
+  [{:keys [workspace] :as env} {:keys [id write? place]}]
+  (if-not write?
+    {:workspace workspace :read-only? true}
+    (let [{:keys [dir] :as place} (worktree/open! env id place)
+          access (worktree/access env {:dir dir})]
+      (change! env id assoc :place place)
+      (assoc access :operations {"project/run" {:usage "(project/run command & args) runs offline in the sandbox. Returns :exit and :out."
+                                                :invoke (partial host/project access)}}))))
+
+(defn- turn!
+  "Runs one turn of an agent. Returns how it ended."
+  [{:keys [roster operations-in] :as env} id text]
+  (let [{:keys [model effort requests-limit log] :as entry} (get @roster id)
+        question (atom nil)
+        sent? (volatile! false)
+        {:keys [workspace operations] :as place} (place! env entry)
+        extra (rights/open env (:rights entry) id workspace)]
+    (try
+      (with-log env entry
+        (fn [store]
+          (when store (reset! log (select-keys (:snapshot store) [:messages :pending :context])))
+          (let [{:keys [messages pending context]} @log
+              ;; A turn that ended before its first reply is not in the messages yet.
+                text (str/join "\n\n" (remove nil? [pending text]))
+                _ (log! entry log store {:pending text})
+                done (answer env (merge place
+                                        {:model model :effort effort :requests requests-limit :history (vec messages) :context context :task text :note (note entry)
+                                         :operations (merge (operations-in workspace) operations (:operations extra) (ask question))
+                                         :progress! (fn [title]
+                                                      (swap! roster update id #(if title (assoc % :doing title) (update % :requests (fnil inc 0)))))
+                                         :steer! (fn [] (when-let [text (take-messages! env id)] (vreset! sent? true) text))
+                                         :stop? #(some? @question)
+                                         :checkpoint! (fn [changes]
+                                                        (log! entry log store (assoc changes :pending nil))
+                                                      ;; Only now a message to the agent is in its transcript.
+                                                        (when @sent? (vreset! sent? false) (change! env id identity)))}))]
+            (log! entry log store (assoc done :pending nil))
+            (if-let [question @question]
+              {:state :asking :question question}
+              {:state :finished :report (:content (peek (:messages done)))}))))
+      (finally
+        ((:close! extra))
+        (when (:git place) (worktree/close-access! place))))))
+
+(defn- save-work!
+  "Commits what a writer did and removes its worktree."
+  [env id]
+  (when-let [{:keys [branch] :as place} (get-in @(:roster env) [id :place])]
+    (let [{:keys [also uncommitted] :as result} (worktree/save! env place)]
+      (change! env id #(cond-> (assoc % :result result)
+                         ;; tidy! deletes these. Another branch can be the person's.
+                         true (update :branches (fnil into #{}) (filter (fn [name] (str/starts-with? name branch))) (keep :branch (cons result also)))
+                         (not uncommitted) (dissoc :place))))))
+
+(defn- closing? [roster] (::closing (meta @roster)))
+
+(defn- tell!
+  "Tells the person and the main agent that an agent ended or has a question. Both
+  get its own words, and the main agent gets them as news, not as a prompt."
+  [{:keys [roster event! background]} id]
+  (when-not (closing? roster)
+    (let [{:keys [state report error result question write?]} (get @roster id)
+          work (when (and write? result) (worktree/summary result))]
+      (event! {:type :notice :text (str "Agent " id (if (= :asking state) " has a question" (str " " (name state)))
+                                        (when-let [more (or question error work)] (str " · " more)))})
+      ;; collect! can have returned the same to a cell just now.
+      (locking roster
+        (let [known? (:collected? (get @roster id))]
+          (if (= :asking state)
+            (when-not known?
+              (jobs/tell! background {:id id :text (str "Agent " id " asks: " question "\nAnswer it with (agent/send " (pr-str id) " \"text\").")}))
+            (jobs/end! background id {:state state :out (str (or report error) (when work (str "\n\nIts work: " work)))} (boolean known?))))))))
+
+(defn- rest!
+  "Ends a turn, unless the main agent sent something that the agent has not read.
+  Returns that text then."
+  [{:keys [roster] :as env} id outcome]
+  (locking roster
+    (or (when (and (= :finished (:state outcome)) (not (:stopping? (get @roster id)))) (take-messages! env id))
+        (do (change! env id #(cond-> (merge (dissoc % :doing :thread :stopping?) outcome) (:transcript %) (dissoc :log)))
+            nil))))
+
+(defn- work! [{:keys [roster] :as env} id text]
+  (let [outcome (try (turn! env id text)
+                     (catch Throwable e
+                       ;; What a stop breaks on its way is no failure.
+                       (if (or (instance? InterruptedException e) (:stopping? (get @roster id)))
+                         {:state :stopped}
+                         {:state :failed :error (process/explain e)})))]
+    ;; A stop must not interrupt Git while it saves the work.
+    (locking roster
+      (swap! roster update id dissoc :thread)
+      (Thread/interrupted))
+    (when-not (= :asking (:state outcome)) (save-work! env id))
+    (if-let [more (rest! env id outcome)]
+      (do (swap! roster assoc-in [id :thread] (Thread/currentThread))
+          (recur env id more))
+      (tell! env id))))
+
+(declare stop!)
+
+(defn- start-turn! [{:keys [roster background] :as env} id text]
+  (let [ended (promise)
+        thread (.unstarted (Thread/ofVirtual) ^Runnable (bound-fn [] (try (work! env id text) (finally (deliver ended true)))))
+        {:keys [task]} (change! env id #(-> (merge {:log (atom {:messages [] :pending nil})} %)
+                                            (dissoc :question :error :report :result :collected?)
+                                            (assoc :state :running :thread thread :ended ended)))]
+    (jobs/untell! background id)
+    (jobs/add! background {:id id :kind :agent :label (first (str/split-lines task)) :progress #(get-in @roster [id :doing])
+                           :stop! (fn [] (stop! roster id) (deref ended stop-limit-ms nil))})
+    (.start thread)))
+
+;; What the session does with its agents
+
+(defn- stop! [roster id]
+  (locking roster
+    (when (running? (get @roster id))
+      (let [^Thread thread (get-in @roster [id :thread])]
+        (swap! roster update id #(-> % (assoc :stopping? true) (dissoc :thread)))
+        (when thread (.interrupt thread))))))
+
+(defn cancel!
+  "Stops the running agents of a session and invalidates pending approvals. Their
+  work and transcripts stay. New agents use the next generation."
+  [roster]
+  (let [[before] (swap-vals! roster vary-meta assoc ::generation (Object.))]
+    (run! #(stop! roster %) (keys before))))
 
 (defn tidy!
-  "Deletes the branches of finished agents that the main agent has merged."
-  [workspace jobs]
-  (when-let [branches (seq (::branches (meta @jobs)))]
-    (let [gone (into #{} (filter #(git/delete-merged! workspace %)) branches)]
-      (swap! jobs vary-meta update ::branches #(into #{} (remove gone) %)))))
+  "Deletes the branches of agents at rest that the main agent has merged."
+  [{:keys [workspace roster] :as env}]
+  (doseq [[id {:keys [branches place] :as entry}] @roster
+          :when (and (seq branches) (not place) (not (running? entry)))
+          :let [gone (into #{} (filter #(git/delete-merged! workspace %)) branches)]
+          :when (seq gone)]
+    (change! env id update :branches #(into #{} (remove gone) %))))
 
 (defn settle!
   "At the end of a session, waits until stopped agents have saved their work and
   tells where work is that nobody has merged. A hook or a signature can take
   long, so the wait has an end."
-  [workspace jobs event!]
-  (swap! jobs vary-meta assoc ::closing true)
-  (let [end (+ (System/currentTimeMillis) 30000)
-        writers (vec (for [[id {:keys [finished dir]}] (::writers (meta @jobs))]
-                       [id dir (deref finished (max 0 (- end (System/currentTimeMillis))) nil)]))
-        _ (try (tidy! workspace jobs) (catch clojure.lang.ExceptionInfo _ nil))
-        open? (set (::branches (meta @jobs)))]
-    (doseq [[id dir {:keys [also worktree note] :as result}] writers
-            :let [branches (filter #(open? (:branch %)) (cons result also))]]
+  [{:keys [roster event!] :as env}]
+  (swap! roster vary-meta assoc ::closing true)
+  (cancel! roster)
+  (let [end (+ (System/currentTimeMillis) stop-limit-ms)]
+    (doseq [[id {:keys [ended state place]}] @roster]
+      (if (or (nil? ended) (deref ended (max 0 (- end (System/currentTimeMillis))) false))
+        (when (= :asking state) (save-work! env id))
+        (event! {:type :notice :text (str "Agent " id " did not finish saving. Its work is in " (:dir place))}))))
+  (try (tidy! env) (catch clojure.lang.ExceptionInfo _ nil))
+  (doseq [[id {:keys [branches result] :as entry}] @roster
+          :when (and result (not (running? entry)))
+          :let [open (filter #(contains? branches (:branch %)) (cons result (:also result)))
+                {:keys [worktree note]} result]
+          :when (or (seq open) worktree note)]
+    (event! {:type :notice :text (str "Agent " id " · not merged: " (worktree/summary {:also open :worktree worktree :note note}))})))
+
+(defn resume!
+  "Takes up the agents that an earlier process of this chat had. One that was at
+  work when that process died goes on."
+  [{:keys [roster ledger] :as env}]
+  (let [entries (ledger/entries ledger :agents)]
+    (swap! roster #(merge entries %))
+    (doseq [[id {:keys [collected?] :as entry}] entries]
       (cond
-        (nil? result) (event! {:type :notice :text (str "Agent " id " did not finish saving. Its work is in " dir)})
-        (or (seq branches) worktree note)
-        (event! {:type :notice :text (str "Agent " id " · not merged: " (place {:also branches :worktree worktree :note note}))})))))
+        (running? entry) (start-turn! env id (str "Parensail ended while you worked, and your REPL is new. A step that was running may have had"
+                                                  " its effect. Check that before you repeat it, then go on."))
+        (not collected?) (tell! env id)))))
 
-(defn- cancel-job! [jobs id job]
-  ;; Completion may win the race with cancel. Leave that report for await.
-  (future-cancel job)
-  (when (future-cancelled? job)
-    (swap! jobs dissoc id)))
+;; Functions of the main agent
 
-(defn cancel!
-  "Stops this session's running agents and invalidates pending approvals.
-  Finished reports remain collectable. New agents use the next generation."
-  [jobs]
-  ;; Metadata keeps generation changes atomic with registration, without
-  ;; adding a synthetic entry to (jobs) or counting it against the limit.
-  (let [[before _] (swap-vals! jobs vary-meta assoc ::generation (Object.))]
-    (doseq [[id {:keys [job]}] before]
-      (cancel-job! jobs id job))))
+(defn- check-room [entries limit]
+  (when (>= (count (filter running? (vals entries))) limit)
+    (throw (ex-info (str limit " agents are running, which is the limit. Wait for one with (agent/await).") {}))))
 
-(defn- check-capacity [entries limit]
-  (when (>= (count entries) limit)
-    (throw (ex-info (str "Await an agent before starting another (limit " limit ").") {}))))
+(defn- forget-oldest! [{:keys [roster ledger]}]
+  (doseq [{:keys [id]} (drop kept-limit (sort-by :started #(compare %2 %1) (remove #(or (running? %) (:place %)) (vals @roster))))]
+    (swap! roster dissoc id)
+    (ledger/remove! ledger :agents id)))
 
-(defn- register! [jobs generation {:keys [event!] :as settings} {:keys [model task write?] :as request}]
-  ;; The future must be visible to cancel! before it can open a worker.
-  (let [id (str (random-uuid))
-        ready (promise)
-        progress! (fn [title]
-                    (swap! jobs (fn [entries]
-                                  (if (contains? entries id)
-                                    (update entries id #(if title (assoc % :doing title) (update % :requests (fnil inc 0))))
-                                    entries))))
-        settings (assoc settings :progress! progress! :jobs jobs)
-        job (future (when @ready
-                      (if write?
-                        (write-task settings id request)
-                        (let [report (read-task settings request)]
-                          (event! {:type :notice :text (str "Agent " (subs id 0 8) " finished")})
-                          report))))]
-    (try
-      (swap! jobs (fn [entries]
-                    (when-not (identical? generation (::generation (meta entries)))
-                      (throw (ex-info "Agent cancelled." {:cancelled true})))
-                    (check-capacity entries (limit settings))
-                    (assoc entries id {:model model :task task :write? write? :job job})))
-      (deliver ready true)
-      id
-      (finally (deliver ready false)))))
+(defn- spawn! [{:keys [roster approve event! ledger workspace model-now] :as env} {:strs [model task write effort requests] :as options}]
+  (let [model (or model (when model-now (model-now)))
+        rights (rights/wanted env options)
+        write? (true? write)
+        generation (::generation (meta @roster))]
+    (when-not (every? #(and (string? %) (not (str/blank? %))) [model task])
+      (throw (ex-info "Supply a :task and a :model ID as text." {})))
+    (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply :effort as text." {})))
+    (when-not (or (nil? requests) (pos-int? requests)) (throw (ex-info "Supply :requests as a positive number." {})))
+    (check-room @roster (:limit env))
+    (host/approve! approve (cond-> {:agent task :model model :write? write? :workspace workspace} rights (assoc :rights rights)))
+    (locking roster
+      (when-not (identical? generation (::generation (meta @roster))) (throw (ex-info "Agent cancelled." {:cancelled true})))
+      (check-room @roster (:limit env))
+      (let [id (subs (str (random-uuid)) 0 8)
+            entry {:id id :model model :effort effort :task task :write? write? :rights rights :requests-limit (or requests default-requests)
+                   :started (System/currentTimeMillis)}]
+        (swap! roster assoc id
+               (cond-> entry
+                 ledger (assoc :transcript (with-log env nil (fn [store]
+                                                               (log! entry (atom {:messages []}) store {:pending task})
+                                                               (:id store))))))
+        ;; A saved transcript has the task as its pending text.
+        (start-turn! env id (when-not ledger task))
+        (forget-oldest! env)
+        (event! {:type :status :text (str "Agent started: " model)})
+        id))))
 
-(defn- collect! [jobs event! id]
-  (let [{:keys [job model]} (get @jobs id)]
-    (try
-      (event! {:type :status :text (str "Waiting for " model)})
-      (let [report @job]
-        (swap! jobs dissoc id)
-        report)
-      (catch InterruptedException e
-        (cancel-job! jobs id job)
-        (throw e))
-      (catch CancellationException _
-        (swap! jobs dissoc id)
-        (throw (ex-info "Agent cancelled." {:cancelled true})))
-      (catch ExecutionException e
-        (swap! jobs dissoc id)
-        (throw (ex-info (str "The agent failed: " (explain (or (ex-cause e) e))) {} e))))))
+(defn- send! [{:keys [roster] :as env} id text]
+  (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {})))
+  (known env id)
+  (locking roster
+    (let [entry (known env id)]
+      (if (running? entry)
+        (do (change! env id update :inbox (fnil conj []) text) "Sent. The agent reads it after its current step.")
+        (do (check-room @roster (:limit env))
+            (start-turn! env id (str/join "\n\n" (remove nil? [(take-messages! env id) text])))
+            "Sent. The agent goes on.")))))
 
-(defn operations [{:keys [workspace approve event! model-now] :as settings} jobs]
-  {"agent/spawn"
-   {:usage (str "(agent/spawn {:task \"...\"}) starts an agent that can only read, for research or an independent review; returns its id."
-                " {:write true} gives it a branch and a worktree from HEAD, for work that does not depend on yours."
-                " Options: :model id, :effort level. It sees only the task text, so include paths, constraints and how to check the result.")
-    :invoke (fn spawn
-              ([task options] (spawn (assoc options "task" task)))
-              ([{:strs [model task write effort]}]
-               (let [model (or model (when model-now (model-now)))]
-                 (when-not (every? #(and (string? %) (not (str/blank? %))) [model task])
-                   (throw (ex-info "Supply a :task and a :model ID as text." {})))
-                 (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply :effort as text." {})))
-                 (let [entries @jobs
-                       generation (::generation (meta entries))
-                       write? (true? write)]
-                   (check-capacity entries (limit settings))
-                   (host/approve! approve {:agent task :model model :write? write? :workspace workspace})
-                   (let [id (register! jobs generation settings {:model model :effort effort :task task :write? write?})]
-                     (event! {:type :status :text (str "Agent started: " model)})
-                     id)))))}
-   "agent/await"
-   {:usage (str "(agent/await id) waits for an agent and returns its report. After {:write true} it returns :report, :branch, :commits and :files:"
-                " read the diff with git, then merge the branch. A merged branch is deleted after your reply."
-                " Commits on other branches are in :also. If Git refused a commit, :uncommitted tells why and :worktree has the files.")
-    :invoke (fn [id]
-              (when-not (contains? @jobs id) (throw (ex-info "Unknown or already collected agent." {})))
-              (collect! jobs event! id))}
-   "agent/list"
-   {:usage "(agent/list) running and finished agents with their last action"
-    :invoke (fn [] (mapv (fn [[id {:keys [model task write? job requests doing]}]]
-                           (cond-> {:id id :model model :task task :write (boolean write?) :done (realized? job) :requests (or requests 0)}
-                             doing (assoc :doing doing)))
-                         @jobs))}})
+(defn- first-at-rest!
+  "Waits for the first of these agents that ended or has a question."
+  [roster ids]
+  (let [found (promise)
+        look! (fn [entries] (when-let [id (some #(when-not (running? (get entries %)) %) ids)] (deliver found id)))
+        watch (Object.)]
+    (add-watch roster watch (fn [_ _ _ entries] (look! entries)))
+    (try (look! @roster)
+         @found
+         (finally (remove-watch roster watch)))))
+
+(defn- outcome [{:keys [state question report error write? result]}]
+  (case state
+    :asking {:question question}
+    :finished (if write? (merge {:report report} result) {:report report})
+    {:error (str (if (= :stopped state) "The agent was stopped." (str "The agent failed: " error))
+                 (when (and write? result) (str " Its work: " (worktree/summary result) ".")))}))
+
+(defn- collect!
+  "Returns how a turn ended. Then that is no news any more."
+  [{:keys [roster background] :as env} id]
+  (locking roster
+    (let [entry (change! env id assoc :collected? true)]
+      (jobs/untell! background id)
+      (jobs/heard! background id)
+      (outcome entry))))
+
+(defn- await! [{:keys [roster event!] :as env} ids]
+  (run! #(known env %) ids)
+  (event! {:type :status :text (if (= 1 (count ids)) (str "Waiting for agent " (first ids)) "Waiting for an agent")})
+  (let [{:keys [report error] :as result} (collect! env (first-at-rest! roster ids))]
+    (cond error (throw (ex-info error {}))
+          (= [:report] (keys result)) report
+          :else result)))
+
+(defn- await-any! [{:keys [roster event!] :as env} ids]
+  (run! #(known env %) ids)
+  ;; An agent whose result is known must not hide the others.
+  (let [open (remove #(let [entry (get @roster %)] (and (:collected? entry) (not (running? entry)))) (or (seq ids) (keys @roster)))]
+    (when (empty? open) (throw (ex-info "No agent is left to wait for. See (agent/list)." {})))
+    (event! {:type :status :text "Waiting for an agent"})
+    (let [id (first-at-rest! roster open)]
+      (assoc (collect! env id) :id id))))
+
+(defn- listed [{:keys [id model task write? state requests doing question]}]
+  (cond-> {:id id :model model :task task :write (boolean write?) :state state :requests (or requests 0)}
+    doing (assoc :doing doing)
+    question (assoc :question question)))
+
+(defn operations [{:keys [roster] :as settings}]
+  (let [env (assoc settings :limit (limit settings))]
+    {"agent/spawn"
+     {:usage (str "(agent/spawn {:task \"...\"}) starts an agent that can only read, for research or an independent review; returns its id."
+                  " {:write true} gives it a branch and a worktree from HEAD, for work that does not depend on yours."
+                  " Options: :model id, :effort level, :requests n; and rights that you have yourself: :web true, :mcp [\"server\"],"
+                  " :code true for code navigation, :host true for host commands. It sees only the task text, so include paths, constraints"
+                  " and how to check the result. Do other work or finish your turn: you get its report, or its question, as soon as there is one.")
+      :invoke (fn ([options] (spawn! env options))
+                ([task options] (spawn! env (assoc options "task" task))))}
+     "agent/await"
+     {:usage (str "(agent/await id) waits for an agent and returns its report, or {:question ...}. (agent/await id id ...) returns the first that"
+                  " ended or asks, with its :id; without IDs, the first of all. After {:write true} it returns :report, :branch, :commits and :files:"
+                  " read the diff with git, then merge the branch. A merged branch is deleted after your reply."
+                  " Commits on other branches are in :also. If Git refused a commit, :uncommitted tells why and :worktree has the files.")
+      :invoke (fn [& ids] (if (= 1 (count ids)) (await! env ids) (await-any! env ids)))}
+     "agent/send"
+     {:usage (str "(agent/send id \"text\") answers the question of an agent, corrects one that runs, or gives more work to one that ended."
+                  " It keeps its transcript.")
+      :invoke (partial send! env)}
+     "agent/read"
+     {:usage (str "(agent/read id) the last messages of an agent's transcript, (agent/read id \"text\") search,"
+                  " (agent/read id n [offset]) message n, continue at :next")
+      :invoke (fn [id & [selection offset]] (transcript/select-text (vec (messages env (known env id))) selection offset))}
+     "agent/list"
+     {:usage "(agent/list) agents of this chat with :state and last action. (job/stop id) stops one"
+      :invoke (fn [] (mapv listed (sort-by :started (vals @roster))))}}))
