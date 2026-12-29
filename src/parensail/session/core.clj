@@ -849,7 +849,7 @@
                                               (check-policy! action)
                                               (or (authorize-typed! action) (authorize! (with-meta action {:agent-id id}))))))
             agents? (and agents connection (not read-only?))
-            left (or (:left kept) (unfinished/open ledger background))
+            left (or (:left kept) (unfinished/open ledger background (partial jobs/watch-again! broker)))
             heard! (fn [] (unfinished/heard! left) (delegate/heard! agent-env))
             operations (cond-> inspect
                          connection

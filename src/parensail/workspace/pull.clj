@@ -40,7 +40,9 @@
   (let [argv (cond-> ["gh" "api" "graphql" "--hostname" "github.com" "-f" (str "query=" query)
                       "-f" (str "owner=" owner) "-f" (str "repo=" project) "-F" (str "number=" number)]
                after (conj "-f" (str "after=" after)))
-        {:keys [exit stdout]} (host/execute (host/command workspace argv) {:read-stdout slurp} 60)
+        {:keys [exit stdout]} (try (host/execute (host/command workspace argv) {:read-stdout slurp} 60)
+                                   ;; Without gh, trying again does not help. A call that takes too long can.
+                                   (catch clojure.lang.ExceptionInfo e (throw (ex-info (ex-message e) {:transient (nil? (ex-cause e))} e))))
         {:keys [data errors]} (when (seq stdout)
                                 (try (json/read-str stdout :key-fn keyword) (catch Exception _ nil)))
         limit (:rateLimit data)
@@ -88,6 +90,8 @@
         conflict? (= "CONFLICTING" mergeable)
         finish (fn [outcome text] {:outcome outcome :out (str ref " " text "\n" url)})]
     (cond
+      ;; Without a time, GitHub has not finished the merge.
+      (and (= state "MERGED") (not (:mergedAt pull))) (assoc watch :progress (str head " · merging"))
       (= state "MERGED") (finish :merged (str "merged at " (:mergedAt pull) (when-let [sha (get-in pull [:mergeCommit :oid])] (str " as " sha))))
       (= state "CLOSED") (finish :closed "closed without merging.")
       (seq failures) (finish :checks-failed (str "failed required checks on " head ":\n" (str/join "\n" failures)))
@@ -99,25 +103,47 @@
                    :progress (str head " · " (cond isInMergeQueue "in merge queue" isDraft "draft" conflict? "conflicting"
                                                    autoMergeRequest "auto-merge on" :else "open"))))))
 
-(defn watch! [workspace {:keys [ref] :as target} progress!]
-  (loop [watch {:since (System/currentTimeMillis)}, failures 0]
-    (let [{:keys [limit limited progress transient] :as response}
+(def ^:private first-tries "How often a watch asks for a pull request that it has never seen." 3)
+(def ^:private patience-ms "How long GitHub can be out of reach before the watch tells that." 1800000)
+
+(defn- retry-delay
+  "Milliseconds before the next try. A short interruption costs little time, and a long one few calls."
+  [failures]
+  (min 300000 (* 5000 (bit-shift-left 1 (min 10 failures)))))
+
+(defn- pause! [ms] (Thread/sleep (long ms)))
+
+(defn watch!
+  "Watches until GitHub says how the pull request ended. A failed call is never an
+  end: the watch tries again, and calls warn! once if that takes long. Only a pull
+  request that it has never seen, now or before with :seen?, can be a mistake.
+  :since is when the watch began, also if an earlier process did that."
+  [workspace {:keys [ref since seen?] :as target} {:keys [progress! warn!]}]
+  (loop [watch {:since (or since (System/currentTimeMillis))}, seen? seen?, failures 0, failing-since nil]
+    (let [{:keys [limit limited progress problem] :as response}
           (try (snapshot workspace target)
                (catch clojure.lang.ExceptionInfo e
-                 (if (and (:transient (ex-data e)) (< failures 2))
-                   {:progress (ex-message e) :transient true}
-                   (throw e))))
+                 (when-not (or seen? (and (:transient (ex-data e)) (< (inc failures) first-tries))) (throw e))
+                 {:problem (ex-message e)}))
           now (System/currentTimeMillis)
           next (if (:pull response) (assess ref watch response now) watch)]
-      (if (:outcome next)
-        next
+      (cond
+        (:outcome next) next
+        problem
+        (let [failing-since (or failing-since now)
+              late? (and (number? failing-since) (> (- now failing-since) patience-ms))]
+          (progress! (str problem " Trying again."))
+          (when late? (warn! (str "The watch of " ref " cannot reach GitHub since " (Instant/ofEpochMilli failing-since) ": " problem " It goes on trying.")))
+          (pause! (retry-delay failures))
+          (recur next seen? (inc failures) (if late? :told failing-since)))
+        :else
         (let [limited (or limited (= 0 (:remaining limit)))
               reset (when limited (millis (:resetAt limit)))]
           (progress! (cond limited (str "GitHub rate limit; resuming " (or (:resetAt limit) "in five minutes"))
                            progress progress
                            :else (:progress next)))
           ;; Back off on an unchanged head rather than spending a point per minute indefinitely.
-          (Thread/sleep (long (cond reset (max 60000 (- (+ 1000 reset) now)) limited 300000
-                                    (or progress (pos? (:missing next 0)) (not= (:progress watch) (:progress next))) 60000
-                                    :else 120000)))
-          (recur next (if transient (inc failures) 0)))))))
+          (pause! (cond reset (max 60000 (- (+ 1000 reset) now)) limited 300000
+                        (or progress (pos? (:missing next 0)) (not= (:progress watch) (:progress next))) 60000
+                        :else 120000))
+          (recur next true 0 nil))))))
