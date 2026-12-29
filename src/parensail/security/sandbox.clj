@@ -137,7 +137,7 @@
                    %)))
 
 (defn- builder
-  "git comes from parensail.workspace.git/open: :env, a :read directory, and a :socket that
+  "git comes from parensail.workspace.git/open: :env, a :read directory, and a :pipe that
   signs commits. home comes from parensail.workspace.home/locate. dirs are other directories
   that the user opened for writing, and cwd one of them to run in."
   [root {:keys [read-paths read-only? executables git home dirs cwd cleanup? project-runtime?]} scratch argv]
@@ -172,7 +172,7 @@
                      (map #(.getParent (io/file %)) executables))
         command (platform/confined {:root root :read-only? read-only? :scratch scratch :write writable :read readable
                                     :executables executables :jdk jdk :protected unnamed :protect-git? (not cleanup?)
-                                    :socket (:socket git) :project-runtime? project-runtime? :argv argv})
+                                    :pipe (:pipe git) :project-runtime? project-runtime? :argv argv})
         builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file (or cwd root))))]
     (doto (.environment builder)
       .clear

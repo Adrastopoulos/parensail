@@ -16,9 +16,9 @@
   :jdk              the Java installation, readable
   :protected        directories in a writable one that must not change
   :protect-git?     no Git configuration, hook or new .git can be written anywhere
-  :socket           the only socket that can be reached, or nil
+  :pipe             a named pipe in a readable directory that can be written to, or nil
   :project-runtime? the public configuration that installed runtimes read at their start
-  There is no network. Installed programs are readable. Any other file is missing."
+  There is no network and no socket of another program. Installed programs are readable. Any other file is missing."
   [limits]
   ((:confined system) limits))
 

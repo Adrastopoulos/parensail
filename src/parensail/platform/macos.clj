@@ -28,7 +28,7 @@
 (defn- allow [access kind name]
   (format "\n(allow %s (%s (param \"%s\")))" access kind name))
 
-(defn- confined [{:keys [root read-only? scratch write read executables jdk protected protect-git? socket project-runtime? argv]}]
+(defn- confined [{:keys [root read-only? scratch write read executables jdk protected protect-git? pipe project-runtime? argv]}]
   (let [reads (numbered "READ" read)
         programs (numbered "PROGRAM" executables)
         writes (numbered "WRITE" write)
@@ -42,12 +42,12 @@
                      (when project-runtime? "\n(allow file-read* (regex #\"^/opt/homebrew/etc/openssl(@[0-9.]+)?/openssl\\.cnf$\"))")
                      (when scratch (allow "file-read* file-write*" "subpath" "SCRATCH"))
                      (str/join (for [[name] writes] (allow "file-read* file-write*" "subpath" name)))
-                     (when socket (allow "network-outbound" "literal" "SOCKET"))
+                     (when pipe (allow "file-write-data" "literal" "PIPE"))
                      (when protect-git? protection)
                      (str/join (for [[name] denials] (format "\n(deny file-write* (subpath (param \"%s\")))" name))))
         parameters (concat [["WORKSPACE" root] ["JDK" jdk] ["ACCESS" (if read-only? "read" "write")]]
                            (when scratch [["SCRATCH" scratch]])
-                           (when socket [["SOCKET" socket]])
+                           (when pipe [["PIPE" pipe]])
                            reads programs writes denials)]
     (concat ["/usr/bin/sandbox-exec"]
             (mapcat (fn [[name value]] ["-D" (str name "=" value)]) parameters)

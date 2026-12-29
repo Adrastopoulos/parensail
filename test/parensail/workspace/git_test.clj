@@ -67,6 +67,11 @@
               (is (not (str/includes? (cell (shell (str "echo secret > data; " sign))) "SSH SIGNATURE")))
               (is (not (str/includes? (cell (shell (str "git cat-file commit HEAD | sed s/sailor@/other@/ > data; " sign))) "SSH SIGNATURE")))
               (is (str/includes? (cell (shell (str "git cat-file commit HEAD > data; " sign))) "SSH SIGNATURE"))))
+          (testing "large commits at the same time each get their own signature"
+            (cell (shell (str "for i in 1 2 3 4 5 6; do head -c 100000 /dev/zero | tr '\\0' $i"
+                              " | git commit-tree -S HEAD^{tree} > ../work/commit$i & done; wait; for i in 1 2 3 4 5 6; do"
+                              " git update-ref refs/heads/large$i $(cat commit$i); rm commit$i; done")))
+            (is (= (repeat 6 "G") (str/split-lines (git! repo "for-each-ref" "--format=%(signature:grade)" "refs/heads/large*")))))
           (is (not (str/starts-with? (cell (shell (str "cat " (.getParent (io/file repo)) "/key"))) "0")))
           (is (empty? @asked)))))))
 
