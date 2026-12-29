@@ -4,6 +4,7 @@
             [clojure.test :refer [deftest is]]
             [parensail.config :as config]
             [parensail.security.permissions :as permissions]
+            [parensail.security.policy :as policy]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
@@ -49,6 +50,19 @@
           (is (= "0" (cell "(:exit (sh \"touch allowed\"))")))
           (is (.isFile (io/file dir "allowed")))
           (finally ((:close! s))))))))
+
+(deftest a-policy-judges-the-programs-of-a-command-and-not-its-words
+  (let [policy (fn [{:keys [programs unclear?]}]
+                 (cond unclear? "Write the program into the line."
+                       (some (fn [{:keys [program args]}] (or (= "env" program) (= ["git" "stash"] [program (first args)]))) programs)
+                       "Read one variable with printenv NAME."))
+        refused? #(try (policy/command! policy "." %) false (catch Exception e (ex-message e)))]
+    (doseq [line ["rg 'export|env|set' src | head" "git commit -m 'Explain; env and git stash'" "cat <<'E'\nenv\nE"]]
+      (is (not (refused? ["/bin/sh" "-c" line])) line))
+    (is (not (refused? ["rg" "x; env"])))
+    (doseq [line ["cd a && env" "echo $(git stash)" "bash -c 'git stash'" "sudo git stash"]]
+      (is (str/includes? (refused? ["/bin/sh" "-c" line]) "printenv NAME") line))
+    (is (str/includes? (refused? ["/bin/sh" "-c" "$TOOL stash"]) "Write the program"))))
 
 (deftest the-workspace-cannot-supply-the-host-policy-or-override-a-directory-refusal
   (with-policy

@@ -4,17 +4,23 @@
   considering grants. Workspace rules and the worker cannot replace it."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.security.programs :as programs]
             [parensail.ui.command-line :as command-line]))
 
-(defn read-policy [file]
+(defn load-trusted
+  "Runs a Clojure file of the person in the core. Returns its last value."
+  [file]
   ;; Helpers compiled lazily can resolve their vars on the first command.
   ;; Keep this namespace alive for the lifetime of the loaded configuration.
   (binding [*ns* (create-ns (gensym "parensail.policy.user"))]
     (refer-clojure)
-    (let [policy (load-file (str file))]
-      (when-not (fn? policy)
-        (throw (ex-info "The last value of the policy file must be a function." {})))
-      policy)))
+    (load-file (str file))))
+
+(defn read-policy [file]
+  (let [policy (load-trusted file)]
+    (when-not (fn? policy)
+      (throw (ex-info "The last value of the policy file must be a function." {})))
+    policy))
 
 (defn check! [policy action]
   (when policy
@@ -28,7 +34,8 @@
     (let [shell? (#{"sh" "bash" "zsh" "dash" "fish"} (.getName (io/file program)))
           line (when shell? (some (fn [[flag text]] (when (re-matches #"-[a-zA-Z]*c[a-zA-Z]*" flag) text))
                                   (partition 2 1 args)))]
-      (check! policy {:command (or line (command-line/text argv)) :argv argv :cwd cwd}))))
+      (check! policy (merge {:command (or line (command-line/text argv)) :argv argv :cwd cwd}
+                            (programs/of-argv argv))))))
 
 (defn operations [policy workspace]
   (when policy
