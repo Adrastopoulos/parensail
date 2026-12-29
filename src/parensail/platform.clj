@@ -68,6 +68,12 @@
   [id]
   (when-let [command (:end-group system)] (command id)))
 
+(defn started
+  "A text that tells a process from a later one with the same number, or nil if none
+  runs with it."
+  [pid]
+  ((:started system) pid))
+
 (defn developer-tools
   "Git and other tools that are not in a directory for installed programs:
   :directories for the search path, :readable paths, and variables in :env."
