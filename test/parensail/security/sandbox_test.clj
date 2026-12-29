@@ -3,6 +3,7 @@
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [parensail.platform :as platform]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox])
   (:import [java.lang ProcessHandle]
@@ -189,6 +190,28 @@
         (spit (io/file program "private") "private")
         (with-open [worker (repl/start workspace {:executables [(str program)]})]
           (is (denied? (repl/evaluate worker "(slurp \"../tools/program/private\")"))))))))
+
+(deftest swift-runs-and-compiles-but-its-programs-stay-in-the-sandbox
+  (when (get-in (platform/developer-tools) [:env "SDKROOT"])
+    (with-directory
+      (fn [root]
+        (let [workspace (doto (io/file root "my project") .mkdir)
+              private (doto (io/file root "private") (spit "private"))]
+          (spit (io/file workspace "a.swift")
+                (str "import Foundation\nimport PDFKit\n"
+                     "print(PDFDocument().pageCount, (try? String(contentsOfFile: " (pr-str (str private)) ", encoding: .utf8)) ?? \"no file\")\n"
+                     "print(FileManager.default.createFile(atPath: " (pr-str (str (io/file root "new"))) ", contents: nil))\n"))
+          (with-open [web (ServerSocket. 0 5 (InetAddress/getLoopbackAddress))
+                      worker (repl/start workspace {})]
+            (spit (io/file workspace "net.c")
+                  (format (str "#include <arpa/inet.h>\n#include <stdio.h>\nint main() { struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(%d)};\n"
+                               "inet_aton(\"127.0.0.1\", &a.sin_addr); printf(\"%%d\", connect(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a)); }")
+                          (.getLocalPort web)))
+            (doseq [[line expected] {"swift a.swift" "0 no file\nfalse\n"
+                                     "swiftc a.swift -o a && ./a" "0 no file\nfalse\n"
+                                     "clang net.c -o net && ./net" "-1"}]
+              (is (= (pr-str expected) (repl/evaluate worker (format "(sh! %s)" (pr-str line)))) line)))
+          (is (not (.exists (io/file root "new")))))))))
 
 (deftest a-cell-reaches-no-other-program
   (with-directory
