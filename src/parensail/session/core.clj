@@ -167,7 +167,7 @@
   [{:keys [settings state worker event!] :as session}]
   (when (and (:init settings) (not (:read-only? settings)))
     (when-not @worker
-      (event! {:type :status :text "Loading helpers"})
+      (event! {:type :status :text "Starting"})
       (worker! session))
     (:helpers @state)))
 

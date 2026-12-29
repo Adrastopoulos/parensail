@@ -347,7 +347,7 @@
   "Returns a function of each event that observes the start of the first tool
   call and then, once, its title. Nothing else in the arguments is public."
   [call-parts observe]
-  (let [status {:type :status :text "Preparing cell"}
+  (let [status {:type :status :text "Writing code"}
         started? (volatile! false)
         untitled (volatile! nil)] ; the first call, while its title can still arrive
     (fn [event]
