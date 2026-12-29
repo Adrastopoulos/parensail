@@ -22,7 +22,7 @@
 
 (defn- price [{:keys [cost requests priced]}]
   (when cost
-    (str (String/format Locale/ROOT "$%.2f" (object-array [(/ cost 1e6)])) " at list prices"
+    (str (String/format Locale/ROOT "$%.2f" (object-array [(/ cost 1e6)]))
          (when (< (or priced 0) requests) (str ", for " (or priced 0) " of " requests " calls")))))
 
 (defn- spent [meter]

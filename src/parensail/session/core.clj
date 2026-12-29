@@ -8,6 +8,7 @@
             [parensail.agent.loop :as agent]
             [parensail.session.attachment :as attachment]
             [parensail.capabilities :as capabilities]
+            [parensail.config :as config]
             [parensail.agent.capacity :as capacity]
             [parensail.agent.compaction :as compaction]
             [parensail.workspace.code :as code]
@@ -458,7 +459,7 @@
         facts (volatile! nil)
         heard? (volatile! false)
         request {:connection (:connection settings) :model model :effort effort
-                 :long-cache? (not (:prompt settings)) :emit (constantly nil)}
+                 :price (config/price settings model) :long-cache? (not (:prompt settings)) :emit (constantly nil)}
         params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))

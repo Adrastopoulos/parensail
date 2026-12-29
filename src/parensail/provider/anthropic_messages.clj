@@ -102,4 +102,9 @@
    :body body
    :decode decode
    :call-parts call-parts
+   :counters {:input [:input_tokens] :output [:output_tokens]
+              :cache-read [:cache_read_input_tokens] :cache-write [:cache_creation_input_tokens]
+              :cache-write-long [:cache_creation :ephemeral_1h_input_tokens]}
+   ;; The input is only what the cache did not have.
+   :cache-apart? true
    :stops {:text #{"end_turn"} :calls #{"tool_use"}}})

@@ -54,6 +54,14 @@
       (is (thrown-with-msg? Exception #":context-windows" (read-edn config)))))
   (is (= {:context-windows {}} (read-edn "{:context-windows {}}"))))
 
+(deftest a-price-belongs-to-one-model-and-the-profile-comes-first
+  (let [settings (read-edn "{:prices {\"m\" {:input 4 :output 20}} :providers {:a {:prices {\"m\" {:input 1 :output 2 :cache-read 0.1}}}}}")]
+    (is (= {:input 4 :output 20} (config/price settings "m")))
+    (is (= 1 (:input (config/price (assoc settings :profile (get-in settings [:providers :a])) "m"))))
+    (is (nil? (config/price settings "other"))))
+  (doseq [price ["5" "{:input 4}" "{:input 4 :output -1}" "{:input 4 :output 1 :cached 2}"]]
+    (is (thrown-with-msg? Exception #":prices" (read-edn (str "{:prices {\"m\" " price "}}"))))))
+
 (deftest imported-service-profiles-keep-disabled-servers-out-and-local-overrides-win
   (let [file (File/createTempFile "parensail-services" ".json")
         load! #(read-edn (pr-str {:mcp-file (str file) :mcp {:local {:command "own"}}}))]
