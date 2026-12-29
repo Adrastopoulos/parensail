@@ -4,8 +4,8 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.provider :as provider]
-            [parensail.provider.http :refer [api-key complete error-of respond sse with-provider]]
-            [parensail.provider.turns :refer [prompt protocols text-turn]]))
+            [support.http :refer [api-key complete error-of respond sse with-provider]]
+            [support.turns :refer [prompt protocols text-turn]]))
 
 (deftest requests-use-the-endpoint-credential-and-effort-of-their-protocol
   (let [expected {:openai-chat ["POST /v1/chat/completions" "authorization" (str "Bearer " api-key)

@@ -7,7 +7,7 @@
             [parensail.session.attachment :as attachment]
             [parensail.workspace.git :as git]
             [parensail.session.memory :as memory]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))

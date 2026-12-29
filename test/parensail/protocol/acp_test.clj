@@ -1,11 +1,17 @@
 (ns parensail.protocol.acp-test
-  "Speaks ACP to a child process over its real stdin and stdout."
+  "Speaks ACP to a child process over its real stdin and stdout, or to a server in
+  this process with real sessions."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.protocol.acp :as acp])
-  (:import [java.io BufferedReader Writer]
+            [parensail.protocol.acp :as acp]
+            [parensail.session.core :as session]
+            [parensail.session.history :as history])
+  (:import [java.io BufferedReader StringWriter Writer]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]
+           [java.time Instant]
            [java.util.concurrent TimeUnit]))
 
 (def ^:private saved-id "0b9b4c1e-5c0a-4a53-9f0e-0d2f3c1b7a55")
@@ -369,3 +375,140 @@
         (is (= {:code -32602 :message "This is not a PNG"} (:error (peek (send "b" (image "bad"))))))
         (is (= -32602 (get-in (peek (send "c" {:type "image"})) [:error :code])))
         (is (= "end_turn" (get-in (peek (send "d" {:type "text" :text "still open"})) [:result :stopReason])))))))
+
+(defn- request [list-sessions params]
+  (let [input (str/join "\n" (map json/write-str
+                                  [{:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion 1}}
+                                   {:jsonrpc "2.0" :id 2 :method "session/list" :params params}
+                                   {:jsonrpc "2.0" :id 3 :method "session/fork" :params {}}]))
+        output (with-in-str input
+                 (with-out-str
+                   (acp/serve! session/open-session :list-sessions list-sessions)))]
+    (into {} (for [line (str/split-lines output)
+                   :let [reply (json/read-str line :key-fn keyword)]]
+               [(:id reply) reply]))))
+
+(deftest listing-is-opt-in
+  (let [replies (request nil {})]
+    (is (not (contains? (get-in replies [1 :result :agentCapabilities :sessionCapabilities]) :list)))
+    (is (not (contains? (get-in replies [1 :result :agentCapabilities :sessionCapabilities]) :fork)))
+    (is (= -32601 (get-in replies [3 :error :code])))
+    (is (= -32601 (get-in replies [2 :error :code])))))
+
+(deftest an-ephemeral-client-cannot-list-or-replay-even-a-known-id
+  (let [input (str/join "\n" (map json/write-str
+                                  [{:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion 1}}
+                                   {:jsonrpc "2.0" :id 2 :method "session/list" :params {}}
+                                   {:jsonrpc "2.0" :id 5 :method "session/fork"
+                                    :params {:sessionId (str (random-uuid)) :cwd (System/getProperty "user.dir")}}
+                                   {:jsonrpc "2.0" :id 4 :method "session/resume"
+                                    :params {:sessionId (str (random-uuid)) :cwd (System/getProperty "user.dir")}}
+                                   {:jsonrpc "2.0" :id 3 :method "session/load"
+                                    :params {:sessionId (str (random-uuid)) :cwd (System/getProperty "user.dir")}}]))
+        output (with-in-str input
+                 (with-out-str (acp/serve! session/open-session :list-sessions history/recent :fork? true :no-history true)))
+        replies (into {} (for [line (str/split-lines output)
+                               :let [msg (json/read-str line :key-fn keyword)]]
+                           [(:id msg) msg]))]
+    (is (false? (get-in replies [1 :result :agentCapabilities :loadSession])))
+    (is (nil? (get-in replies [1 :result :agentCapabilities :sessionCapabilities :list])))
+    (is (not (contains? (get-in replies [1 :result :agentCapabilities :sessionCapabilities]) :resume)))
+    (is (not (contains? (get-in replies [1 :result :agentCapabilities :sessionCapabilities]) :fork)))
+    (doseq [id [2 3 4 5]]
+      (is (= -32601 (get-in replies [id :error :code]))))))
+
+(deftest list-saved-sessions
+  (let [dir (.toFile (Files/createTempDirectory (.toPath (io/file ".")) "listing-" (make-array FileAttribute 0)))
+        workspace (io/file dir "project")
+        cwd (.getCanonicalPath workspace)
+        settings {:workspace cwd :state-dir (io/file dir "state")}
+        recent (fn [path] (history/recent (assoc settings :workspace (or path cwd))))
+        page (fn [params] (get-in (request recent params) [2 :result]))]
+    (try
+      (.mkdir workspace)
+      (let [empty-replies (request recent {})]
+        (is (= {} (get-in empty-replies [1 :result :agentCapabilities :sessionCapabilities :list])))
+        (is (= {:sessions []} (get-in empty-replies [2 :result]))))
+      (dotimes [i 21]
+        (when (= i 20)
+          (let [full-page (page {:cwd cwd})]
+            (is (= 20 (count (:sessions full-page))))
+            (is (not (contains? full-page :nextCursor)))))
+        (with-open [store (history/open-session settings nil)]
+          (history/save! store {:messages [] :model "offline" :pending (str "Investigate shard " i)})))
+      (let [expected (mapv (fn [{:keys [id title updated-at]}]
+                             {:sessionId id :title title :cwd cwd :updatedAt (str (Instant/ofEpochMilli updated-at))})
+                           (history/recent settings))
+            first-page (page {:cwd (str cwd "/.")})
+            cursor (:nextCursor first-page)
+            last-page (page {:cwd cwd :cursor cursor})]
+        (is (string? cursor))
+        (is (= (subvec expected 0 20) (:sessions first-page)))
+        (is (= {:sessions (subvec expected 20)} last-page))
+        (is (= (or (System/getProperty "parensail.workspace") (System/getProperty "user.dir"))
+               (get-in (page {}) [:sessions 0 :cwd])))
+        (is (= cwd (get-in (request (fn [path] (map #(assoc % :cwd cwd) (recent path))) {})
+                           [2 :result :sessions 0 :cwd]))))
+      (let [other (io/file dir "other")]
+        (.mkdir other)
+        (is (= {:sessions []} (page {:cwd (.getCanonicalPath other)}))))
+      (doseq [params [{:cwd "relative"} {:cwd 1} {:cursor 1} {:cursor ""} {:cursor "invalid"}
+                      {:cursor (str (random-uuid))}]]
+        (is (= -32602 (get-in (request recent params) [2 :error :code])) (str params)))
+      (finally (run! io/delete-file (reverse (file-seq dir)))))))
+
+;; Run the actual session/load handler synchronously, without a transport or model.
+(defn- load-updates [settings id]
+  (let [out (StringWriter.)
+        sessions (atom {})
+        connection {:out out :initialized? (volatile! true) :sessions sessions
+                    :open-session #(session/open-session (merge settings %))}]
+    (try
+      ((#'acp/prepare connection "session/load" {"sessionId" id "cwd" (:workspace settings)}))
+      (mapv #(get-in (json/read-str % :key-fn keyword) [:params :update])
+            (str/split-lines (str out)))
+      (finally (doseq [s (vals @sessions)] ((:close! @s)))))))
+
+(defn- save-and-close [settings snapshots]
+  (with-open [store (history/open-session settings nil)]
+    (doseq [snapshot snapshots] (history/save! store (assoc snapshot :model "offline")))
+    (:id store)))
+
+(deftest load-preserves-the-latest-request-across-checkpoints
+  (let [dir (.toFile (Files/createTempDirectory (.toPath (io/file ".")) "handoff-" (make-array FileAttribute 0)))
+        workspace (io/file dir "project")
+        settings {:workspace (.getCanonicalPath workspace) :state-dir (io/file dir "state") :read-only? true}
+        prompt "Check the second shard before reporting."
+        prior [{:role "user" :content "Check the first shard."}
+               {:role "assistant" :content "First shard passed."}]
+        pending {:messages prior :pending prompt :interrupted? true}
+        running (conj prior {:role "user" :content prompt}
+                      {:role "assistant" :content "" :tool_calls
+                       [{:id "check" :type "function" :function {:name "repl" :arguments "{\"code\":\"(+ 1 1)\"}"}}]})
+        interrupted {:messages (conj running {:role "tool" :tool_call_id "check" :skipped? true
+                                              :content "Interrupted. Inspect the workspace before retrying; effects may be partial."})
+                     :interrupted? true}
+        completed {:messages (conj running {:role "tool" :tool_call_id "check" :content "2"}
+                                   {:role "assistant" :content "Second shard passed."})
+                   :interrupted? false}]
+    (try
+      (.mkdir workspace)
+      (doseq [[stage saves status] [[:before-reply [pending] nil]
+                                    [:during-tool [pending interrupted] "failed"]
+                                    [:completed [pending interrupted completed] "completed"]]]
+        (testing (name stage)
+          (let [id (save-and-close settings saves)
+                snapshot (with-open [store (history/open-session settings id)] (:snapshot store))
+                updates (load-updates settings id)]
+            (when (= stage :before-reply)
+              (is (= ["user_message_chunk" "agent_message_chunk" "user_message_chunk"]
+                     (mapv :sessionUpdate updates))))
+            (is (= (:pending (peek saves)) (:pending snapshot)))
+            (is (= (:interrupted? (peek saves)) (:interrupted? snapshot)))
+            (is (= (if (= stage :completed) ["2"] [])
+                   (mapv :result (history/recent-cells (:messages snapshot)))))
+            (is (= status (some :status (filter #(= "tool_call_update" (:sessionUpdate %)) updates))))
+            (is (= ["Check the first shard." prompt]
+                   (mapv #(get-in % [:content :text])
+                         (filter #(= "user_message_chunk" (:sessionUpdate %)) updates)))))))
+      (finally (run! io/delete-file (reverse (file-seq dir)))))))

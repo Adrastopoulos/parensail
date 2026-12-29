@@ -5,8 +5,10 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.session.history :as history])
   (:import [java.io Closeable File RandomAccessFile]
-           [java.nio.file Files LinkOption]
-           [java.nio.file.attribute FileAttribute PosixFilePermissions]))
+           [java.nio.file Files FileVisitOption LinkOption Path]
+           [java.nio.file.attribute FileAttribute PosixFilePermissions]
+           [java.security MessageDigest]
+           [java.util HexFormat]))
 
 (def ^:private first-turn
   {:model "model-a" :effort "high" :interrupted? false
@@ -155,3 +157,272 @@
                (map (juxt :id :updated-at :title) (history/recent settings))))
         (is (thrown-with-msg? Exception (re-pattern (str damaged " is malformed")) (resume settings damaged)))
         (is (= first-turn (dissoc (resume settings :latest) :pending)))))))
+
+(def ^:private legacy-id "cbf5fff2-1111-4222-8333-444455556666")
+(def ^:private legacy-turn
+  {:model "model-a" :effort "high" :interrupted? true
+   :messages [{:role "user" :content "Fix the é bug"} {:role "assistant" :content "Which one?"}]})
+(def ^:private legacy-text
+  ;; Exact bytes from before saves had a directory.
+  (str "[{\"role\":\"user\",\"content\":\"Fix the \\u00e9 bug\"},{\"role\":\"assistant\",\"content\":\"Which one?\"}]\n"
+       "{\"model\":\"model-a\",\"effort\":\"high\",\"interrupted?\":true,\"keep\":0,\"title\":\"Fix the \\u00e9 bug\"}\n"))
+(def ^:private next-turn (update legacy-turn :messages conj {:role "user" :content "The second one"}))
+
+(defn- with-three-dirs
+  "Calls f with the settings of three directories that share one storage directory."
+  [f]
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "global" (make-array FileAttribute 0))))
+        settings (fn [name] {:workspace (str (doto (io/file root name) .mkdir)) :state-dir (io/file root "state")})]
+    (try (apply f (map settings ["old" "new" "third"]))
+         (finally (with-open [paths (Files/walk (.toPath root) (make-array FileVisitOption 0))]
+                    (run! #(Files/delete %) (reverse (iterator-seq (.iterator paths)))))))))
+
+(defn- store ^File [{:keys [state-dir ^String workspace]}]
+  (io/file state-dir (.formatHex (HexFormat/of) (.digest (MessageDigest/getInstance "SHA-256")
+                                                         (.getBytes workspace "UTF-8")))))
+
+(defn- journal! ^File [settings id text]
+  (doto (io/file (store settings) (str id ".jsonl")) io/make-parents (spit text)))
+
+(defn- link! [link target]
+  (Files/createSymbolicLink (.toPath (io/file link)) (.toPath (io/file target)) (make-array FileAttribute 0)))
+
+(defn- contents
+  "Everything in the storage directory that a lookup could change."
+  [{:keys [state-dir]}]
+  (let [no-follow (into-array LinkOption [LinkOption/NOFOLLOW_LINKS])]
+    (into {} (for [^File file (file-seq state-dir)
+                   :let [^Path path (.toPath file)]]
+               [(str file) [(str (Files/getLastModifiedTime path no-follow))
+                            (PosixFilePermissions/toString (Files/getPosixFilePermissions path no-follow))
+                            ;; Closing a lock file here would drop the lock of this process.
+                            (when (str/ends-with? (str file) ".jsonl") (slurp file))]]))))
+
+(defn- anywhere [settings] (assoc settings :global-resume? true))
+
+(defn- not-found? [f & args]
+  (= {:not-found true} (try (apply f args) (catch clojure.lang.ExceptionInfo e (ex-data e)))))
+
+(deftest a-session-from-another-directory-continues-in-its-own-store
+  (with-three-dirs
+    (fn [old new third]
+      (let [file (journal! old legacy-id legacy-text)
+            place #(select-keys (history/locate % "cbf5") [:id :workspace :local?])]
+        (testing "a save without a directory has one only where its store proves it"
+          (is (= {:id legacy-id :workspace (:workspace old) :local? true} (place old)))
+          (is (= {:id legacy-id :workspace nil :local? false} (place new)))
+          (is (= [(history/locate new legacy-id)] (history/all-recent new)))
+          (is (= "Fix the é bug" (:title (history/locate new legacy-id)))))
+        (testing "other directories find it only by an ID and on request"
+          (is (empty? (history/recent new)))
+          (is (not-found? resume new legacy-id))
+          (is (not-found? resume (anywhere new) :latest))
+          (is (not-found? history/fork-state (anywhere new) legacy-id nil)))
+        (with-open [^Closeable session (history/open-session (anywhere new) "CBF5FFF2")]
+          (is (= legacy-turn (:snapshot session)))
+          (history/save! session next-turn))
+        (is (str/starts-with? (slurp file) legacy-text))
+        (is (= [file] (filter #(str/ends-with? (str %) ".jsonl") (file-seq (:state-dir old)))))
+        (is (= [true true false] (map (comp :local? place) [old new third])))
+        (is (= #{(:workspace new)} (set (map (comp :workspace place) [old new third]))))
+        (is (= next-turn (resume old :latest) (resume old legacy-id) (resume (anywhere third) legacy-id)))
+        (is (empty? (history/recent new)))))))
+
+(deftest a-moved-session-keeps-its-id-lock-and-store
+  (with-three-dirs
+    (fn [old new _]
+      (with-open [^Closeable session (history/open-session old nil)]
+        (history/save! session legacy-turn)
+        (is (= (:workspace old) (:workspace (history/locate new (:id session)))))
+        (history/save! session (assoc next-turn :workspace (:workspace new)))
+        (is (= {:id (:id session) :workspace (:workspace new)}
+               (select-keys (history/locate old (:id session)) [:id :workspace])))
+        (is (thrown-with-msg? Exception #"in use" (resume (anywhere new) (:id session)))))
+      (is (= next-turn (resume old :latest))))))
+
+(deftest a-selector-that-does-not-name-one-usable-session-changes-nothing
+  (with-three-dirs
+    (fn [old new third]
+      (let [[a b damaged copied] ["abcdef01-1111-4222-8333-444455556666" "abcdef01-2222-4222-8333-444455556666"
+                                  "dddddddd-1111-4222-8333-444455556666" "eeeeeeee-1111-4222-8333-444455556666"]]
+        (doseq [[settings id text] [[old a legacy-text] [new b legacy-text] [old damaged (str legacy-text "damage\n")]
+                                    [old copied legacy-text] [third copied legacy-text]]]
+          (journal! settings id text))
+        (io/make-parents (io/file (:state-dir old) "backup" "x"))
+        (spit (io/file (:state-dir old) "backup" (str legacy-id ".jsonl")) legacy-text)
+        (let [before (contents old)
+              lookups [history/locate history/read-snapshot #(resume (anywhere %1) %2)]]
+          (doseq [lookup lookups]
+            (doseq [selector ["" "-" "Fix the é bug" legacy-id "abcdef011" "abcdef01_1111" (str a "0")
+                              (str "../" (.getName (store old)) "/" a) "abcdef0?" "abcdef01-1111-4222-8333-444455556666.jsonl"]]
+              (is (not-found? lookup third selector) (pr-str selector)))
+            (doseq [selector ["a" "ABCDEF01" "abcdef01-"]]
+              (is (thrown-with-msg? Exception (re-pattern (str "More than one session.* (" a ", " b "|" b ", " a ")"))
+                                    (lookup third selector))))
+            ;; The copies can differ, also when one is from this directory.
+            (is (thrown-with-msg? Exception #"More than one session" (lookup third copied))))
+          (is (thrown-with-msg? Exception #"malformed" (resume (anywhere new) damaged)))
+          (is (thrown-with-msg? Exception #"malformed" (history/read-snapshot new damaged)))
+          (is (= "[unreadable session]" (:title (history/locate new damaged))))
+          (is (= [a b] (map #(:id (history/locate third %)) ["ABCDEF01-1" "abcdef01-2"])))
+          (is (= before (contents old))))))))
+
+(deftest a-search-never-follows-a-link
+  (with-three-dirs
+    (fn [old new third]
+      (let [outside (doto (io/file (:workspace third) "outside") .mkdir)
+            planted (io/file outside (str legacy-id ".jsonl"))
+            locked "abcdef01-1111-4222-8333-444455556666"
+            lock-target (io/file outside "lock-target")
+            listed #(map :id (history/all-recent new))]
+        (spit planted legacy-text)
+        (journal! old locked legacy-text)
+        (link! (io/file (store old) (str legacy-id ".jsonl")) planted)
+        (link! (store new) outside)
+        (link! (io/file (store old) (str locked ".lock")) lock-target)
+        (is (= [locked] (listed)))
+        (doseq [lookup [history/locate history/read-snapshot #(resume (anywhere %1) %2)]]
+          (is (not-found? lookup old legacy-id)))
+        (testing "the store of this directory"
+          (doseq [use [history/storage-directory history/storage-directory! history/recent #(history/open-session % nil) #(resume % legacy-id)]]
+            (is (thrown-with-msg? Exception #"not a link" (use new)))))
+        (testing "a lock file, whether its target exists or not"
+          (is (thrown-with-msg? Exception #"Unable to open" (resume old locked)))
+          (is (not (.exists lock-target)))
+          (spit lock-target "keep")
+          (is (thrown-with-msg? Exception #"Unable to open" (resume (anywhere third) locked)))
+          (is (= "keep" (slurp lock-target)))
+          (is (= legacy-turn (select-keys (history/read-snapshot third locked) (keys legacy-turn)))))))))
+
+(deftest a-workspace-and-the-storage-cannot-contain-each-other
+  (with-three-dirs
+    (fn [old _ _]
+      (journal! old legacy-id legacy-text)
+      (let [{:keys [^File state-dir]} old
+            before (contents old)]
+        (doseq [workspace [(.getParentFile state-dir) state-dir (store old)]
+                use [history/check-storage! history/storage-directory history/storage-directory! history/recent history/all-recent #(history/locate % legacy-id)
+                     #(history/read-snapshot % legacy-id) #(history/open-session (anywhere %) legacy-id)
+                     #(history/open-session % nil)]]
+          (is (thrown-with-msg? Exception #"outside the workspace" (use (assoc old :workspace (str workspace))))))
+        (is (nil? (history/check-storage! old)))
+        (is (= before (contents old)))))))
+
+(deftest only-a-write-creates-the-private-directory-of-a-workspace
+  (with-three-dirs
+    (fn [{:keys [^File state-dir] :as old} _ _]
+      (is (= (store old) (history/storage-directory old)))
+      (is (empty? (history/all-recent old)))
+      (is (not (.exists state-dir)))
+      (is (= (store old) (history/storage-directory! old) (history/storage-directory! old)))
+      (is (= #{"rwx------"} (set (map second (vals (contents old)))))))))
+
+(deftest a-session-in-use-can-be-read-but-not-opened
+  (with-three-dirs
+    (fn [old new _]
+      (with-open [^Closeable session (history/open-session old nil)]
+        (let [{:keys [id path]} session
+              read-it #(history/read-snapshot new (subs id 0 8))
+              attempt (pr-str `(do (require 'parensail.session.history)
+                                   (try (.close (history/open-session ~(update (anywhere new) :state-dir str) ~id))
+                                        (catch Exception e# (print (ex-message e#))))))]
+          (is (not-found? read-it))
+          (history/save! session legacy-turn)
+          (history/save! session next-turn)
+          (is (= (assoc next-turn :id id :workspace (:workspace old) :local? false :title "Fix the é bug")
+                 (dissoc (read-it) :updated-at)))
+          (testing "part of a save is not a save, and stays for the owner to replace"
+            (doseq [part ["[{\"role\":\"user\"" ",\"content\":\"x\"}]\n" "{\"model\":\"model-b\",\"keep\":0"]]
+              (spit path part :append true)
+              (let [before (contents old)]
+                (is (= next-turn (select-keys (read-it) (keys next-turn))))
+                (is (= before (contents old))))))
+          (is (thrown-with-msg? Exception #"in use" (resume (anywhere new) id)))
+          (is (= (str "Session " id " is in use.")
+                 (:out (sh (str (System/getProperty "java.home") "/bin/java")
+                           "-cp" (System/getProperty "java.class.path") "clojure.main" "-e" attempt))))
+          (history/save! session legacy-turn)
+          (is (= legacy-turn (select-keys (read-it) (keys legacy-turn)))))))))
+
+(defn- with-store [f]
+  (let [root (.toFile (Files/createTempDirectory (.toPath (io/file ".")) "journal-" (make-array FileAttribute 0)))]
+    (try
+      (f {:workspace (doto (io/file root "project") .mkdir) :state-dir (io/file root "state")})
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest growing-checkpoints-and-earlier-edits
+  (with-store
+    (fn [settings]
+      (let [initial {:model "offline" :messages [] :pending "Queued" :interrupted? true}
+            transcript (into [{} {:role "user" :content "Initial"}]
+                             (map #(hash-map :role "assistant" :content (str %))) (range 160))
+            edited (assoc-in transcript [64 :content] "revision")
+            revised {:model "offline" :interrupted? false :messages (subvec edited 1)}
+            final (assoc revised :messages (subvec (assoc-in edited [1 :content] "New goal") 1 90))
+            id (with-open [store (history/open-session settings nil)]
+                 (history/save! store initial)
+                 (is (= "Queued" (:title (first (history/recent settings)))))
+                 (doseq [end (range 2 (inc (count transcript)))]
+                   (history/save! store (assoc final :messages (subvec transcript 1 end))))
+                 (is (= "Initial" (:title (first (history/recent settings)))))
+                 (let [invalid (assoc-in transcript [96 :role] "system")]
+                   (is (thrown-with-msg? Exception #"only user"
+                                         (history/save! store (assoc revised :messages (subvec invalid 1))))))
+                 (history/save! store revised)
+                 (:id store))]
+        (is (= revised (resume settings id)))
+        (with-open [store (history/open-session settings id)] (history/save! store final))
+        (is (= final (resume settings id)))
+        (is (= "New goal" (:title (first (history/recent settings)))))
+        (with-open [store (history/open-session settings id)] (history/save! store initial))
+        (is (= initial (resume settings id)))
+        (is (= "Queued" (:title (first (history/recent settings)))))))))
+
+(deftest a-torn-result-keeps-the-last-complete-provisional-batch
+  (with-store
+    (fn [settings]
+      (let [call (fn [id] {:id id :type "function" :function {:name "repl" :arguments "{}"}})
+            skipped (fn [id] {:role "tool" :tool_call_id id :skipped? true :content "Interrupted."})
+            batch {:model "offline" :interrupted? true
+                   :messages [{:role "user" :content "Check both shards."}
+                              {:role "assistant" :content "" :tool_calls [(call "a") (call "b")]}
+                              (skipped "a") (skipped "b")]}
+            partial (assoc-in batch [:messages 2] {:role "tool" :tool_call_id "a" :content "Done"})
+            done (assoc-in partial [:messages 3] {:role "tool" :tool_call_id "b" :content "Done"})
+            corrected (update partial :messages conj {:role "user" :content "Do not retry shard B."})
+            [id path] (with-open [store (history/open-session settings nil)]
+                        (doseq [snapshot [batch partial done]] (history/save! store snapshot))
+                        [(:id store) (:path store)])]
+        (is (= done (resume settings id)))
+        (with-open [file (RandomAccessFile. ^File path "rw")]
+          (.setLength file (dec (.length file))))
+        (is (= partial (resume settings id)))
+        (with-open [store (history/open-session settings id)] (history/save! store corrected))
+        (is (= corrected (resume settings id)))))))
+
+(deftest torn-large-round-never-reappears-after-another-save
+  (with-store
+    (fn [settings]
+      (let [pending {:model "offline" :pending "Review" :interrupted? true :messages []}
+            round {:model "offline" :interrupted? true
+                   :messages [{:role "user" :content "Review again"}
+                              {:role "assistant" :content "" :tool_calls
+                               [{:id "t" :type "function" :function {:name "repl" :arguments "{}"}}]}
+                              {:role "tool" :tool_call_id "t" :content (.repeat "é\n" 1500)}]}
+            replacement (assoc pending :pending "New request")]
+        (doseq [boundary [:inside-array :after-array :inside-state :before-lf]]
+          (let [[id ^File path] (with-open [store (history/open-session settings nil)]
+                                  (history/save! store pending)
+                                  (history/save! store round)
+                                  [(:id store) (:path store)])]
+            (with-open [file (RandomAccessFile. path "rw")]
+              (.readLine file)
+              (.readLine file)
+              (let [end (.getFilePointer file)]
+                (.setLength file (case boundary
+                                   :inside-array 8192 :after-array end
+                                   :inside-state (inc end) :before-lf (dec (.length file))))))
+            (is (= pending (resume settings id)))
+            (is (= "Review" (some #(when (= id (:id %)) (:title %)) (history/recent settings))))
+            (with-open [store (history/open-session settings id)] (history/save! store replacement))
+            (is (= replacement (resume settings id)))))))))

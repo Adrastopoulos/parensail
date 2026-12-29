@@ -12,7 +12,7 @@
             [parensail.image :as image]
             [parensail.protocol.mcp :as mcp]
             [parensail.protocol.oauth.discovery :as discovery]
-            [parensail.oauth.server :as server]
+            [support.oauth-server :as server]
             [parensail.repl.host :as repl]
             [parensail.server :as core]
             [parensail.session.core :as session])

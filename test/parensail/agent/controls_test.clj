@@ -2,7 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.agent.controls :as controls]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.repl.host :as repl]
             [parensail.session.core :as session]))
 

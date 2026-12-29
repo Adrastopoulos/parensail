@@ -6,7 +6,7 @@
             [parensail.image :as image]
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.link :as link]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))

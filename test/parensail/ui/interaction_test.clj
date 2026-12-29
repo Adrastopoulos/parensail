@@ -1,7 +1,7 @@
 (ns parensail.ui.interaction-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
-            [parensail.emulator :refer [await!]]
+            [support.emulator :refer [await!]]
             [parensail.ui.client :as client]
             [parensail.session.history :as history]
             [parensail.ui.interaction :as interaction]

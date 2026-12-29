@@ -7,8 +7,8 @@
             [parensail.commands.session.status :as status]
             [parensail.security.permissions :as permissions]
             [parensail.provider :as provider]
-            [parensail.provider.http :as http]
-            [parensail.provider.turns :as turns]
+            [support.http :as http]
+            [support.turns :as turns]
             [parensail.session.core :as session]
             [parensail.ui.terminal :as term])
   (:import [java.nio.file Files]

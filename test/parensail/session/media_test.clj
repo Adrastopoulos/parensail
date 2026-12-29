@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.session.media :as media]
-            [parensail.pictures :refer [base64 huge-png picture webp]])
+            [support.pictures :refer [base64 huge-png picture webp]])
   (:import [java.io ByteArrayInputStream]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]

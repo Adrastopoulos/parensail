@@ -1,7 +1,7 @@
 (ns parensail.ui.workbench-test
   (:require [clojure.test :refer [deftest is]]
             [parensail.provider :as provider]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.ui.workbench :as workbench]))
 
 (deftest closing-the-console-waits-for-the-active-status-read-to-release-its-resources

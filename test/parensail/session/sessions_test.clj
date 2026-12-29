@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.commands.chat.resume :as resume]
-            [parensail.core :refer [with-core]]
+            [support.core :refer [with-core]]
             [parensail.session.history :as history]
             [parensail.session.sessions :as sessions]
             [parensail.ui.terminal :as term])

@@ -6,8 +6,8 @@
             [parensail.agent.compaction :as compaction]
             [parensail.agent.context :as context]
             [parensail.agent.recall :as recall]
-            [parensail.pictures :refer [picture]]
-            [parensail.provider.http :as http]
+            [support.pictures :refer [picture]]
+            [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
