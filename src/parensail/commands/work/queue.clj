@@ -13,4 +13,4 @@
            (cond (nil? items) nil
                  (empty? items) (term/note! ui "Queue empty.")
                  :else (doseq [{:keys [label kind]} items]
-                         (term/trace! ui (if (= "steer" kind) "  Steer  " "  Next   ") label))))})
+                         (term/trace! ui (if (= "steer" kind) "  Waits  " "  Next   ") label))))})

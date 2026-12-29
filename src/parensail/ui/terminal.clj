@@ -211,10 +211,13 @@
 
 (defn- queued-line [ui queue width]
   (when-let [item (some #(when (#{:steer :follow-up} (:kind %)) %) (when queue (queue)))]
-    (let [prefix (if (= :steer (:kind item)) "  Steer  " "  Next  ")
-          hint (when (and (> width 48) (= 1 (count (queue)))) "  Alt+↑ edit")]
-      (str (style ui :warn prefix) (theme/clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
-           (style ui :dim (or hint "")) "\n"))))
+    (if (= :steer (:kind item))
+      ;; The conversation shows the message itself already.
+      (str (style ui :muted (theme/clip "  Your message waits for the current step · Enter sends it now · Alt+↑ takes it back" width)) "\n")
+      (let [prefix "  Next  "
+            hint (when (and (> width 48) (= 1 (count (queue)))) "  Alt+↑ edit")]
+        (str (style ui :warn prefix) (theme/clip (one-line (:label item)) (max 1 (- width (count prefix) (count hint))))
+             (style ui :dim (or hint "")) "\n")))))
 
 (defn parts [{:keys [view prompt activity ^Terminal terminal] :as ui}]
   (let [cols (width ui)
