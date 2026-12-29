@@ -63,4 +63,4 @@ The last of the three numbers changes for repairs only and the middle one for so
 
 To take back a bad release, mark the one before as the latest with `gh release edit v0.1.0 --latest`, or if there is none, turn it into a draft again with `gh release edit v0.1.0 --draft`. Installed copies stay as they are until the next release, so publish a repair soon.
 
-`bin/build DIRECTORY` builds the same for your own platform, with JDK 25 and its `jlink`.
+`bin/build DIRECTORY` builds the same for your own platform, with JDK 25 and its `jlink`. On Linux, `jlink` also needs `objcopy` from the package `binutils`.
