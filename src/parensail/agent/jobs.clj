@@ -62,6 +62,11 @@
 (defn listing [jobs]
   (mapv summary (sort-by :started (vals (:entries @jobs)))))
 
+(defn running
+  "How many entries have not ended."
+  [jobs]
+  (count (filter #(= :running (:state %)) (vals (:entries @jobs)))))
+
 (defn- entry! [jobs id]
   (or (get-in @jobs [:entries id]) (throw (ex-info "Unknown job. See (job/list)." {}))))
 
