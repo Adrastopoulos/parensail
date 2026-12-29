@@ -28,7 +28,8 @@
       (spit (io/file (:workspace b) "AGENTS.md") "folder-b-only")
       (http/with-provider :openai-chat [(answer "First reply.") (answer "Second reply.")]
         (fn [conn requests]
-          (let [current (atom (session/open-session (assoc a :connection conn :commands true :web true
+          (let [current (atom (session/open-session (assoc a :connection conn :commands true
+                                                           :web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}
                                                            :allow-search true :allowed-commands [["echo" "no"]]
                                                            :model-override "alpha" :approve (constantly false))))
                 id (:id @current)]

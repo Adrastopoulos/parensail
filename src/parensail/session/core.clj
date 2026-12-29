@@ -808,7 +808,8 @@
         policy (or (:policy kept)
                    (permissions/policy (assoc settings :kept-grants
                                               (when (and save? (not read-only?)) (grants/load-for settings @project)))))
-        clients (or (:clients kept) (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!}))
+        _ (web/check! (:web settings) mcp)
+        clients (or (:clients kept) (mcp/open-session mcp {:settings settings :event! event!}))
         sources (or (:web-results kept) (atom []))
         worker (or (:worker kept) (atom nil))
         ;; The operations of a process that has not run anything are those of the old session.
