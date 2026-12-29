@@ -16,6 +16,7 @@
            [java.io OutputStream]
            [java.net InetAddress InetSocketAddress URI]
            [java.nio.charset StandardCharsets]
+           [java.time Duration Instant]
            [java.util.concurrent Executors Flow$Publisher Flow$Subscriber Flow$Subscription LinkedBlockingQueue]))
 
 (def ^:private size-limit (* 256 1024))
@@ -71,6 +72,40 @@
   [{:keys [chat]} reason]
   (when-let [{:keys [inbox]} @chat] (tasks/cancel-all! inbox reason)))
 
+;; Notes
+
+(defn- short-name [caller] (if (parse-uuid caller) (str "chat " (subs caller 0 8)) (str "program " caller)))
+
+(defn digest!
+  "One line about the notes that other agents have sent, for the start of a turn, or nil
+  without a new one. Their text is not in it, because it must not count as the person's."
+  [{:keys [chat]}]
+  (when-let [notes (some-> (:inbox @chat) tasks/tell!)]
+    (str (count notes) (if (next notes) " notes" " note") " from other agents: "
+         (str/join ", " (for [[caller sent] (group-by :caller notes)] (str (short-name caller) " (" (count sent) ")")))
+         ". They wait for no answer. (peer/read) shows them, if they can matter for your work.")))
+
+(defn digest-again!
+  "The turn that got the last digest failed before it was saved."
+  [{:keys [chat]}]
+  (some-> (:inbox @chat) tasks/tell-again!))
+
+(defn- remind!
+  "Wakes the chat when its oldest new note has waited as long as the agent has set."
+  [{:keys [chat] :as post}]
+  (let [{:keys [inbox background]} @chat
+        minutes (some-> inbox tasks/attention :minutes)]
+    (when-let [{:keys [id at]} (when minutes (first (tasks/untold inbox)))]
+      (Thread/startVirtualThread
+       (fn []
+         (let [waited (.toMillis (Duration/between (Instant/parse at) (Instant/now)))
+               whole (long (* 60000 minutes))]
+           ;; The clock can have been set since then.
+           (Thread/sleep (long (max 0 (min whole (- whole waited))))))
+         (when (and (identical? inbox (:inbox @chat)) (= minutes (:minutes (tasks/attention inbox)))
+                    (some #(= id (:id %)) (tasks/untold inbox)))
+           (when-let [text (digest! post)] (jobs/tell! background {:id "notes" :text text}))))))))
+
 (defn waiting
   "The messages that no turn has started on."
   [{:keys [chat]}]
@@ -80,7 +115,7 @@
   "What other agents wrote to this chat, oldest first, as `compaction/keep-in-window` takes it."
   [{:keys [chat]}]
   (when-let [{:keys [inbox]} @chat]
-    (for [{:keys [id caller state messages]} (tasks/all inbox)]
+    (for [{:keys [id caller state messages note?]} (tasks/all inbox) :when (not note?)]
       {:id id :from (sender caller) :open? (not (tasks/ended state))
        :text (str/join "\n" (keep #(when (= :caller (:from %)) (:text %)) messages))})))
 
@@ -92,7 +127,9 @@
 (defn heard!
   "The conversation is saved with everything that the agent has heard."
   [{:keys [chat]}]
-  (when-let [{:keys [outbox background]} @chat] (sent/heard! outbox background)))
+  (when-let [{:keys [inbox outbox background]} @chat]
+    (sent/heard! outbox background)
+    (tasks/heard! inbox)))
 
 ;; Server
 
@@ -135,21 +172,23 @@
 
 (defn- accepted!
   "A turn that runs hears of the message at its next tool call. If it does not
-  answer, the message gets a turn of its own."
-  [event! {:keys [background busy?]} {:keys [id] :as task}]
-  (event! {:type :peer-message :id id})
-  (when (busy?) (jobs/tell! background {:id id :text (beside-turn task)})))
+  answer, the message gets a turn of its own. A note waits for the next turn."
+  [{:keys [event!] :as post} {:keys [background busy?]} {:keys [id note?] :as task}]
+  (if note?
+    (remind! post)
+    (do (event! {:type :peer-message :id id})
+        (when (busy?) (jobs/tell! background {:id id :text (beside-turn task)})))))
 
 (defn- json? [^HttpExchange exchange]
   (re-find #"(?i)^application/json\s*(;|$)" (str (.getFirst (.getRequestHeaders exchange) "Content-Type"))))
 
-(defn- call! [{:keys [sdk event!]} {:keys [inbox] :as chat} caller ^HttpExchange exchange]
+(defn- call! [{:keys [sdk] :as post} {:keys [inbox] :as chat} caller ^HttpExchange exchange]
   (let [body (.readNBytes (.getRequestBody exchange) (inc size-limit))
         problem (cond (< size-limit (alength body)) :too-long (not (json? exchange)) :not-json)
         answer (if problem
                  ((requiring-resolve 'parensail.protocol.a2a.sdk/refuse!) problem)
                  ((requiring-resolve 'parensail.protocol.a2a.sdk/call!)
-                  @sdk {:inbox inbox :accepted! (partial accepted! event! chat)} caller (version exchange) (String. body StandardCharsets/UTF_8)))]
+                  @sdk {:inbox inbox :accepted! (partial accepted! post chat)} caller (version exchange) (String. body StandardCharsets/UTF_8)))]
     (if (string? answer) (respond! exchange 200 answer) (stream! exchange answer))))
 
 (defn- bearer [^HttpExchange exchange]
@@ -201,7 +240,8 @@
                 :outbox (or outbox (sent/open settings ledger id))}]
     (reset! chat opened)
     (peers/publish! settings {:id id :url url :secret (:secret opened) :workspace workspace})
-    (sent/resume! session (:outbox opened))))
+    (sent/resume! session (:outbox opened))
+    (remind! post)))
 
 (defn open
   "Listens for messages. Calls event! with {:type :peer-message :id} for each.
@@ -249,15 +289,55 @@
     (cond-> {:from-agent (or to caller) :text text}
       (next messages) (assoc :conversation (mapv (fn [{:keys [from text]}] {:from (if (= them from) "them" "you") :text text}) messages)))))
 
-(defn- send! [{:keys [chat] :as post} {:keys [approve] :as session} id text]
-  (let [{:keys [outbox]} @chat]
-    (text! text)
-    (if-let [{:keys [to workspace]} (sent/entry outbox id)]
-      (do (host/approve! approve {:peer to :workspace workspace :message text})
-          (sent/reply! outbox id text)
-          {:id id :state :running})
-      (let [{:keys [id workspace] :as peer} (find-peer post id)]
-        (sent/send! session outbox peer text #(host/approve! approve {:peer id :workspace workspace :message text}))))))
+(def ^:private read-limit "The characters of the notes that one call shows." 12000)
+
+(defn- read-notes! [{:keys [chat]}]
+  (let [{:keys [inbox outbox]} @chat
+        notes (tasks/show! inbox read-limit)]
+    ;; What the agent does now can be because of them.
+    (run! #(sent/follows! outbox (:chain %)) notes)
+    {:notes (mapv (fn [{:keys [id caller at messages lowered?]}]
+                    (cond-> {:id id :from-agent caller :at at :text (:text (peek messages))} lowered? (assoc :wanted-answer true)))
+                  notes)
+     :more (count (tasks/unread inbox))}))
+
+(defn- send!
+  ([{:keys [chat] :as post} {:keys [approve]} id text]
+   (let [{:keys [outbox]} @chat]
+     (text! text)
+     (if-let [{:keys [to workspace]} (sent/entry outbox id)]
+       (do (host/approve! approve {:peer to :workspace workspace :message text})
+           (sent/reply! outbox id text)
+           {:id id :state :running})
+       (do (find-peer post id)
+           (throw (ex-info "Say which kind of message this is: \"act\" or \"know\"." {:argument true}))))))
+  ([{:keys [chat] :as post} {:keys [approve] :as session} id kind text]
+   (text! text)
+   (when-not (#{"act" "know"} kind) (throw (ex-info "The kind of a message is \"act\" or \"know\"." {:argument true})))
+   (let [{:keys [id workspace] :as peer} (find-peer post id)]
+     (sent/send! session (:outbox @chat) peer (keyword kind) text #(host/approve! approve {:peer id :workspace workspace :message text})))))
+
+(defn- caller-named
+  "The whole ID of a chat, of which 8 characters are enough, or the name of a program."
+  [{:keys [settings chat]} name]
+  (when-not (and (string? name) (not (str/blank? name))) (throw (ex-info "Name the chats and programs as text." {:argument true})))
+  (or (when (<= 8 (count name))
+        (first (filter #(str/starts-with? % name)
+                       (concat (map :id (peers/open-chats settings (:id @chat))) (map :caller (tasks/all (:inbox @chat)))))))
+      name))
+
+(defn- attention! [{:keys [chat] :as post} {:strs [minutes know] :as change}]
+  (let [{:keys [inbox]} @chat]
+    (when (or (seq (dissoc change "minutes" "know")) (not (or (nil? minutes) (and (number? minutes) (< 0 minutes 100000))))
+              (not (or (nil? know) (coll? know))))
+      (throw (ex-info "Expected {:minutes number-or-nil :know [\"chat or program\"]}." {:argument true})))
+    (let [value (cond-> (tasks/attention inbox)
+                  (contains? change "minutes") (assoc :minutes minutes)
+                  (contains? change "know") (assoc :know (into #{} (map (partial caller-named post)) know)))]
+      (when (seq change)
+        (tasks/attention! inbox value)
+        (remind! post))
+      {:minutes (:minutes value) :know (vec (sort (:know value)))})))
 
 (defn operations [{:keys [post approve] :as session}]
   {"peer/list"
@@ -268,12 +348,21 @@
                      {:id id :workspace workspace
                       :title (try (:title (history/locate (:settings post) id)) (catch clojure.lang.ExceptionInfo _ nil))})))}
    "peer/send"
-   {:usage (str "(peer/send id \"text\") sends a message to the agent of another open chat, and returns a job. It gets only this text."
-                " Finish your turn instead of polling: its answer wakes you. With the :id of such a job, answers its question.")
+   {:example "(peer/send \"1a2b3c4d\" :know \"The parser is on main.\")"
+    :usage (str "(peer/send id kind \"text\") sends a message to the agent of another open chat, and returns a job. It gets only this text."
+                " :act starts a turn there, and its answer wakes you, so finish your turn instead of polling. Use it only if you need an answer or"
+                " the other one must do something now. :know wakes nobody: the other one sees it with its next turn, and does not answer."
+                " (peer/send job-id \"text\") answers a question about an earlier message.")
     :invoke (partial send! post session)}
    "peer/read"
-   {:usage "(peer/read id) a message or a question that another agent sent to this chat"
-    :invoke (partial read! post)}
+   {:usage (str "(peer/read) the notes that other agents sent, oldest first, and how many :more there are."
+                " (peer/read id) a message or a question that another agent sent to this chat")
+    :invoke (fn ([] (read-notes! post)) ([id] (read! post id)))}
+   "peer/attention"
+   {:example "(peer/attention {:minutes 30 :know [\"1a2b3c4d\"]})"
+    :usage (str "(peer/attention {:minutes 30 :know [\"chat or program\"]}) sets what may wake this chat: notes only after 30 minutes, or with :minutes nil"
+                " at your next turn, which is the default. Every message of those in :know becomes a note. Without an argument it shows what is set.")
+    :invoke (fn ([] (attention! post {})) ([change] (attention! post change)))}
    "peer/ask"
    {:usage "(peer/ask id \"question\") asks the agent that sent message id. Then end your turn: its reply starts a new one."
     :invoke (fn [id question] (tasks/ask! (inbox-of! post id) id (text! question)) {:id id :state "waits for the reply"})}

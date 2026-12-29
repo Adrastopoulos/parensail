@@ -564,10 +564,13 @@
     (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)
                                                                      (when-not (= background-news (:content sent))
                                                                        (attachment/without-embedded (:content sent)))))
-          context (not-empty (str/join "\n\n" (remove nil? [(when end (time-limit limit end)) (background session found)])))
+          context (not-empty (str/join "\n\n" (remove nil? [(when end (time-limit limit end)) (background session found)
+                                                            (some-> (:post settings) a2a/digest!)])))
           prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
-          give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
+          give-again! #(when (identical? messages (:messages @state))
+                         (when found ((:undo! found)))
+                         (some-> (:post settings) a2a/digest-again!))
           completed (try (run-turn! session (merge params (in-window prompt)) messages prompt)
                          (catch Exception e
                            (give-again!)
