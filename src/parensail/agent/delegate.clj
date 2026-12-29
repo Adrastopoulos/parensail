@@ -88,7 +88,7 @@
 ;; What the chat knows about its agents. The roster maps an ID to an agent. Its
 ;; metadata has a generation, which a stop changes, and tells whether the chat closes.
 
-(def ^:private fleeting "Belongs to this process." [:thread :ended :log])
+(def ^:private fleeting "Belongs to this process." [:thread :ended :log :told?])
 
 (defn- change!
   "Applies f to an agent, and saves the agent."
@@ -217,6 +217,7 @@
       ;; collect! can have returned the same to a cell just now.
       (locking roster
         (let [known? (:collected? (get @roster id))]
+          (swap! roster assoc-in [id :told?] true)
           (if (= :asking state)
             (when-not known?
               (jobs/tell! background {:id id :text (str "Agent " id " asks: " question "\nAnswer it with (agent/send " (pr-str id) " \"text\").")}))
@@ -250,15 +251,20 @@
 
 (declare stop!)
 
+(defn- row
+  "An agent in the table of what runs."
+  [{:keys [id task]}]
+  {:id id :kind :agent :label (first (str/split-lines task))})
+
 (defn- start-turn! [{:keys [roster background] :as env} id text]
   (let [ended (promise)
         thread (.unstarted (Thread/ofVirtual) ^Runnable (bound-fn [] (try (work! env id text) (finally (deliver ended true)))))
-        {:keys [task]} (change! env id #(-> (merge {:log (atom {:messages [] :pending nil})} %)
-                                            (dissoc :question :error :report :result :collected?)
-                                            (assoc :state :running :thread thread :ended ended)))]
+        entry (change! env id #(-> (merge {:log (atom {:messages [] :pending nil})} %)
+                                   (dissoc :question :error :report :result :collected? :told?)
+                                   (assoc :state :running :thread thread :ended ended)))]
     (jobs/untell! background id)
-    (jobs/add! background {:id id :kind :agent :label (first (str/split-lines task)) :progress #(get-in @roster [id :doing])
-                           :stop! (fn [] (stop! roster id) (deref ended stop-limit-ms nil))})
+    (jobs/add! background (assoc (row entry) :progress #(get-in @roster [id :doing])
+                                 :stop! (fn [] (stop! roster id) (deref ended stop-limit-ms nil))))
     (.start thread)))
 
 ;; What the session does with its agents
@@ -309,14 +315,25 @@
 (defn resume!
   "Takes up the agents that an earlier process of this chat had. One that was at
   work when that process died goes on."
-  [{:keys [roster ledger] :as env}]
+  [{:keys [roster ledger background] :as env}]
   (let [entries (ledger/entries ledger :agents)]
     (swap! roster #(merge entries %))
-    (doseq [[id {:keys [collected?] :as entry}] entries]
+    (doseq [[id {:keys [collected? state] :as entry}] entries]
       (cond
         (running? entry) (start-turn! env id (str "Parensail ended while you worked, and your REPL is new. A step that was running may have had"
                                                   " its effect. Check that before you repeat it, then go on."))
-        (not collected?) (tell! env id)))))
+        (not collected?) (do (when-not (= :asking state) (jobs/add! background (row entry)))
+                             (tell! env id))))))
+
+(defn heard!
+  "Notes which agents the model has heard of, so that a restart does not tell it
+  again. Call it when a save of the conversation includes what the model was told."
+  [{:keys [roster background] :as env}]
+  (let [open? (set (jobs/ready background))]
+    (doseq [[id {:keys [told? collected?]}] @roster :when (and told? (not collected?) (not (open? id)))]
+      (locking roster
+        ;; It can have started another turn meanwhile.
+        (when (:told? (get @roster id)) (change! env id assoc :collected? true))))))
 
 ;; Functions of the main agent
 

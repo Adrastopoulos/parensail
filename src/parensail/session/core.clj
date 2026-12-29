@@ -33,6 +33,7 @@
             [parensail.agent.recall :as recall]
             [parensail.repl.host :as repl]
             [parensail.agent.delegate :as delegate]
+            [parensail.agent.unfinished :as unfinished]
             [parensail.agent.worktree :as worktree]
             [parensail.runtime :as runtime]
             [parensail.security.sandbox :as sandbox]
@@ -65,7 +66,7 @@
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
 
-(defn- checkpoint! [{:keys [state store meter settings images]} changes]
+(defn- checkpoint! [{:keys [state store meter settings images heard!]} changes]
   ;; Effort can change while the calling thread is waiting on a model. Order
   ;; each corresponding journal record with the state transition it describes.
   (locking state
@@ -75,7 +76,9 @@
     (when store (history/save! store (assoc (merge @state changes) :workspace (:workspace settings)
                                             :activity (activity/snapshot meter))))
     (swap! state merge changes))
-  (when (:messages changes) (some-> (:post settings) a2a/heard!)))
+  (when (:messages changes)
+    (some-> (:post settings) a2a/heard!)
+    (when heard! (heard!))))
 
 (defn set-model! [session model]
   (when-not (and (string? model) (not (str/blank? model))) (throw (ex-info "Supply a model ID." {})))
@@ -823,6 +826,8 @@
                                               (check-policy! action)
                                               (or (authorize-typed! action) (authorize! (with-meta action {:agent-id id}))))))
             agents? (and agents connection (not read-only?))
+            left (or (:left kept) (unfinished/open ledger background))
+            heard! (fn [] (unfinished/heard! left) (delegate/heard! agent-env))
             operations (cond-> inspect
                          connection
                          (assoc "session/recall"
@@ -849,7 +854,7 @@
                                                                              :approve (:approve broker)})})
                          agents? (into (delegate/operations agent-env)))
             operations (cond-> operations memory (into (memory/operations memory)))
-            session {:id id :ledger ledger :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare

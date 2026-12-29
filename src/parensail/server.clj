@@ -16,6 +16,7 @@
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.link :as link]
+            [parensail.session.ledger :as ledger]
             [parensail.session.memory :as memory]
             [parensail.protocol.mcp :as mcp]
             [parensail.session.media :as media]
@@ -99,15 +100,43 @@
         (when-let [{:keys [end tries]} (first (reset-vals! lost nil))]
           (let [seconds (when end (quot (- end (System/nanoTime)) 1000000000))]
             (cond
-              (> tries continue-limit) (event! server {:type :notice :text "The interface restarted during this task. Use (continue) to go on."})
+              (> tries continue-limit) (event! server {:type :notice :text "This task was cut off several times. Use (continue) to go on."})
               (or (nil? seconds) (pos? seconds)) (link/tell! link :event (cond-> {:type :continue} seconds (assoc :seconds seconds))))))))))
 
+(defn- name-chat!
+  "Tells the launcher which chat to open again. It starts the app after a reload,
+  and after a crash."
+  [{:keys [id settings]}]
+  (spit (System/getProperty "parensail.restart")
+        (pr-str (cond-> {:resume id}
+                  (:switched? settings) (assoc :directory (:workspace settings) :switched? true)))))
+
+(defn- begin-turn!
+  "Notes on disk that a turn runs, for the next process if this one dies."
+  [{:keys [current tries]} seconds]
+  (let [{:keys [ledger] :as session} @current]
+    (when ledger
+      (ledger/put! ledger :turn "now" (cond-> {:tries @tries} seconds (assoc :end (+ (System/currentTimeMillis) (* 1000 (long seconds))))))
+      (when (System/getProperty "parensail.restart") (name-chat! session)))
+    #(ledger/remove! ledger :turn "now")))
+
+(defn- cut-off!
+  "Takes up a turn that ran when an earlier process of this chat died."
+  [{:keys [current lost tries]}]
+  (let [{:keys [ledger state]} @current
+        {:keys [end] n :tries} (get (ledger/entries ledger :turn) "now")]
+    (when (and n (:interrupted? @state))
+      (reset! tries (inc n))
+      (reset! lost {:tries (inc n) :end (when end (+ (System/nanoTime) (* 1000000 (- end (System/currentTimeMillis)))))}))))
+
 (defn- lasting!
-  "Runs a turn for the interface. If that crashes meanwhile, the next one goes on."
+  "Runs a turn for the interface. If that crashes meanwhile, the next one goes on,
+  and so does the next process if this one dies."
   [{:keys [peer lost tries] :as server} seconds run!]
   (let [link (:link @peer)
         fallen? #(boolean (and link (link/closed? link)))
-        end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))]
+        end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))
+        end-turn! (begin-turn! server seconds)]
     (try
       (run!)
       (reset! tries 0)
@@ -116,7 +145,8 @@
         (when (fallen?)
           (reset! lost {:end end :tries (swap! tries inc)})
           (continue-lost! server))
-        (throw e)))))
+        (throw e))
+      (finally (end-turn!)))))
 
 ;; Consent
 
@@ -233,12 +263,10 @@
              (str "-C '" (str/replace dir "'" "'\\''") "' "))
            "--resume " (subs id 0 8)))))
 
-(defn- reload! [{:keys [id settings] :as session}]
+(defn- reload! [session]
   (when-not (session/reloadable? session)
     (throw (ex-info "Reload requires a saved conversation and the parensail launcher." {})))
-  (spit (System/getProperty "parensail.restart")
-        (pr-str (cond-> {:resume id}
-                  (:switched? settings) (assoc :directory (:workspace settings) :switched? true)))))
+  (name-chat! session))
 
 (defn- live! [{:keys [image glass confirmed] :as server} action]
   (let [result (case action
@@ -515,6 +543,7 @@
     (reset! server app)
     (try
       (reset! (:current app) (open! app {}))
+      (cut-off! app)
       (when post (a2a/serve! post @(:current app)))
       (glass/start! glass #(deliver finished :exit))
       (image/start! live)
@@ -532,5 +561,8 @@
         (.shutdownNow inputs)
         ((:close! glass))
         (image/close! live)
-        (try (when-let [active @(:current app)] ((:close! active)))
+        (try (when-let [{:keys [ledger] :as active} @(:current app)]
+               ;; The person left, so the next start does not go on by itself.
+               (ledger/remove! ledger :turn "now")
+               ((:close! active)))
              (finally (run! #(println (:text %)) @(:unsent app))))))))
