@@ -1,10 +1,13 @@
 (ns parensail.protocol.oauth
-  "Signs a person in to an MCP server through their browser, as the MCP
-  authorization specification describes, and keeps the access token fresh.
+  "Signs a person in through their browser and keeps the access token fresh: to an
+  MCP server, as the MCP authorization specification describes, or to a service that
+  is known to work in this way.
 
   A context has the :settings that choose the storage, :event! for notices and
   optionally :open-browser!. A target has the server's :name, its :url and its
-  :config, which is the :oauth map of the configuration."
+  :config, which is the :oauth map of the configuration. A service also has an :id
+  for its stored sign-in, and :found, which is what an MCP server tells itself. With
+  :gives-key? there, the service exchanges the code for an API key of the person."
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [parensail.platform :as platform]
@@ -117,6 +120,17 @@
              :expires-at (when (number? lifetime) (+ (System/currentTimeMillis) (long (* 1000 lifetime))))}
       (string? refresh_token) (assoc :refresh-token refresh_token))))
 
+(defn- request-key!
+  "Exchanges the code for an API key. It stays valid until the person removes it."
+  [server {:keys [token-endpoint]} code verifier]
+  (let [{:keys [status json]} (discovery/send! server token-endpoint {"Content-Type" "application/json"}
+                                               (json/write-str {:code code :code_verifier verifier :code_challenge_method "S256"}))
+        {:keys [key]} json]
+    (when-not (and (<= 200 status 299) (string? key) (re-matches #"[\x21-\x7e]+" key))
+      (throw (ex-info (str "The service gave no key: HTTP " status ".") {})))
+    (secrets/note! key)
+    {:access-token key}))
+
 (defn- ends-within? [{:keys [expires-at]} ms]
   (boolean (and expires-at (< expires-at (+ (System/currentTimeMillis) ms)))))
 
@@ -131,14 +145,19 @@
   "Codes of a refresh token that will never work again. The later ones are Slack's."
   #{"invalid_grant" "invalid_refresh_token" "token_revoked" "token_expired" "account_inactive"})
 
-(defn- refresh! [settings {:keys [url config]} {:keys [client-id refresh-token] :as saved}]
+(defn- place
+  "Where the sign-in is stored."
+  [{:keys [id url]}]
+  (or id url))
+
+(defn- refresh! [settings {:keys [url config] :as target} {:keys [client-id refresh-token] :as saved}]
   (let [other-client? (and (:client-id config) (not= (:client-id config) client-id))
-        forget! #(do (store/save! settings url (dissoc saved :access-token :refresh-token :expires-at)) nil)]
+        forget! #(do (store/save! settings (place target) (dissoc saved :access-token :refresh-token :expires-at)) nil)]
     (if (or other-client? (nil? refresh-token))
       (forget!)
       (try
         ;; Only the token endpoint of the original sign-in gets the refresh token.
-        (store/save! settings url (merge saved (request-token! url config saved {:grant_type "refresh_token" :refresh_token refresh-token})))
+        (store/save! settings (place target) (merge saved (request-token! url config saved {:grant_type "refresh_token" :refresh_token refresh-token})))
         (catch clojure.lang.ExceptionInfo e
           (let [{:keys [code]} (ex-data e)]
             (if (or (refused code)
@@ -150,13 +169,13 @@
 (defn renew!
   "Replaces an access token that is refused or ends. Returns the token to use
   now, or nil when the person must sign in again."
-  [{:keys [settings]} {:keys [url] :as target} stale]
+  [{:keys [settings]} target stale]
   (uninterrupted
    (fn []
      (store/exclusively
-      settings url
+      settings (place target)
       (fn []
-        (let [{:keys [access-token] :as saved} (store/load settings url)]
+        (let [{:keys [access-token] :as saved} (store/load settings (place target))]
           (cond
             (nil? access-token) nil
             ;; Another process or call was faster.
@@ -165,8 +184,8 @@
 
 (defn token
   "The access token for a request now, or nil without a sign-in."
-  [{:keys [settings] :as context} {:keys [url] :as target}]
-  (let [{:keys [access-token refresh-token] :as saved} (store/load settings url)]
+  [{:keys [settings] :as context} target]
+  (let [{:keys [access-token refresh-token] :as saved} (store/load settings (place target))]
     (cond
       (nil? access-token) nil
       (not (ends-within? saved 60000)) access-token
@@ -189,44 +208,48 @@
         words (some-> wanted str/trim (str/split #"\s+"))]
     (not-empty (str/join " " (distinct (cond-> (vec words) (scopes "offline_access") (conj "offline_access")))))))
 
-(defn- authorization-url [{:keys [authorization-endpoint issuer resource]} {:keys [client-id]} redirect-uri scope state verifier]
+(defn- authorization-url [{:keys [authorization-endpoint issuer resource gives-key?]} {:keys [client-id]} redirect-uri scope state verifier]
   (str authorization-endpoint (if (str/includes? authorization-endpoint "?") "&" "?")
-       (form (cond-> {:response_type "code" :client_id client-id :redirect_uri redirect-uri :state state
-                      :code_challenge (s256 verifier) :code_challenge_method "S256" :resource resource :scope scope}
-               ;; Google gives a refresh token only then.
-               (= "accounts.google.com" (discovery/host issuer)) (assoc :access_type "offline" :prompt "consent")))))
+       (form (if gives-key?
+               {:callback_url redirect-uri :state state :key_label "Parensail" :code_challenge (s256 verifier) :code_challenge_method "S256"}
+               (cond-> {:response_type "code" :client_id client-id :redirect_uri redirect-uri :state state
+                        :code_challenge (s256 verifier) :code_challenge_method "S256" :resource resource :scope scope}
+                 ;; Google gives a refresh token only then.
+                 (= "accounts.google.com" (discovery/host issuer)) (assoc :access_type "offline" :prompt "consent"))))))
 
 (defn- code! [{:keys [issuer sends-issuer?]} {:keys [wrong-state? iss error code] :as answer}]
   (cond
     (nil? answer) (throw (ex-info "The sign-in had no answer within 5 minutes." {}))
     wrong-state? (throw (ex-info "The sign-in was stopped, because an answer had the wrong state." {}))
     ;; Another server could have given this answer (RFC 9207).
-    (if iss (not= iss issuer) sends-issuer?)
+    (if (and iss issuer) (not= iss issuer) sends-issuer?)
     (throw (ex-info "The sign-in was stopped, because the answer is not from the expected authorization server." {}))
     (= "access_denied" error) (throw (ex-info "The sign-in was denied in the browser." {}))
     error (throw (ex-info (str "The authorization server refused the sign-in: " (or (code-of error) "unknown error") ".") {}))
     (str/blank? code) (throw (ex-info "The answer of the authorization server has no code." {}))
     :else code))
 
-(defn- authorize! [{:keys [settings event!] :as context} {:keys [name url config]} challenge found]
+(defn- authorize! [{:keys [settings event!] :as context} {:keys [name url config] :as target} challenge {:keys [gives-key?] :as found}]
   (let [state (random-text)
         verifier (random-text)
         scope (requested-scope config challenge found)
         {:keys [redirect-uri await! close!]} (callback/listen! config state)]
     (try
-      (let [client (client! url config found redirect-uri scope)
+      (let [client (when-not gives-key? (client! url config found redirect-uri scope))
             address (authorization-url found client redirect-uri scope state verifier)
             sign-in (merge (select-keys found [:issuer :token-endpoint :resource]) client)]
         (when event!
-          (event! {:type :notice :text (str "Sign in to " name " in your browser. If no page opens, open this address:\n" address)}))
+          (event! {:type :notice :address address :text (str "Sign in to " name " in your browser. If no page opens, open this address:\n" address)}))
         ((:open-browser! context open-browser!) address)
         (let [code (code! found (await! answer-ms))]
           (secrets/note! code verifier)
           (uninterrupted
            (fn []
-             (let [tokens (request-token! url config sign-in {:grant_type "authorization_code" :code code
-                                                              :redirect_uri redirect-uri :code_verifier verifier})]
-               (:access-token (store/exclusively settings url #(store/save! settings url (merge sign-in tokens)))))))))
+             (let [tokens (if gives-key?
+                            (request-key! url sign-in code verifier)
+                            (request-token! url config sign-in {:grant_type "authorization_code" :code code
+                                                                :redirect_uri redirect-uri :code_verifier verifier}))]
+               (:access-token (store/exclusively settings (place target) #(store/save! settings (place target) (merge sign-in tokens)))))))))
       (finally (close!)))))
 
 (defn- check-issuer!
@@ -244,13 +267,14 @@
   Only one sign-in for a server runs at a time: a call that waited for another one
   uses its token, unless that is the stale one."
   [{:keys [settings] :as context} {:keys [name url] :as target} {:keys [challenge stale approve!]}]
-  (let [^ReentrantLock lock (.computeIfAbsent signing-in url (reify Function (apply [_ _] (ReentrantLock.))))]
+  (let [^ReentrantLock lock (.computeIfAbsent signing-in (place target) (reify Function (apply [_ _] (ReentrantLock.))))]
     (.lockInterruptibly lock)
     (try
-      (let [{:keys [access-token] :as saved} (store/load settings url)]
+      (let [{:keys [access-token] :as saved} (store/load settings (place target))]
         (if (and access-token (not= stale access-token))
           access-token
-          (let [found (or (discovery/discover url challenge)
+          (let [found (or (:found target)
+                          (discovery/discover url challenge)
                           (throw (ex-info (str name " does not say how to sign in. Configure its credentials with :token-env or :headers.") {})))]
             (check-issuer! saved target found)
             (when approve! (approve!))
@@ -259,11 +283,19 @@
 
 (defn current
   "The stored access token, as it is."
-  [{:keys [settings]} {:keys [url]}]
-  (:access-token (store/load settings url)))
+  [{:keys [settings]} target]
+  (:access-token (store/load settings (place target))))
 
-(defn sign-out! [{:keys [settings]} {:keys [url]}]
-  (store/exclusively settings url #(store/forget! settings url)))
+(defn sign-out! [{:keys [settings]} target]
+  (store/exclusively settings (place target) #(store/forget! settings (place target))))
+
+(defn keep!
+  "Moves a sign-in from the storage of one context to that of another, where it
+  belongs to new-target."
+  [from to target new-target]
+  (when-let [saved (store/load (:settings from) (place target))]
+    (store/exclusively (:settings to) (place new-target) #(store/save! (:settings to) (place new-target) saved))
+    (sign-out! from target)))
 
 (defn state
   "Whether the person is :signed-in, a sign-in is :needed or :optional, or the server has :none."

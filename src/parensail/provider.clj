@@ -59,8 +59,10 @@
   :responses-url is for a gateway that also serves the Responses API. It is the base of
   that Responses endpoint, and :base-url then has the extended model catalog.
   :retry-waits replaces the seconds before each new try of a failed model request.
-  An empty one means that nothing is sent again."
-  [{:keys [protocol base-url api-key responses-url retry-waits] :or {retry-waits default-retry-waits}}]
+  An empty one means that nothing is sent again.
+  In place of :api-key, a :sign-in has :token, a function that returns the credential
+  for a request now, and :renew!, which gets a refused one and returns another or nil."
+  [{:keys [protocol base-url api-key sign-in responses-url retry-waits] :or {retry-waits default-retry-waits}}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
   (let [api-key (when-not (str/blank? api-key) api-key)]
@@ -71,12 +73,13 @@
              :base-url (endpoint base-url)
              :retry-waits retry-waits
              ;; A function, so that a printed connection does not show the key.
-             :api-key (constantly api-key)
+             :api-key (or (:token sign-in) (constantly api-key))
              ;; The client does not follow redirects, which could send the key elsewhere.
              :client (-> (HttpClient/newBuilder)
                          (.version HttpClient$Version/HTTP_1_1)
                          (.connectTimeout (Duration/ofSeconds 10))
                          .build)}
+      sign-in (assoc :renew! (:renew! sign-in))
       responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key
                                         :retry-waits retry-waits})))))
 
@@ -111,10 +114,11 @@
 
 (defn- fail [{:keys [api-key]} summary body data]
   (let [error (error-of body)
-        message (if (string? error) error (:message error))]
+        message (if (string? error) error (:message error))
+        api-key (try (api-key) (catch ExceptionInfo _ nil))]
     (throw (ex-info (cond-> summary
                       (string? message)
-                      (str ": " (cond-> message (api-key) (str/replace (api-key) "[redacted]"))))
+                      (str ": " (cond-> message api-key (str/replace api-key "[redacted]"))))
                     data))))
 
 (defn- header [^HttpResponse response name]
@@ -166,12 +170,13 @@
      :too-long (too-long status body)
      :retry-after (asked-wait response)}))
 
-(defn- refusal-summary [status body]
+(defn- refusal-summary [{:keys [renew!]} status body]
   (cond (no-credit? status body) (str "The provider account has no credit (HTTP " status ")")
+        (and renew! (= 401 status)) "The provider refused the sign-in. Sign in again with (setup) (HTTP 401)"
         (#{401 403} status) (str "The provider refused the sign-in. Check its API key (HTTP " status ")")
         :else (str "Provider returned HTTP " status)))
 
-(defn- open ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
+(defn- send-once ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
   (let [builder (.header (HttpRequest/newBuilder (URI. (str base-url path))) "User-Agent" "parensail")]
     (doseq [[header value] ((:headers (adapters protocol)) (api-key))]
       (.header builder header value))
@@ -185,7 +190,19 @@
         (.body response)
         (with-open [^InputStream body (.body response)]
           (let [body (try (read-json body) (catch ExceptionInfo _ nil))]
-            (fail connection (refusal-summary status body) body (refusal response body))))))))
+            (fail connection (refusal-summary connection status body) body (refusal response body))))))))
+
+(defn- open
+  "The body of a successful answer. A sign-in that is refused is renewed once."
+  ^InputStream [{:keys [api-key renew!] :as connection} path body]
+  (if-not renew!
+    (send-once connection path body)
+    (let [token (api-key)]
+      (try (send-once (assoc connection :api-key (constantly token)) path body)
+           (catch ExceptionInfo e
+             (if-let [token (when (= 401 (:status (ex-data e))) (renew! token))]
+               (send-once (assoc connection :api-key (constantly token)) path body)
+               (throw e)))))))
 
 (defn- catalog-entries
   "The extended model catalog, which also has the effort levels. It lists
@@ -203,16 +220,18 @@
                ::efforts (vec (remove #{"ultra" "persistent"} levels))
                ::persistent? (boolean (some #{"persistent"} levels)))))))
 
-(defn- page-entries [connection]
+(def no-list "What an address says that has no model list." "Provider did not return a model list.")
+
+(defn- page-entries [connection path]
   (->> (iteration
         (fn [cursor]
           (with-open [body (open connection
-                                 (str "/models" (when cursor
-                                                  (str "?after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
+                                 (str path (when cursor
+                                             (str "?after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
                                  nil)]
             (let [page (read-json body)]
               (when-not (and (map? page) (contains? page :data))
-                (throw (ex-info "Provider did not return a model list." {})))
+                (throw (ex-info no-list {})))
               page)))
         :vf :data
         ;; Only the Anthropic list has pages.
@@ -220,27 +239,33 @@
        (into [] cat)))
 
 (defn- model-entries [connection]
-  (if (:responses connection) (catalog-entries connection) (page-entries connection)))
+  (if (:responses connection) (catalog-entries connection) (page-entries connection "/models")))
 
 (defn models
   "Returns the sorted model IDs that the endpoint lists."
   [connection]
   (sort (keep :id (model-entries connection))))
 
-(defn newest-models
-  "The model IDs that the endpoint lists. If it tells their dates, the newest is first."
-  [connection]
-  (->> (model-entries connection)
-       (filter (comp string? :id))
-       (sort-by #(str (or (:created %) (:created_at %))) (comp - compare))
-       (map :id)
-       distinct))
+(defn listing
+  "The entries of the model list as the endpoint sends them. path can ask for an order."
+  [connection path]
+  (filterv (comp string? :id) (page-entries connection path)))
+
+(defn fetch
+  "The JSON of another address below the base of the connection. A body makes it a POST."
+  [connection path body]
+  (with-open [stream (open connection path body)] (read-json stream)))
 
 ;; Each field counts prompt and output together. max_tokens limits only the
 ;; output, and max_input_tokens only the prompt, so neither is a context window.
 (def ^:private context-window-paths
   [[:context_window] [:context_length] [:max_context_length] [:max_model_len]
    [:top_provider :context_length]])
+
+(defn window
+  "The context window that an entry of a model list reports, in tokens, or nil."
+  [entry]
+  (some->> context-window-paths (keep #(get-in entry %)) (filter pos-int?) not-empty (apply min)))
 
 (defn catalog
   "Returns the listed models as {:id string :context-window tokens} maps, sorted
@@ -254,7 +279,7 @@
        (group-by :id)
        (into (sorted-map))
        (mapv (fn [[id [{::keys [efforts persistent?]} :as entries]]]
-               (let [windows (filter pos-int? (for [entry entries, path context-window-paths] (get-in entry path)))]
+               (let [windows (keep window entries)]
                  (cond-> {:id id}
                    (seq windows) (assoc :context-window (apply min windows))
                    efforts (assoc :efforts efforts)
