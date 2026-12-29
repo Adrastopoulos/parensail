@@ -5,6 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.activity :as activity]
+            [parensail.context :as context]
             [parensail.provider.anthropic-messages :as anthropic-messages]
             [parensail.provider.openai-chat :as openai-chat]
             [parensail.provider.openai-responses :as openai-responses])
@@ -14,7 +15,8 @@
            [java.net.http HttpClient HttpClient$Version HttpRequest
             HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
-           [java.time Duration]
+           [java.time Duration Instant ZonedDateTime]
+           [java.time.format DateTimeFormatter DateTimeParseException]
            [java.util.concurrent CompletableFuture ExecutionException Future TimeUnit TimeoutException]))
 
 (def ^:private adapters
@@ -25,6 +27,18 @@
 ;; Models can reason for minutes before the first token, so this limits silence
 ;; and not the length of a turn. HttpRequest's own timeout includes the body.
 (def ^:private silence-limit-ms (* 10 60 1000))
+
+;; Seconds before each new try of one request.
+(def ^:private default-retry-waits [1 2 4 8 16 32])
+
+;; The most seconds that a person at the prompt waits for one new try.
+(def ^:private attended-wait 60)
+
+;; What the three protocols call a failure that can pass, in an error event. Such
+;; an event comes after status 200, so no status tells this.
+(def ^:private transient-codes
+  #{"server_error" "server_is_overloaded" "slow_down" "rate_limit_exceeded"
+    "api_error" "overloaded_error" "rate_limit_error" "timeout_error"})
 
 (defn- endpoint [base-url]
   (let [base (str/replace (str base-url) #"/+$" "")
@@ -41,8 +55,9 @@
   "Returns a reusable connection. :base-url includes the version path, such as
   https://api.openai.com/v1. A nil or blank :api-key sends no credential.
   :responses-url is for a gateway that also serves the Responses API. It is the base of
-  that Responses endpoint, and :base-url then has the extended model catalog."
-  [{:keys [protocol base-url api-key responses-url]}]
+  that Responses endpoint, and :base-url then has the extended model catalog.
+  :retry-waits replaces the seconds before each new try of a failed model request."
+  [{:keys [protocol base-url api-key responses-url retry-waits] :or {retry-waits default-retry-waits}}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
   (let [api-key (when-not (str/blank? api-key) api-key)]
@@ -51,6 +66,7 @@
       (throw (ex-info "The provider API key contains a space or an invalid character." {})))
     (cond-> {:protocol protocol
              :base-url (endpoint base-url)
+             :retry-waits retry-waits
              ;; A function, so that a printed connection does not show the key.
              :api-key (constantly api-key)
              ;; The client does not follow redirects, which could send the key elsewhere.
@@ -58,18 +74,22 @@
                          (.version HttpClient$Version/HTTP_1_1)
                          (.connectTimeout (Duration/ofSeconds 10))
                          .build)}
-      responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key})))))
+      responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key
+                                        :retry-waits retry-waits})))))
 
 (defn- connection-failed [cause]
   (ex-info (str "Provider connection failed: "
                 (or (ex-message cause) (.getSimpleName (class cause))))
-           {} cause))
+           {:transient true} cause))
+
+(defn- stopped-responding []
+  (ex-info "Provider stopped responding." {:transient true}))
 
 (defn- await-io [^Future pending]
   (try
     (.get pending silence-limit-ms TimeUnit/MILLISECONDS)
     (catch TimeoutException _
-      (throw (ex-info "Provider stopped responding." {})))
+      (throw (stopped-responding)))
     (catch ExecutionException e
       (throw (connection-failed (ex-cause e))))
     ;; An interrupted caller must not leave the exchange running.
@@ -82,14 +102,43 @@
 (defn- read-json [^InputStream body]
   (parse-json (await-io (future (slurp body :encoding "UTF-8")))))
 
+(defn- error-of [body]
+  (let [body (if (sequential? body) (first body) body)]
+    (or (:error body) (get-in body [:response :error]) body)))
+
 (defn- fail [{:keys [api-key]} summary body data]
-  (let [body (if (sequential? body) (first body) body)
-        error (or (:error body) (get-in body [:response :error]) body)
+  (let [error (error-of body)
         message (if (string? error) error (:message error))]
     (throw (ex-info (cond-> summary
                       (string? message)
                       (str ": " (cond-> message (api-key) (str/replace (api-key) "[redacted]"))))
                     data))))
+
+(defn- header [^HttpResponse response name]
+  (.orElse (.firstValue (.headers response) name) nil))
+
+(defn- transient-status? [status]
+  (or (contains? #{408 409 429} status) (<= 500 status 599)))
+
+(defn- asked-wait
+  "The seconds that a Retry-After header asks for, as a number or a date, or nil."
+  [response]
+  (when-let [value (header response "Retry-After")]
+    (or (some-> (parse-double value) Math/ceil long)
+        (try (.toSeconds (Duration/between (Instant/now) (ZonedDateTime/parse value DateTimeFormatter/RFC_1123_DATE_TIME)))
+             (catch DateTimeParseException _ nil)))))
+
+(defn- refusal
+  "What the status and headers of a failed request tell. The OpenAI and Anthropic
+  clients decide by the same rules whether to send a request again."
+  [^HttpResponse response]
+  (let [status (.statusCode response)]
+    {:status status
+     :transient (case (header response "x-should-retry")
+                  "true" true
+                  "false" false
+                  (transient-status? status))
+     :retry-after (asked-wait response)}))
 
 (defn- open ^InputStream [{:keys [protocol base-url api-key ^HttpClient client] :as connection} path body]
   (let [builder (.header (HttpRequest/newBuilder (URI. (str base-url path))) "User-Agent" "parensail")]
@@ -106,7 +155,7 @@
         (with-open [^InputStream body (.body response)]
           (fail connection (str "Provider returned HTTP " status)
                 (try (read-json body) (catch ExceptionInfo _ nil))
-                {:status status}))))))
+                (refusal response)))))))
 
 (defn- catalog-entries
   "The extended model catalog, which also has the effort levels. It lists
@@ -189,7 +238,7 @@
     (cond
       ;; The HTTP client reports an interrupted read as an IOException.
       (Thread/interrupted) (throw (InterruptedException.))
-      silent? (throw (ex-info "Provider stopped responding." {}))
+      silent? (throw (stopped-responding))
       (instance? IOException line) (throw (connection-failed line))
       :else line)))
 
@@ -209,12 +258,17 @@
          (map (fn [data]
                 (let [event (parse-json data)]
                   (when (or (:error event) (#{"error" "response.failed"} (:type event)))
-                    (fail connection "Provider reported a stream error" event {}))
+                    (let [error (error-of event)
+                          {:keys [code type]} (when (map? error) error)]
+                      (fail connection "Provider reported a stream error" event
+                            ;; Some gateways put the status of the model's own provider in the code.
+                            {:transient (boolean (or (transient-codes code) (transient-codes type)
+                                                     (and (int? code) (transient-status? code))))})))
                   event))))))
 
 (defn- assistant-message [stops {:keys [stop text calls]}]
   (when-not stop
-    (throw (ex-info "Provider disconnected before the turn finished." {})))
+    (throw (ex-info "Provider disconnected before the turn finished." {:transient true})))
   (when-not (and (or (seq calls) (seq text))
                  (every? (comp seq :id) calls)
                  (contains? (stops (if (seq calls) :calls :text)) stop))
@@ -295,6 +349,38 @@
            event)
          input)))
 
+(defn- retry-wait
+  "Milliseconds until the next try of a request after this many failures, or nil to
+  give up. Unattended work, which has an end, goes on until then. A person can send
+  the request again, so for one it is better to tell the problem soon."
+  [{:keys [retry-waits]} until failures {:keys [transient retry-after]}]
+  (when-let [own (when transient (or (get retry-waits failures) (when until (peek retry-waits))))]
+    ;; Agents that failed together must not all come back together.
+    (let [wait (long (max (* 1000 (or retry-after 0)) (* 1000 own (- 1 (rand 0.25)))))]
+      (when (if until
+              (.isBefore (.plusMillis (Instant/now) wait) until)
+              (<= wait (* 1000 attended-wait)))
+        wait))))
+
+(defn- with-retries
+  "Calls request until it returns. A model request changes nothing, so it can be sent
+  again. request gets a function to call when the first text of its reply shows."
+  [connection {:keys [until observe]} request]
+  (loop [failures 0]
+    (let [shown? (volatile! false)
+          reply (try (request #(vreset! shown? true)) (catch ExceptionInfo e e))]
+      (if-not (instance? ExceptionInfo reply)
+        reply
+        (let [wait (or (retry-wait connection until failures (ex-data reply)) (throw reply))]
+          (when observe
+            (observe {:type :retry :shown? @shown?
+                      :text (str (if @shown? "This reply was cut off. It starts again in " "Trying again in ")
+                                 (Math/round (/ wait 1000.0)) "s · " (ex-message reply))}))
+          ;; A stop and the end of the time limit both interrupt this thread.
+          (Thread/sleep (long wait))
+          (when observe (observe {:type :status :text "Thinking"}))
+          (recur (inc failures)))))))
+
 (defn complete
   "Streams one model turn: calls :emit with each piece of text, and returns the
   assistant message. :observe receives changed :usage snapshots per request,
@@ -302,6 +388,11 @@
   Missing counters are unknown, not zero. It also receives a :status when the
   first tool call starts, and one more with its :title if that arrives while the
   model still writes the call.
+
+  After a failure that can pass, it waits and sends the request again. :observe
+  then receives a :retry with :text for the user. With :shown?, a part of the failed
+  reply has gone to :emit, and the new reply starts from its beginning. :until, an
+  Instant, is the end of unattended work, which tries again until then.
 
   The message's metadata holds the turn as the endpoint sent it, with reasoning
   that a tool loop must send back. Only the same protocol, endpoint, and model
@@ -313,7 +404,7 @@
 
   With a :deadline, an Instant, the model uses persistent reasoning until then in
   place of an :effort. That needs a connection and model that are `persistent?`."
-  [{:keys [connection model effort deadline emit observe tool]} messages]
+  [{:keys [connection model effort deadline emit observe tool] :as request} messages]
   (let [connection (if deadline (:responses connection) connection)
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
@@ -321,15 +412,24 @@
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        turn (with-open [stream (open connection path (body {:model model :effort effort :deadline deadline :tool tool} wire))]
-               (let [input (events connection stream)]
-                 (decode (if observe (measured-events (:protocol connection) input observe) input)
-                         #(when (seq %) (emit %)))))]
-    (with-meta (assistant-message stops turn)
-      {::native {:source source :wire (:wire turn)}})))
+        payload (body {:model model :effort effort :deadline deadline :tool tool} wire)]
+    (with-retries connection request
+      (fn [shown!]
+        (let [turn (with-open [stream (open connection path payload)]
+                     (let [input (events connection stream)]
+                       (decode (if observe (measured-events (:protocol connection) input observe) input)
+                               #(when (seq %) (shown!) (emit %)))))]
+          (with-meta (assistant-message stops turn)
+            {::native {:source source :wire (:wire turn)}}))))))
 
 (defn completer
-  "The :complete function of an agent loop, for one connection and model."
-  [{:keys [meter] :as request}]
+  "The :complete function of an agent loop, for one connection and model. It keeps
+  the size of its last request in the atom :measured, for `context/capacity`."
+  [{:keys [meter model measured observe] :as request}]
   (fn [tool messages]
-    (activity/during meter :provider #(complete (assoc request :tool tool) messages))))
+    (let [size (delay (context/size messages))
+          observe (fn [{:keys [type input] :as event}]
+                    (when (and measured (= :usage type) (pos-int? input))
+                      (reset! measured {:model model :chars @size :tokens input}))
+                    (when observe (observe event)))]
+      (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages)))))

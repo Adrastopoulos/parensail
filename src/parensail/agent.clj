@@ -2,8 +2,9 @@
   "The agent loop. It runs in the live image, so a running session can replace
   any function here. Each round calls `step` again, and so uses its new
   definition. The caller supplies every effect: :complete, :evaluate,
-  :checkpoint!, :on-request and :steer!. A prompt, a correction and the value of a
-  cell are text or, with images, a map of :content and :images."
+  :checkpoint!, :on-request and :steer!, and :capacity, which tells how many
+  characters a request can have for a history of some size. A prompt, a correction
+  and the value of a cell are text or, with images, a map of :content and :images."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -136,11 +137,19 @@
           (when (Thread/interrupted) (throw (InterruptedException.)))
           (recur (conj completed (tool-result evaluate call)) more))))))
 
+(defn- project
+  "What the next request sends of messages. fit gets the two budgets, which can
+  change after each reply."
+  [{:keys [capacity] :as session} messages fit]
+  (let [size (context/size (remove #(= "system" (:role %)) messages))
+        [tools answers] (context/budgets session (if capacity (capacity size) context/default-capacity) messages)]
+    (assoc (fit tools answers) :tool-budget tools :answer-budget answers)))
+
 (defn step
   "One round: a model reply, then its tool calls. Returns the next state. It has
   :done? when the reply made no call and so ends the turn."
   [{:keys [complete on-request checkpoint! turn-limit functions operations] :as session}
-   {:keys [messages projection requests tools-budget answers-budget] :as state}]
+   {:keys [messages projection requests] :as state}]
   (when (Thread/interrupted) (throw (InterruptedException.)))
   ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
   (when (and turn-limit (>= requests turn-limit))
@@ -157,14 +166,11 @@
         (if-let [answer (and (not (next tool_calls)) (str/blank? (:content reply)) (::answer (meta (peek round))))]
           (assoc state :messages (conj round {:role "assistant" :content answer ::computed true}) :done? true)
           (assoc state :messages round :requests (inc requests)
-                 :projection (context/advance projection messages round tools-budget answers-budget)))))))
+                 :projection (project session round #(context/advance projection messages round %1 %2))))))))
 
 (defn turn [session history prompt]
-  (let [tools-budget (or (:tool-history-chars session) context/default-tool-budget)
-        answers-budget (or (:answer-history-chars session) context/default-answer-budget)
-        start (conj history (merge {:role "user"} (attachment/content prompt)))]
-    (loop [state {:messages start :requests 0 :tools-budget tools-budget :answers-budget answers-budget
-                  :projection (context/project start tools-budget answers-budget)}]
+  (let [start (conj history (merge {:role "user"} (attachment/content prompt)))]
+    (loop [state {:messages start :requests 0 :projection (project session start #(context/project start %1 %2))}]
       (if (:done? state)
         (:messages state)
         (recur (step session state))))))

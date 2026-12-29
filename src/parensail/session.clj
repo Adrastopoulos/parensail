@@ -7,9 +7,8 @@
             [parensail.agent :as agent]
             [parensail.attachment :as attachment]
             [parensail.capabilities :as capabilities]
+            [parensail.capacity :as capacity]
             [parensail.code :as code]
-            [parensail.config :as config]
-            [parensail.context :as context]
             [parensail.git :as git]
             [parensail.grants :as grants]
             [parensail.guidance :as guidance]
@@ -263,7 +262,7 @@
   (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
        ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
 
-(defn- turn! [{:keys [event! state settings operations paths cancel-work! images] :as session} prompt time-budget]
+(defn- turn! [{:keys [event! state settings operations paths cancel-work! images measured] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
                      (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
@@ -273,31 +272,29 @@
         limit (when time-budget (str/lower-case (subs (str time-budget) 2)))
         end (when time-budget (.truncatedTo (.plus (Instant/now) ^Duration time-budget) ChronoUnit/SECONDS))
         persistent? (boolean (when time-budget (provider/persistent? (:connection settings) model)))
-        ;; Snapshot once, without a catalog request. A window discovered during
-        ;; this turn can change the next turn's budget, not a live projection.
-        window (if-let [known (:model-window settings)] (known model) (config/context-window settings model))
-        budget (context/tool-budget (:tool-history-chars settings) window)
         observe (fn [event]
                   (when (= :usage (:type event))
                     (let [usage (dissoc event :type)]
                       (swap! (:meter session) assoc :usage usage)
                       (swap! state assoc :usage usage)))
                   (event! event))
-        params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :answer-history-chars :executables :guidance :steer!])
+        params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :tool-history-chars :answer-history-chars
+                                             :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))
-                      :model model :effort effort :operations operations :tool-history-chars budget
+                      :model model :effort effort :operations operations :capacity (capacity/of settings model measured)
                       :read-paths @paths :restarted? restarted? :interrupted? (and interrupted? (not pending))
                       :unattended? (permissions/unattended? policy) :mode (:mode @policy) :shared? (some? (:controls settings))
                       ;; A live loop calls back on another thread. Keep a timed turn's
                       ;; permission and lifetime restrictions there too.
                       :evaluate (bound-fn [code title] (evaluate-cell session code title))
                       :known-image? (partial media/known? images)
-                      :complete (complete {:connection (:connection settings) :model model :effort effort :deadline (when persistent? end)
-                                           :meter (:meter session) :observe observe
+                      :complete (complete {:connection (:connection settings) :model model :effort effort
+                                           :until end :deadline (when persistent? end)
+                                           :meter (:meter session) :measured measured :observe observe
                                            :emit #(event! {:type :delta :text %})})
                       :on-request (fn [projection]
-                                    (swap! state #(assoc % :projection (assoc projection :tool-budget budget) :usage nil
+                                    (swap! state #(assoc % :projection projection :usage nil
                                                          :previous-input (get-in % [:usage :input])))
                                     (event! {:type :status :text "Thinking"}))
                       :checkpoint! #(checkpoint! session {:messages (subvec % 1) :pending nil :pending-images nil}))]
@@ -592,6 +589,7 @@
                          (into (delegate/operations (assoc broker :operations-in inspect-in :model-now #(:model @state)) jobs)))
             operations (cond-> operations memory (into (memory/operations memory)))
             session {:id id :memory memory :clients clients :state state :store store :meter meter
+                     :measured (or (:measured previous) (atom nil))
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker
                      :jobs jobs :background background :cancel-work! cancel-work! :navigation navigation

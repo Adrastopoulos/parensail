@@ -29,7 +29,10 @@
 (defn sse [& events]
   (respond 200 {"Content-Type" "text/event-stream"} (apply str (map frame events))))
 
-(defn with-provider [protocol responders f]
+(defn with-provider
+  "Calls f with a connection, which sends a failed request only once, and an atom
+  with the requests."
+  [protocol responders f]
   (let [requests (atom [])
         remaining (atom responders)
         executor (Executors/newCachedThreadPool)
@@ -49,7 +52,7 @@
     (.setExecutor server executor)
     (.start server)
     (try
-      (f (provider/connect {:protocol protocol :api-key api-key
+      (f (provider/connect {:protocol protocol :api-key api-key :retry-waits []
                             :base-url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/v1")})
          requests)
       (finally

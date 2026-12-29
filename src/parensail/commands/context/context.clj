@@ -1,11 +1,10 @@
 (ns parensail.commands.context.context
   (:require [clojure.string :as str]
             [parensail.activity :as activity]
-            [parensail.context :as context]
             [parensail.ribbon :as ribbon]
             [parensail.views :as views]))
 
-(defn- details [{:keys [sources skills settings state meter]} window]
+(defn- details [{:keys [sources skills state meter]} window]
   (let [{:keys [messages usage projection model]} @state
         input (:input usage)
         limit (window model)
@@ -17,12 +16,12 @@
          (when usage (str "\nLast request (tokens): " (views/token-summary usage)))
          (when reports (str "\nReported tokens (" reports "/" requests " calls): "
                             (views/token-summary totals)))
-         "\nTool history: " (when projection (str (:kept-tool-chars projection) " / "))
-         (or (:tool-budget projection) (context/tool-budget (:tool-history-chars settings) limit)) " characters"
-         (when projection (str " · " (:kept-rounds projection) " rounds kept · " (:omitted-rounds projection) " omitted"))
-         "\nAnswers: " (when projection (str (:kept-answer-chars projection) " characters kept · "
-                                             (:omitted-answers projection) " omitted · "))
-         (or (:answer-history-chars settings) context/default-answer-budget) " plus latest"
+         (when-let [{:keys [kept-tool-chars tool-budget kept-rounds omitted-rounds
+                            kept-answer-chars answer-budget omitted-answers]} projection]
+           (str "\nTool history: " kept-tool-chars " / " tool-budget " characters · "
+                kept-rounds " rounds kept · " omitted-rounds " omitted"
+                "\nAnswers: " kept-answer-chars " characters kept · " omitted-answers " omitted · "
+                answer-budget " plus latest"))
          "\nInstructions: " (if (seq sources) (str/join ", " sources) "none")
          "\nSkills: " (if (seq skills) (str/join ", " (keys skills)) "none"))))
 

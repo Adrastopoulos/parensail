@@ -144,10 +144,11 @@ cell once, so the model reads the rule before acting.
 function of {:command line :argv args :cwd dir}, {:write dir} or {:read path}.
 Return a reason to refuse an action, or nil. This checks command helpers and
 workspace grants, not arbitrary code. Full access is not a sandbox.
-:tool-history-chars overrides the tool history limit. Default: one character per
-known context token, up to 131072 characters, or 65536 when the window is unknown.
-This limits retained text, not tokens. An image counts as 6400 characters. The latest exchange always stays intact.
-:answer-history-chars (16384) limits earlier answers, in addition to the latest.
+The conversation can fill four fifths of the model's context window. Beyond that, the
+oldest tool results and answers are left out. The window comes from :context-windows
+or the endpoint. If neither tells it, a request has up to 81920 characters.
+:tool-history-chars and :answer-history-chars set fixed limits in characters instead. An
+image counts as 6400. The latest exchange and answer always stay intact.
 Use (context) to see omissions and (recall \"text\") to search the full conversation.
 Code navigation uses installed language servers. Use (code/references path line \"name\"),
 code/definition or code/implementations with 1-based lines. Add 2 for the second
@@ -204,7 +205,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                    ;; The same response can contain a progress sentence and a
                    ;; tool call. Stream on a terminal; scripts get the final message below.
                    :delta (when render! (render! text))
-                   :notice (term/message! nil text)
+                   (:notice :retry) (term/message! nil text)
                    :cell (cond verbose (term/message! nil code)
                                (and render! title (not= "quiet" (:trace settings)))
                                (term/message! nil (str "  " title)))
