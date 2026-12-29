@@ -131,7 +131,7 @@
       (file/write path "first\r\n\r\nλ 🔍\rfinal")
       (is (= "2: \n3: λ 🔍" (file/lines path 2 3)))
       (is (= "4: final" (file/lines path 4 6)))
-      (doseq [[a b] [[0 1] [3 2] [1 101] [1.5 3] [nil 1] [1 "2"] [5 5]]]
+      (doseq [[a b] [[0 1] [3 2] [1 501] [1.5 3] [nil 1] [1 "2"] [5 5]]]
         (is (thrown? clojure.lang.ExceptionInfo (file/lines path a b))))
       (let [prefix (apply str (repeat 511 "x"))]
         (binding [file/*changed!* #(is (= prefix (first (:after %))))]
