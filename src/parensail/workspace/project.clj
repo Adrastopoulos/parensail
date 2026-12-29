@@ -15,7 +15,7 @@
 (defn revision [workspace]
   ;; An explicit runtime query needs just HEAD. Don't run filters, walk the
   ;; worktree or treat a remote-tracking ref as the state of a server.
-  (let [{:keys [exit out]} (git workspace ["--no-lazy-fetch" "rev-parse" "--verify" "HEAD"])]
+  (let [{:keys [exit out]} (git workspace ["rev-parse" "--verify" "HEAD"])]
     (when (zero? exit) (re-matches #"(?:[0-9a-f]{40}|[0-9a-f]{64})" (str/trim out)))))
 
 (defn- read-records [stream step init]
@@ -74,7 +74,7 @@
     (when-let [keys (listing (git workspace ["config" "--includes" "--name-only" "-z" "--list"] read-paths))]
       (when-not (some #(re-matches #"(?s)filter\..*\.(clean|process)" %) keys)
         (let [{:keys [exit stdout]}
-              (git workspace ["--no-optional-locks" "--no-lazy-fetch" "-c" "core.hooksPath=/dev/null"
+              (git workspace ["--no-optional-locks" "-c" "core.hooksPath=/dev/null"
                               "status" "--porcelain=v2" "-z" "--branch" "--no-ahead-behind"
                               "--untracked-files=all" "--ignore-submodules=all" "--renames"]
                    read-status)]
