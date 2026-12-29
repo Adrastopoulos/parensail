@@ -15,7 +15,7 @@
 (def ^:private info
   {:model "example-1" :dir "/work" :session "abcdef01" :mode :workspace})
 
-(defn with-screen [{:keys [mouse? cols rows inline? on-attach] :or {mouse? true cols 60 rows 16}} f]
+(defn with-screen [{:keys [mouse? cols rows inline? on-attach suggest] :or {mouse? true cols 60 rows 16 suggest (constantly [])}} f]
   (let [output (ByteArrayOutputStream.)
         emulator (ScreenTerminal. cols rows)
         sent (StringBuilder.)
@@ -35,7 +35,7 @@
                                      :on-size (fn [{:keys [cols rows]}] (terminal/resize! @current cols rows))
                                      :on-pause #(terminal/pause! @current %)
                                      :on-reset #(swap! unhandled conj :reset)})
-            ui (terminal/open inner (constantly []) shortcut! (constantly info)
+            ui (terminal/open inner suggest shortcut! (constantly info)
                               {:mouse? mouse? :paint! #(glass/frame! glass %) :copy! #(glass/copy! glass %)
                                :repaint! #(glass/repaint! glass)})
             sync! #(locking output
