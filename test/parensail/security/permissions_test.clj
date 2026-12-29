@@ -101,6 +101,13 @@
       (is (ok? {:outside-sandbox ["gh" "pr" "create" "--title" "B"] :cwd "/w"}))
       (is (not (ok? {:outside-sandbox ["gh" "pr" "merge" "1"] :cwd "/w"})))
       (is (not (ok? {:outside-sandbox ["gh"] :cwd "/w"}))))
+    ;; The same for a program that nobody has heard of.
+    (let [ok? (allowed {:outside-sandbox ["acme" "image" "--help"]} :wide)]
+      (is (ok? {:outside-sandbox ["acme" "image" "--version"]}))
+      (is (not (ok? {:outside-sandbox ["acme" "image" "delete" "--all"]}))))
+    (let [ok? (allowed {:outside-sandbox ["acme" "image" "list"]} :wide)]
+      (is (ok? {:outside-sandbox ["acme" "image" "list" "--long"]}))
+      (is (not (ok? {:outside-sandbox ["acme" "image" "delete" "--all"]}))))
     (let [ok? (allowed {:GET "https://docs.example.org/a?q=1"} :wide)]
       (is (ok? {:GET "https://docs.example.org/b"}))
       (is (not (ok? {:GET "https://docs.example.org.evil.test/b"})))
@@ -122,11 +129,11 @@
 
 (deftest programs-that-run-their-arguments-have-no-prefix
   (doseq [argv [["sh" "-c" "x"] ["python3" "run"] ["/tmp/tool" "run"] ["./tool" "run"] ["git" "push" "origin"] ["git" "-c" "a=b" "commit"]
-                ["git" "config" "x"] ["gh" "api" "user"] ["gh" "pr"] ["npx" "tool"] ["curl" "x"] ["tool"]
+                ["git" "config" "x"] ["gh" "api" "user"] ["acme" "auth" "token"] ["acme" "vault" "secrets"] ["npx" "tool"] ["curl" "x"] ["tool"]
                 ;; The agent can write the scripts that these run.
                 ["npm" "run" "build"] ["npm" "install"] ["cargo" "build"]]]
     (is (nil? (permissions/command-prefix argv)) (str argv)))
-  (is (= [["git" "commit"] ["gh" "pr" "create"] ["wt-slot" "claim"]]
+  (is (= [["git" "commit"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo"]]
          (map permissions/command-prefix [["git" "commit" "-m" "x"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo" "branch"]]))))
 
 (deftest kept-approvals-return-in-a-later-session-of-the-same-project-only
