@@ -127,8 +127,10 @@ Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 (login) lists sign-ins. (login \"name\") opens the browser and (logout \"name\") forgets
 one. Sign-ins stay in private files, or in memory with --no-history. Servers without
 automatic registration take :oauth {:client-id \"…\" :client-secret-env \"NAME\"
-:scope \"a b\" :port 3000}, and :redirect-uri if fixed. :headers maps each HTTP
-header to a trusted shell command that prints its value. :enabled false skips a server.
+:scope \"a b\" :port 3000}, and :redirect-uri if fixed. For a server that wants a key,
+:api-key-env names the variable with it, which goes into the header x-api-key. :headers
+maps each HTTP header to a trusted shell command that prints its value, for example
+{\"x-api-key\" \"cat ~/.config/parensail/search-key\"}. :enabled false skips a server.
 :mcp-file names a trusted JSON file with mcpServers (absolute or ~/ path). It runs
 stdio servers and !command headers on the host. Entries in :mcp take precedence.
 (mcp/tools server) and (mcp/tools server name) share the catalog until reset,

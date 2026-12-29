@@ -202,6 +202,19 @@
           (is (= "refuse" (:name (tools "remote" "refuse"))))))
       (finally (stop)))))
 
+(deftest a-person-can-keep-the-key-of-a-server-in-a-file
+  (let [{:keys [url stop requests]} (start-http mcp-http)
+        tools #(with-open [session (mcp/open-session {:search {:url url :headers {"x-api-key" %}}})]
+                 (count (mcp/tools session :search)))
+        file (doto (java.io.File/createTempFile "key" nil) (spit "k-4711\n"))]
+    (try
+      (is (= 2 (tools (str "cat '" file "'"))))
+      (is (= #{"k-4711"} (set (map :api-key @requests))))
+      (let [message (error-message #(tools "k-4711"))]
+        (is (str/includes? message "a shell line that prints the value"))
+        (is (not (str/includes? message "k-4711"))))
+      (finally (stop) (.delete file)))))
+
 (deftest a-rate-limit-does-not-send-the-server-body-back-as-instructions
   (let [{:keys [url stop requests]} (start-http
                                      (fn [_] [429 {"Content-Type" "application/json"}
