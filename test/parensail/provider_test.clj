@@ -36,7 +36,7 @@
       (fn [connection _]
         (doseq [request [#(complete connection prompt) #(provider/models connection)]
                 :let [error (error-of request)]]
-          (is (= (str "Provider returned HTTP 401" message) (ex-message error)))
+          (is (= (str "The provider refused the sign-in. Check its API key (HTTP 401)" message) (ex-message error)))
           (is (= 401 (:status (ex-data error)))))))))
 
 (deftest a-redirect-does-not-receive-the-credential

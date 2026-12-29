@@ -86,7 +86,7 @@
     :user (message-chunk! connection session "user_message_chunk" (with-captions text images))
     :delta (message-chunk! connection session "agent_message_chunk" text)
     ;; Clients join the chunks, and the new reply repeats the part that they have.
-    :retry (when (:shown? event) (message-chunk! connection session "agent_message_chunk" (str "\n\n" text "\n\n")))
+    :retry (message-chunk! connection session (if (:shown? event) "agent_message_chunk" "agent_thought_chunk") (str "\n\n" text "\n\n"))
     :cell (let [cell {;; Some providers use the same call ID again in a later turn.
                       :toolCallId (str (random-uuid))
                       :title (title "Clojure" code) :name "repl" :kind "execute"
