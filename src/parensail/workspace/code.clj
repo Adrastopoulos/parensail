@@ -15,7 +15,9 @@
            [java.lang ProcessHandle]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files LinkOption Path]
-           [java.nio.file.attribute BasicFileAttributes]))
+           [java.nio.file.attribute BasicFileAttributes]
+           [java.util.concurrent ConcurrentHashMap]
+           [java.util.concurrent.locks ReentrantLock]))
 
 ;; :host servers need the project's build tools, caches or the network.
 ;; :watch names other files that change what a server knows, and :root-files the
@@ -23,13 +25,18 @@
 (def ^:private defaults
   {:kotlin {:name "Kotlin" :command ["kotlin-lsp" "--stdio"] :extensions ["kt" "kts"] :host true
             :root-files ["settings.gradle.kts" "settings.gradle" "build.gradle.kts" "build.gradle" "pom.xml"]
-            :watch ["java" "gradle" "toml" "properties"] :settle 2000 :open-changes? true}
+            :watch ["java" "gradle" "toml" "properties"] :settle 2000 :open-changes? true
+            ;; It is silent before it imports the project, and answers from what it has by then.
+            :ready-method "intellij/ready-for-test"}
    :typescript {:name "TypeScript" :command ["typescript-language-server" "--stdio"]
                 ;; Version 7 of TypeScript is a language server itself, and has no tsserver.
                 :tsserver "node_modules/typescript/lib/tsserver.js" :native ["tsc" "--lsp" "--stdio"]
                 :extensions ["ts" "tsx" "mts" "cts" "js" "jsx" "mjs" "cjs"]
                 :root-files ["package.json" "tsconfig.json" "jsconfig.json"] :outermost? true
-                :project-files ["tsconfig.json" "jsconfig.json"] :watch ["json"] :symbol-limit 256}
+                :project-files ["tsconfig.json" "jsconfig.json"] :watch ["json"] :symbol-limit 256
+                ;; They would fetch types from npm. Without a network, version 7 waits for that for over a minute.
+                :options {:disableAutomaticTypingAcquisition true}
+                :settings (zipmap ["js/ts" "typescript" "javascript"] (repeat {:disableAutomaticTypeAcquisition true}))}
    :rust {:name "Rust" :command ["rust-analyzer"] :extensions ["rs"] :host true
           :root-files ["Cargo.lock" "Cargo.toml"] :watch ["toml" "lock"] :reports-status? true :symbol-limit 128
           ;; Its own analysis finds few errors. The rest come from cargo check.
@@ -69,7 +76,7 @@
                 extensions (update :extensions (partial mapv #(str/replace % #"^\." "")))
                 ;; These describe one program, not the language.
                 (and default command (not= (program-name command) (program-name (:command default))))
-                (dissoc :ready-message :reports-status? :symbol-limit :settle :checks-on-save :options)))))
+                (dissoc :ready-message :ready-method :settings :reports-status? :symbol-limit :settle :checks-on-save :options)))))
    defaults configured))
 
 (defn open
@@ -80,6 +87,8 @@
    ;; The worker gives up on a silent call after 120 seconds.
    :patience-ms 100000 :idle-ms 300000
    :executables executables :event! event! :approved (atom #{})
+   ;; Two cells that need the same server must not start two.
+   :starts (ConcurrentHashMap.)
    ;; Holds nil after close!.
    :servers (atom {})})
 
@@ -274,9 +283,9 @@
      (loop []
        (let [left (locking servers
                     (when (identical? server (get @servers key))
-                      (let [{:keys [busy? at]} @(:use server)
+                      (let [{:keys [users at]} @(:use server)
                             left (- idle-ms (quot (- (System/nanoTime) at) 1000000))]
-                        (cond busy? idle-ms
+                        (cond (pos? users) idle-ms
                               (pos? left) left
                               :else (do (swap! servers dissoc key) :idle)))))]
          (cond (= :idle left) (stop! server)
@@ -294,17 +303,17 @@
                                            (launch-in-sandbox! service base root argv real))
                                          (catch IOException e (fail "Unable to start " found ": " (ex-message e))))]
       {:language language :base base :root root :scratch scratch :paths @(:paths service)
-       :known (atom files) :documents (atom {}) :use (atom {:busy? true :at (System/nanoTime)})
+       :known (atom files) :documents (atom {}) :use (atom {:users 1 :at (System/nanoTime)})
        :connection (lsp/connect process {:name (:name language) :root root :ready-message ready-message
+                                         :ready-method (:ready-method language) :settings (:settings language)
                                          :parent (when host (.pid (ProcessHandle/current)))
                                          :checks-on-save (:checks-on-save language)
                                          :options (options-for language root (keys files))})})))
 
-(defn- server!
-  "The running server for this root, marked as busy, or a new one."
-  [{:keys [servers paths] :as service} approve language base root]
-  (let [key [(:name language) root]
-        [server old] (locking servers
+(defn- running!
+  "The server of a key, with one more user, if it is still of use."
+  [{:keys [servers paths]} key]
+  (let [[server old] (locking servers
                        (when-not @servers (fail "The session is closed."))
                        (let [server (get @servers key)]
                          (cond
@@ -313,15 +322,25 @@
                            (or (:stopped @(:state (:connection server)))
                                (and (:scratch server) (not= @paths (:paths server))))
                            (do (swap! servers dissoc key) [nil server])
-                           :else (do (swap! (:use server) assoc :busy? true) [server nil]))))]
+                           :else (do (swap! (:use server) update :users inc) [server nil]))))]
     (when old (stop! old))
-    (or server
-        (let [server (start! service approve (command-for language root) base root)]
-          (when-not (locking servers (when @servers (swap! servers assoc key server)))
-            (stop! server)
-            (fail "The session is closed."))
-          (stop-when-idle! service key server)
-          server))))
+    server))
+
+(defn- server!
+  "The running server for this root, with one more user, or a new one."
+  [{:keys [servers ^ConcurrentHashMap starts] :as service} approve language base root]
+  (let [key [(:name language) root]
+        ^ReentrantLock turn (.computeIfAbsent starts key (fn [_] (ReentrantLock.)))]
+    (.lockInterruptibly turn)
+    (try
+      (or (running! service key)
+          (let [server (start! service approve (command-for language root) base root)]
+            (when-not (locking servers (when @servers (swap! servers assoc key server)))
+              (stop! server)
+              (fail "The session is closed."))
+            (stop-when-idle! service key server)
+            server))
+      (finally (.unlock turn)))))
 
 (defn revoke!
   "A permission reset also ends host servers that could run new build code."
@@ -400,6 +419,7 @@
     (cond
       (:reports-status? language) (:quiescent status)
       (:ready-message language) announced?
+      (and (:ready-method language) (not announced?)) false
       :else (and (empty? active) (> (- (System/nanoTime) quiet-since) (* 1000000 settle))))))
 
 (defn- working [{:keys [language connection]}]
@@ -443,18 +463,19 @@
   "Calls f with a server that knows the current files, and the deadline. text is
   the content of file."
   [{:keys [event! patience-ms] :as service} approve language {:keys [base file]} text f]
-  (let [server (server! service approve language base (root-of language base file))
+  (let [{:keys [documents] :as server} (server! service approve language base (root-of language base file))
         deadline (lsp/after patience-ms)]
     (try
       (when-not (:capabilities @(:state (:connection server)))
         (event! {:type :status :text (str "Indexing " (:name language))}))
       (if (lsp/initialized? (:connection server) deadline)
-        (do (synchronize! server)
-            (show! server file text false)
+        (do (locking documents
+              (synchronize! server)
+              (show! server file text false))
             (f server deadline))
         {:note (working server)})
       (finally (event! {:type :status :text "Evaluating"})
-               (reset! (:use server) {:busy? false :at (System/nanoTime)})))))
+               (swap! (:use server) #(-> % (update :users dec) (assoc :at (System/nanoTime))))))))
 
 (defn- target [service path]
   (let [place (locate service path)
