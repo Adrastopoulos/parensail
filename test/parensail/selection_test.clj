@@ -80,6 +80,15 @@
             (is (= "draft" (deref answer 3000 :timeout)))
             (finally (future-cancel answer))))))))
 
+(deftest the-wheel-scrolls-the-conversation-and-keeps-the-draft
+  (with-screen {}
+    (fn [{:keys [ui read!] :as app}]
+      (screen/append! (:screen ui) :styled (str/join "\n" (map #(str "entry " %) (range 60))))
+      (is (= "draft" (read! "dr" (str/join (repeat 5 (sgr 64 [0 1] "M"))) "aft")))
+      (is (not (str/includes? (shown app) "entry 59")))
+      (read! (str/join (repeat 5 (sgr 65 [0 1] "M"))))
+      (is (str/includes? (shown app) "entry 59")))))
+
 (deftest a-wheel-turn-during-a-drag-extends-it-beyond-one-page
   (with-screen {}
     (fn [{:keys [ui read!] :as app}]

@@ -49,7 +49,8 @@ cell and host permissions apply before it runs, as for any other action.
   --allow-search        Allow web searches for this invocation, not URL reads or other tools
   --clean               Ignore saved live changes and run the release as installed
   --inline              Keep interactive output in normal terminal scrollback
-  --mouse               Capture wheel and drag in fullscreen instead of native selection
+  --no-mouse            Leave wheel and drag to the terminal, for native selection. Keep it
+                        with :mouse false in the settings file; --mouse overrides that.
   --trace MODE          Interactive cell detail: quiet, compact (default), full
   --image FILE          Attach a PNG, JPEG, GIF or WebP image to PROMPT (repeatable)
   --verbose             Full cells and results; scripts send them to stderr
@@ -172,6 +173,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       "--read-only" (recur (next args) (assoc opts :read-only? true))
       ("--yes" "--ask" "--auto" "--full" "--verbose" "--no-history" "--allow-search" "--inline" "--mouse" "--clean")
       (recur (next args) (assoc opts (keyword (subs arg 2)) true))
+      "--no-mouse" (recur (next args) (assoc opts :mouse false))
       "--resume" (if (or (nil? value) (= value "-C") (str/starts-with? value "--"))
                    (recur (next args) (assoc opts :resume :latest))
                    (recur more (assoc opts :resume value)))
@@ -253,7 +255,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         direct? (or eval (= action :repl))
         tty? (boolean (some-> (System/console) .isTerminal))
         interactive? (and tty? (not prompt) (not eval))
-        settings (assoc (merge {:memory true} config opts location) :tty? tty? :global-resume? (not= action :acp)
+        settings (assoc (merge {:memory true :mouse true} config opts location) :tty? tty? :global-resume? (not= action :acp)
                         :file-mentions? (and (not action) (boolean (or prompt tty?)))
                         :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
