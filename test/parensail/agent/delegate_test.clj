@@ -11,6 +11,9 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+;; What a system says about a file that a sandbox does not have.
+(def ^:private outside #"Operation not permitted|Read-only file system|No such file")
+
 (defn- entry [job]
   {:model "offline" :task "Check results" :job job})
 
@@ -96,7 +99,7 @@
                 (is (str/includes? result "Added second. rest is open."))
                 (is (re-find #":commits \[\"[0-9a-f]+ Second\" \"[0-9a-f]+ Save unfinished work of an agent\"\]" result))
                 (testing "the writer reaches neither its parent directory nor the host"
-                  (is (str/includes? (:content (peek (:messages (nth sent 2)))) "Operation not permitted"))
+                  (is (re-find outside (:content (peek (:messages (nth sent 2))))))
                   (is (str/includes? (:content (peek (:messages (nth sent 3)))) "No such namespace: host"))))
               (is (= ["two\n" "left\n"] (map #(slurp (io/file repo %)) ["second" "rest"])))
               (is (= 1 (count (str/split-lines (git! repo "worktree" "list")))))
@@ -224,7 +227,7 @@
             path (pr-str (str linked))]
         (try
           (git! repo "worktree" "add" "-q" "-b" "topic" (str linked))
-          (is (str/includes? (cell (format "(spit (str %s \"/new\") \"x\")" path)) "Operation not permitted"))
+          (is (re-find outside (cell (format "(spit (str %s \"/new\") \"x\")" path))))
           (is (str/includes? (cell (format "(project/add-dir %s)" path)) ":added true"))
           (cell (format "(file/write (str %s \"/new\") \"x\\n\")" path))
           (cell (format "(file/edit (str %s \"/new\") \"x\" \"y\")" path))

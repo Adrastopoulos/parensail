@@ -1,0 +1,53 @@
+# Parensail's sandbox on Linux. Bubblewrap mounts only what a program may reach,
+# but it cannot protect a name that does not exist yet. So the kernel checks these.
+abi <abi/4.0>,
+
+# Bubblewrap itself. What it starts is also in the second profile.
+profile parensail flags=(attach_disconnected) {
+  capability,
+  userns,
+  mount,
+  remount,
+  umount,
+  pivot_root,
+  network,
+  signal,
+  ptrace,
+  / r,
+  /** mrwlk,
+  /** pix -> &parensail//&parensail-program,
+}
+
+profile parensail-program flags=(attach_disconnected) {
+  network,
+  signal,
+  ptrace,
+  / r,
+  /** mrwlkix,
+
+  # A commit writes objects, refs and the index. But Git on the host also runs
+  # commands that its metadata names: hooks, configuration, and the files that
+  # point to another repository's configuration. Protect those in every
+  # repository, and .git itself, so that no other directory can take its place.
+  # The same holds for the repositories of submodules and worktrees in it.
+  # The name of a directory ends in a slash. A file system can ignore case.
+  deny /**/.[gG][iI][tT]{,/} wl,
+  deny /**/.[gG][iI][tT]/{[mM][oO][dD][uU][lL][eE][sS],[wW][oO][rR][kK][tT][rR][eE][eE][sS]}{,/,/*,/*/} wl,
+  deny /**/.[gG][iI][tT]/{,[mM][oO][dD][uU][lL][eE][sS]/**/,[wW][oO][rR][kK][tT][rR][eE][eE][sS]/*/}{[cC][oO][nN][fF][iI][gG]*,[hH][oO][oO][kK][sS],[cC][oO][mM][mM][oO][nN][dD][iI][rR],[gG][iI][tT][dD][iI][rR],[rR][eE][mM][oO][tT][eE][sS],[bB][rR][aA][nN][cC][hH][eE][sS]}{,/,/**} wl,
+}
+
+# Bubblewrap and the command that removes a temporary directory, which can hold a worktree.
+profile parensail-cleanup flags=(attach_disconnected) {
+  capability,
+  userns,
+  mount,
+  remount,
+  umount,
+  pivot_root,
+  network,
+  signal,
+  ptrace,
+  / r,
+  /** mrwlk,
+  /** ix,
+}

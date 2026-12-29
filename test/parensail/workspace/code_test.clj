@@ -34,10 +34,14 @@
 
 (defn- places [result] (mapv (juxt :path :line) (:items result)))
 
-(defn- pid [call]
-  (some #(some->> (:name %) (re-matches #"pid-(\d+)") second parse-long) (:items (call "symbols" "pid"))))
+(defn- run-id
+  "Names one start of the server. In a sandbox, two servers can have the same process number."
+  [call]
+  (some #(second (re-matches #"run-(.+)" (:name %))) (:items (call "symbols" "run"))))
 
-(defn- alive? [pid] (.isPresent (.filter (ProcessHandle/of pid) #(.isAlive ^ProcessHandle %))))
+(defn- running? []
+  (with-open [processes (.descendants (ProcessHandle/current))]
+    (.anyMatch processes #(str/includes? (.orElse (.commandLine (.info ^ProcessHandle %)) "") "code/server.py"))))
 
 (defn- eventually [f]
   (loop [n 100] (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))
@@ -82,23 +86,24 @@
   (with-project {"a.fake" "crash save\n"}
     (fn [_ open]
       (let [call (open {})
-            first-pid (pid call)
+            first-run (run-id call)
             started (System/nanoTime)]
         (is (thrown-with-msg? Exception #"(?s)Fake server stopped with exit status 3\..*crashed on purpose"
                               (call "references" "a.fake" 1 "crash")))
         (is (< (- (System/nanoTime) started) 10000000000))
         (is (= [["a.fake" 1]] (places (call "references" "a.fake" 1 "save"))))
-        (is (not= first-pid (pid call)))))))
+        (is (not= first-run (run-id call)))))))
 
 (deftest an-idle-server-is-stopped-and-one-in-use-stays
   (with-project {"a.fake" "save\n"}
     (fn [_ open]
       (let [call (open {:idle-ms 700})
-            first-pid (pid call)]
+            first-run (run-id call)]
         (Thread/sleep 400)
-        (is (= first-pid (pid call)))
-        (is (eventually #(not (alive? first-pid))))
-        (is (not= first-pid (pid call)))))))
+        (is (= first-run (run-id call)))
+        (is (running?))
+        (is (eventually #(not (running?))))
+        (is (not= first-run (run-id call)))))))
 
 (deftest a-link-that-leaves-the-workspace-gives-nothing-of-its-target
   (with-project {"a.fake" "save\n"}
@@ -123,9 +128,9 @@
             refused (open {:language-servers servers :approve (constantly false)})
             call (open {:language-servers servers :idle-ms 300 :approve #(do (swap! asked conj %) true)})]
         (is (thrown-with-msg? Exception #"declined" (refused "outline" "a.fake")))
-        (let [first-pid (pid call)]
-          (is (eventually #(not (alive? first-pid))))
-          (is (pid call)))
+        (is (run-id call))
+        (is (eventually #(not (running?))))
+        (is (run-id call))
         (is (= [{:outside-sandbox (get-in servers [:fake :command]) :cwd (str project) :language-server "Fake"}] @asked))))))
 
 (deftest revoking-host-access-requires-fresh-consent-for-the-next-search
@@ -147,7 +152,7 @@
   (with-project {"a.fake" "hang save\n"}
     (fn [_ open]
       (let [call (open {})
-            first-pid (pid call)
+            first-run (run-id call)
             interrupted (promise)
             turn (Thread. #(try (call "references" "a.fake" 1 "hang")
                                 (catch InterruptedException _ (deliver interrupted true))))]
@@ -156,7 +161,7 @@
         (.interrupt turn)
         (is (true? (deref interrupted 5000 false)))
         (is (= [["a.fake" 1]] (places (call "references" "a.fake" 1 "save"))))
-        (is (= #{(str "pid-" first-pid) "cancelled-1"} (set (map :name (:items (call "symbols" "pid"))))))))))
+        (is (= #{(str "run-" first-run) "cancelled-1"} (set (map :name (:items (call "symbols" "run"))))))))))
 
 (deftest a-long-answer-comes-in-parts-that-fit-in-one-result
   (with-project {"a.fake" (str/join "\n" (repeat 450 (str "save" (apply str (repeat 150 " x")))))}
@@ -181,18 +186,17 @@
     (fn [project _]
       (let [settings {:workspace (str project) :interactive? true :event! identity :approve (constantly true) :language-servers (fake)}
             s (session/open-session settings)
-            pid #(edn/read-string (session/evaluate! s "(parse-long (subs (:name (first (filter #(str/starts-with? (:name %) \"pid\") (:items (code/symbols \"pid\"))))) 4))"))
-            first-pid (try
-                        (let [first-pid (pid)]
-                          (session/add-read! s (str (io/file (System/getProperty "java.home") "release")))
-                          (testing "a new read path restarts both"
-                            (is (not= first-pid (pid))))
-                          (let [second-pid (pid)]
-                            (.close ^java.io.Closeable (first (reset-vals! (:worker s) nil)))
-                            (is (= second-pid (pid)))
-                            second-pid))
-                        (finally ((:close! s))))]
-        (is (not (alive? first-pid)))
+            run-id #(session/evaluate! s "(some #(when (str/starts-with? (:name %) \"run\") (:name %)) (:items (code/symbols \"run\")))")]
+        (try
+          (let [first-run (run-id)]
+            (session/add-read! s (str (io/file (System/getProperty "java.home") "release")))
+            (testing "a new read path restarts both"
+              (is (not= first-run (run-id))))
+            (let [second-run (run-id)]
+              (.close ^java.io.Closeable (first (reset-vals! (:worker s) nil)))
+              (is (= second-run (run-id)))))
+          (finally ((:close! s))))
+        (is (eventually #(not (running?))))
         (let [reader (session/open-session (assoc settings :read-only? true))]
           (try (is (not-any? #(str/starts-with? % "code/") (keys (:operations reader))))
                (finally ((:close! reader)))))))))

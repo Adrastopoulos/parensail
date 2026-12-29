@@ -96,7 +96,8 @@
 
 (defn- linked-metadata
   "Metadata that Git keeps outside a linked worktree, without other worktrees. A
-  commit in the worktree runs the shared hooks, and writes only what is in :write."
+  commit in the worktree runs the shared hooks, and writes only what is in :write
+  and the files in :replace, which do not always exist."
   [^File root ^File private]
   (let [shared (shared-directory private)]
     ;; Files in the workspace are untrusted. Git's own record, outside the
@@ -108,8 +109,9 @@
       {:read (into [private] (map #(io/file shared %))
                    ["config" "hooks" "info" "logs" "objects" "packed-refs" "refs" "reftable" "shallow"])
        :write (when (in-git-directory? shared)
-                (into [private] (map #(io/file shared %))
-                      ["logs" "objects" "refs" "packed-refs" "packed-refs.lock" "packed-refs.new"]))})))
+                (into [private] (map #(io/file shared %)) ["logs" "objects" "refs"]))
+       :replace (when (in-git-directory? shared)
+                  (map #(io/file shared %) ["packed-refs" "packed-refs.lock" "packed-refs.new"]))})))
 
 (defn- protected-metadata
   "The Git directory that .git names. It can be inside the workspace under another name."
@@ -170,8 +172,10 @@
                                      (.isDirectory (io/file target "bin")) (str (io/file scratch relative "bin"))))
                              home))
                      (map #(.getParent (io/file %)) executables))
-        command (platform/confined {:root root :read-only? read-only? :scratch scratch :write writable :read readable
-                                    :executables executables :jdk jdk :protected unnamed :protect-git? (not cleanup?)
+        command (platform/confined {:root root :cwd (canonical (or cwd root)) :read-only? read-only? :scratch scratch :write (mapv str writable)
+                                    :replace (when-not read-only? (mapv str (mapcat :replace (cons linked other))))
+                                    :read (mapv str readable)
+                                    :executables executables :jdk jdk :protected (mapv str unnamed) :protect-git? (not cleanup?)
                                     :pipe (:pipe git) :project-runtime? project-runtime? :argv argv})
         builder (doto (ProcessBuilder. ^java.util.List (vec command)) (.directory (io/file (or cwd root))))]
     (doto (.environment builder)
@@ -183,6 +187,9 @@
       (.put "GIT_CONFIG_GLOBAL" "/dev/null")
       (.put "GIT_ATTR_NOSYSTEM" "1")
       (.put "GIT_OPTIONAL_LOCKS" "0")
+      ;; Each directory of the sandbox can be a mount of its own, where Git stops to
+      ;; look for a repository.
+      (.put "GIT_DISCOVERY_ACROSS_FILESYSTEM" "1")
       (.put "LANG" (platform/locale)))
     (when scratch (.put (.environment builder) "TMPDIR" scratch))
     (.putAll (.environment builder) (or (:env git) {}))

@@ -1,6 +1,7 @@
 (ns parensail.ui.interaction-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
+            [parensail.emulator :refer [await!]]
             [parensail.ui.client :as client]
             [parensail.session.history :as history]
             [parensail.ui.interaction :as interaction]
@@ -86,7 +87,8 @@
           (is (true? (deref form 5000 :timeout)))
           (interaction/end-turn! app)
           (is (true? (deref ended 5000 :timeout)) "Esc also ends a form")
-          (is (nil? @(:activity ui))))
+          ;; The form answers just before its activity ends.
+          (is (await! #(nil? @(:activity ui)))))
         (finally (deliver go true) (interaction/close! app))))))
 
 (deftest a-command-stopped-before-the-worker-starts-cannot-change-the-saved-session
