@@ -33,6 +33,7 @@
             [parensail.security.sandbox :as sandbox]
             [parensail.session.core :as session]
             [parensail.setup :as setup]
+            [parensail.setup.search :as search]
             [parensail.session.sessions :as sessions]
             [parensail.session.transcript :as transcript]
             [parensail.workspace.directory :as workspace])
@@ -656,6 +657,7 @@
     (try
       (reset! (:current app) (open! app {}))
       (cut-off! app)
+      (when-let [text (search/advise! settings)] (event! app {:type :notice :text text}))
       (when post (a2a/serve! post @(:current app)))
       (glass/start! glass #(deliver finished :exit))
       (image/start! live)

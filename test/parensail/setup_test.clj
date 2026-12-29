@@ -1,5 +1,6 @@
 (ns parensail.setup-test
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.config :as config]
@@ -7,6 +8,8 @@
             [parensail.provider.access :as access]
             [parensail.provider.services :as services]
             [parensail.setup :as setup]
+            [parensail.setup.search :as search]
+            [parensail.workspace.web :as web]
             [support.http :as http]
             [support.oauth-server :as oauth-server]
             [support.person :as person])
@@ -68,7 +71,28 @@
           (is (= [2 {:provider :one :model "new-2"} "new-2"] [(count @shown) use model]))
           (is (= 4 (count (provider/models connection))))
           (is (= ["config.edn"] (keys (files dir))))
-          (is (not (str/includes? (str (files dir)) "sk-env"))))))))
+          (is (not (str/includes? (str (files dir)) "sk-env")))
+          (testing "the search server is an entry like any other"
+            (let [{:keys [web mcp]} (config/read-config (str (io/file dir "config.edn")))]
+              (is (contains? mcp (get-in web [:search :server])))
+              (is (= mcp (web/servers web mcp)))
+              (is (not (web/unnamed? web mcp))))))))))
+
+(deftest who-has-no-name-for-the-search-server-reads-once-what-to-add
+  (let [root (.toFile (Files/createTempDirectory "search" (make-array FileAttribute 0)))
+        settings (fn [name more] (merge {:save? true :state-dir (io/file root name)} more))]
+    (try
+      (let [own (settings "own" {:web {:api-key-env "MY_KEY"} :mcp {}})
+            text (search/advise! own)
+            [web mcp] (map #(edn/read-string (second (re-find (re-pattern (str "(?m)^  " % " (.*)$")) text))) [:web :mcp])]
+        (is (nil? (search/advise! own)))
+        (is (= mcp (web/servers web mcp)) "Both lines work as they are.")
+        (is (= "MY_KEY" (:api-key-env (val (first mcp))))))
+      (is (some? (search/advise! (settings "other" {:web true}))))
+      (doseq [more [{:web {:search false}} {} {:web true :save? false}
+                    {:web {:search {:server :mine :tool "find"}} :mcp {:mine {:url "http://localhost:1"}}}]]
+        (is (nil? (search/advise! (settings "quiet" more))) (str more)))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest a-wrong-key-leads-back-to-the-question-and-saves-nothing
   (with-service (wants-key "authorization" "Bearer sk-right")

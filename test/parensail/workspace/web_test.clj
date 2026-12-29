@@ -129,7 +129,7 @@
               (with-endpoint respond
                 (fn [url requests]
                   (let [servers {:engine {:url url :token-env "HOME"}}
-                        web {:search {:server :engine :tool "find"}}
+                        web {:search {:server :engine :tool "find" :arguments {:max 8 :query "mine"}}}
                         asked (atom [])]
                     (with-open [clients (mcp/open-session (web/servers web servers))]
                       (let [search (get-in (web/operations {:web web :mcp servers :clients clients
@@ -137,7 +137,7 @@
                                            ["web/search" :invoke])
                             result (try (search "q" 3) (catch clojure.lang.ExceptionInfo e (ex-message e)))]
                         (is (= [{:search "q" :provider "engine/find" :limit 3}] @asked))
-                        (is (= [{"name" "find" "arguments" {"query" "q"}}] (filter map? @requests)))
+                        (is (= [{"name" "find" "arguments" {"query" "q" "max" 8}}] (filter map? @requests)))
                         result))))))
         expected [{:title "Found" :url "https://example.org/" :snippet "as Bearer [redacted]"}]]
     (testing "structured"
@@ -174,7 +174,7 @@
     (is (= mcp (web/servers {:search {:server :engine :tool "find"}} mcp)))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"reserved" (web/servers true {::web/exa {:command "/x"}})))
     (doseq [web ["exa" {:search "exa"} {:search {:server :other :tool "find"}} {:search {:server :engine}}
-                 {:search {:server :engine :tool " "}} {:search {:server "engine" :tool "find"}}]]
+                 {:search {:server :engine :tool "find" :arguments "max"}} {:search {:server :engine :tool " "}} {:search {:server "engine" :tool "find"}}]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected :web" (web/servers web mcp))))))
 
 (deftest reading-source-windows-never-repeats-requests-or-follows-redirects
