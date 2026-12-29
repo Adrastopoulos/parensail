@@ -196,7 +196,11 @@
 (defn- raise [{:keys [content]}]
   (throw (ex-info content {})))
 
-(def ^:private stop-limit-ms 2000)
+(def ^:private stop-limit-ms "How long a form has to react to its stop." 2000)
+(def ^:private answer-limit-ms
+  "How long the process has to say which commands belong to other forms. It answers
+  at once, unless the computer is too busy, and until then nothing can be ended."
+  30000)
 
 (defn- stop!
   "Ends the form that a lane runs, with the commands that it started. Definitions
@@ -206,21 +210,21 @@
   (try
     (send! worker lane "stop" nil)
     (let [^LinkedBlockingQueue queue (.get ^ConcurrentHashMap (:lanes ends) lane)
-          end (+ (System/nanoTime) (* stop-limit-ms 1000000))
+          after #(+ (System/nanoTime) (* 1000000 (long %)))
           ;; The form is interrupted, so it cannot take the end of a command for
           ;; its result and go on. The sandbox does not let the worker do this.
           end-commands! #(process/end-children! process (set %))]
-      (loop []
+      (loop [end (after answer-limit-ms)]
         (let [message (.poll queue (- end (System/nanoTime)) TimeUnit/NANOSECONDS)
               [op payload] (when (vector? message) message)]
           (case op
             nil false
-            "stopping" (do (end-commands! payload) (recur))
+            "stopping" (do (end-commands! payload) (recur (after stop-limit-ms)))
             ;; Once more, for a command that the form was just starting.
             "stopped" (do (end-commands! payload) true)
-            "edit" (do (show-edit! worker payload) (recur))
+            "edit" (do (show-edit! worker payload) (recur end))
             ;; The rest belongs to the form that ended.
-            (recur)))))
+            (recur end)))))
     (catch clojure.lang.ExceptionInfo _ true)
     (catch InterruptedException _ false)))
 

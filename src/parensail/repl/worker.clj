@@ -100,6 +100,11 @@
         process))
     (.start builder)))
 
+(defn- go-on! []
+  (when (Thread/interrupted) (throw (InterruptedException.)))
+  ;; A stop interrupts only the thread of the form, not its futures.
+  (when-let [{:keys [state]} *run*] (when (:stopped? @state) (throw (ended)))))
+
 (defn- close-run!
   "After this, the threads that a form left behind can neither ask nor print."
   [{:keys [state] :as run}]
@@ -211,6 +216,7 @@
       (binding [*out* writer *err* writer *in* (StringReader. "")
                 *print-length* 100 *print-level* 12
                 shell/*start!* start-process!
+                shell/*go-on!* go-on!
                 shell/*check!* (when (contains? operations "policy/check")
                                  (fn [& args] (apply (find-var 'policy/check) args)))
                 files/*changed!* (fn [change] (when (:open? @(:state run)) (send! out lane "edit" change)))
@@ -270,7 +276,9 @@
 
 (defn- stop! [out {:keys [id ^Thread thread ^LinkedBlockingQueue queue]}]
   (let [run (first (filter #(= id (:lane %)) @runs))]
-    (when run (close-run! run))
+    (when run
+      (swap! (:state run) assoc :stopped? true)
+      (close-run! run))
     ;; Interrupt first. After the lane has read this message, no interrupt can
     ;; still arrive and end the next form.
     (.interrupt thread)

@@ -252,6 +252,10 @@
             s (session/open-session {:workspace workspace :interactive? true
                                      :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
             started (io/file workspace "started")
+            alive (fn [] (filterv #(.isPresent (.filter (java.lang.ProcessHandle/of (parse-long %)) java.lang.ProcessHandle/.isAlive))
+                                  (str/split-lines (slurp (io/file workspace "commands")))))
+            ;; The number of a shell and of its child. Nothing but the stop ends them.
+            command "echo $$ >> commands; sleep 600 & echo $! >> commands; touch started; wait; touch survived"
             stop-during (fn [lane code]
                           (.delete started)
                           (let [outcome (promise)
@@ -261,22 +265,21 @@
                             (loop [tries 500]
                               (when-not (or (.exists started) (zero? tries)) (Thread/sleep 20) (recur (dec tries))))
                             (.interrupt thread)
-                            (deref outcome 10000 :timeout)))]
+                            (deref outcome 60000 :timeout)))]
         (try
           (session/evaluate! s "(defn price [c] (* 2 c))")
-          (doseq [code ["(do (sh \"touch started; until [ -e go ]; do sleep 0.1; done; touch survived\") (spit \"next\" \"\"))"
-                        "(doall (pmap (fn [_] (sh \"touch started; until [ -e go ]; do sleep 0.1; done; touch survived\")) (range 3)))"
+          (doseq [code [(str "(do (sh " (pr-str command) ") (spit \"next\" \"\"))")
+                        (str "(doall (pmap (fn [_] (sh " (pr-str command) ") (spit \"next\" \"\")) (range 3)))")
                         "(do (spit \"started\" \"\") (Thread/sleep 60000))"
                         ;; This form ignores its interrupt and then waits for the host.
                         "(do (spit \"started\" \"\") (try (Thread/sleep 60000) (catch Throwable _)) (session/info))"]]
             (is (= :stopped (stop-during "agent" code)) code)
             (is (= "42" (session/evaluate! s "(price 21)")) code))
+          (is (= [] (alive)))
           (let [agent-form (future (session/evaluate! s "(do (Thread/sleep 1500) :agent)"))]
             (is (= :stopped (stop-during "person" "(do (spit \"started\" \"\") (Thread/sleep 60000))")))
             (is (= ":agent" (deref agent-form 10000 :timeout))))
-          (spit (io/file workspace "go") "")
-          (Thread/sleep 1500)
-          (is (not-any? #(.exists (io/file workspace %)) ["survived" "next"]))
+          (is (= [] (filterv #(.exists (io/file workspace %)) ["survived" "next"])))
           (is (empty? @notices))
           ;; Nothing in a JVM can interrupt this loop. Only the person ends the REPL for it.
           (is (= :stopped (stop-during "agent" "(do (spit \"started\" \"\") (loop [] (recur)))")))
