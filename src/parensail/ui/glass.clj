@@ -4,6 +4,7 @@
   hide a request for consent, and its keys can never answer one."
   (:require [clojure.string :as str]
             [parensail.ui.approval :as approval]
+            [parensail.ui.lines :as lines]
             [parensail.session.media :as media])
   (:import [java.io Closeable]
            [java.nio.charset StandardCharsets]
@@ -27,7 +28,7 @@
                (fn [^String found] (if (> (.length found) 1) found ""))))
 
 (defn- row ^AttributedString [text width]
-  (let [^AttributedString line (AttributedString/fromAnsi (clean text) (int 4))]
+  (let [^AttributedString line (AttributedString/fromAnsi (lines/carry (clean text)) (int 4))]
     (if (> (.columnLength line) width) (.columnSubSequence line 0 width) line)))
 
 (defn- frame? [{:keys [rows cursor dock]}]
@@ -35,7 +36,7 @@
        (vector? cursor) (= 2 (count cursor)) (every? nat-int? cursor) (nat-int? dock)))
 
 (defn- colored [{:keys [color?]} ^AttributedStyle style text]
-  (AttributedString. ^String text (if color? style AttributedStyle/DEFAULT)))
+  (AttributedString. ^String (lines/carry text) (if color? style AttributedStyle/DEFAULT)))
 
 (def ^:private ^AttributedStyle yellow (.foreground AttributedStyle/DEFAULT AttributedStyle/YELLOW))
 
@@ -117,7 +118,7 @@
         :else (do (.update display [] 0)
                   (doseq [line (str/split (str text) #"\n" -1)]
                     (.println (.writer terminal)
-                              (.toAnsi ^AttributedString (AttributedString/fromAnsi (clean line) (int 4)) terminal)))
+                              ^String (lines/draw (.toAnsi ^AttributedString (AttributedString/fromAnsi (lines/carry (clean line)) (int 4)) terminal))))
                   (.flush terminal)))))
   (paint! glass))
 
@@ -396,7 +397,7 @@
 (defn open
   "Wraps an open terminal. The callbacks receive input, sizes and decisions."
   [^Terminal terminal {:keys [inline? mouse? on-input on-attach on-size on-pause on-recover on-reset on-colors]}]
-  {:terminal terminal :display (Display. terminal (not inline?)) :inline? inline? :mouse? mouse? :color? (colors?)
+  {:terminal terminal :display (Display. (lines/terminal terminal) (not inline?)) :inline? inline? :mouse? mouse? :color? (colors?)
    :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :held (volatile! nil) :cut (volatile! "") :state (atom {}) :waiting (atom nil)
    :asking (ReentrantLock. true) :on-input on-input :on-attach on-attach :on-size on-size :on-pause on-pause :on-recover on-recover
    :on-reset on-reset :on-colors on-colors})
@@ -415,9 +416,6 @@
       (.setInputFlag attributes flag false))
     (.setAttributes terminal attributes))
   (when-not inline? (.puts terminal InfoCmp$Capability/enter_ca_mode (object-array 0)))
-  ;; JLine draws lines with the terminal's line-drawing characters. Some terminals,
-  ;; such as tmux, show letters instead until this makes them available.
-  (.puts terminal InfoCmp$Capability/ena_acs (object-array 0))
   ;; Native selection needs mouse reports off, also after another program died
   ;; with them on. Terminals then send wheel turns as arrow keys here, which
   ;; would replace the draft with old prompts. Save that setting and stop it.
