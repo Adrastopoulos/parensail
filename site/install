@@ -39,7 +39,11 @@ main() {
     trap 'if [ ! "$new" -ef "$app" ]; then rm -rf -- "$new"; fi' EXIT
     trap 'exit 1' HUP INT TERM
 
-    curl -fsSL "$releases/SHA256SUMS" -o "$new/SHA256SUMS" || fail 'GitHub did not send the newest release.'
+    status=$(curl -sSL -w '%{http_code}' "$releases/SHA256SUMS" -o "$new/SHA256SUMS") || fail 'GitHub did not answer. Run the same line again.'
+    case $status in
+        404) fail 'The first version is not out yet.' ;;
+        4* | 5*) fail "GitHub did not send the newest release (HTTP $status). Run the same line again." ;;
+    esac
     checksum=$(awk -v name="$archive" '$2 == name {print $1}' "$new/SHA256SUMS")
     if [ -z "$checksum" ]; then fail "The newest release has no $archive."; fi
     if [ "$checksum" = "$(cat "$app/.checksum" 2>/dev/null || :)" ]; then
