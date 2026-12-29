@@ -56,6 +56,7 @@
                           (try (when-not responder (throw (ex-info (str "This test has no answer for " (:target request)) {})))
                                (binding [*request* request] (responder exchange))
                                ;; The server drops an exception, and the client sees only a closed connection.
+                               (catch InterruptedException e (throw e)) ; The test has ended.
                                (catch Exception e (println "The test provider failed:" (str e)) (throw e))
                                (finally (.close exchange)))))))
     (.setExecutor server executor)
