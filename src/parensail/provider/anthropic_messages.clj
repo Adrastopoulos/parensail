@@ -42,7 +42,8 @@
              :max_tokens 64000
              ;; The endpoint caches a prompt only on request.
              :cache_control (cond-> {:type "ephemeral"} long-cache? (assoc :ttl "1h"))
-             :tools [(set/rename-keys tool {:parameters :input_schema})]
+             ;; Else the endpoint keeps the code of a call back until it is complete.
+             :tools [(assoc (set/rename-keys tool {:parameters :input_schema}) :eager_input_streaming true)]
              ;; The results of parallel calls must be in one message.
              :messages (mapv (fn [turn]
                                {:role (:role (first turn))
