@@ -222,6 +222,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                         :approve (partial approve-once (and tty? (not budget)))
                         :yes (or (:yes settings) (and budget (not (:ask settings))))))]
     (try
+      (session/warm! session)
       (cond
         eval (println (term/display (session/evaluate! session eval true)))
         prompt (do (session/prompt! session
@@ -251,6 +252,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
             (and (:inline opts) (:mouse opts))
             (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
+  (when-not (or eval (#{:models :sessions} action)) (image/prepare!))
   (let [env #(System/getenv %)
         cwd (System/getProperty "parensail.workspace" ".")
         location (when-not (#{:help :models :acp} action) (workspace/start cwd (:directory opts)))

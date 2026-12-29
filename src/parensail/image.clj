@@ -53,11 +53,24 @@
            (catch java.io.IOException _)))
     tail))
 
+(defonce ^:private prepared (atom nil))
+
+(defn prepare!
+  "Starts a process for the first image that this application opens. Every image
+  starts in the same way, so this can come before the settings are known."
+  []
+  (clojure.core/reset! prepared (future (process/launch! sandbox/launch-image))))
+
+(defn- launch! ^Process []
+  (let [early (first (reset-vals! prepared nil))
+        proc (when early (try @early (catch java.util.concurrent.ExecutionException _)))]
+    (if (some-> ^Process proc .isAlive) proc (process/launch! sandbox/launch-image))))
+
 (defn- spawn!
   "Starts one image process with definitions loaded. Returns it with its :link.
   Calls on-end with the process if it ends without :stop!."
   [definitions options on-end]
-  (let [^Process proc (process/launch! sandbox/launch-image)
+  (let [proc (launch!)
         errors (last-output (.getErrorStream proc))
         stopping? (volatile! false)
         started (promise)
