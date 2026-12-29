@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs the official test kit of the Agent2Agent protocol: bin/a2a-kit [must|should|may]
+# Some requirements fail on purpose. The reasons are in sdk.clj and tasks.clj of the protocol.
+set -eu
+
+cd "$(dirname "$0")/.."
+kit=target/a2a-tck
+commit=5e6f37c
+if [ ! -d $kit ]; then git clone --quiet https://github.com/a2aproject/a2a-tck $kit; fi
+git -C $kit checkout --quiet $commit
+exec clojure -Srepro -Scp "$(clojure -Srepro -Spath -A:test)" -M -m parensail.protocol.a2a-kit "$kit" "${1:-must}"

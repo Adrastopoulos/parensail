@@ -139,6 +139,9 @@
                                               (when (tasks/ended (:state task)) (.complete tube))))]
          (.whenTerminates tube unwatch))))))
 
+;; Every answer is a task, never a bare message of the protocol: a turn takes long,
+;; and only a task can be found again after a lost connection or a restart. Messages
+;; and answers are text, as the card says.
 (def ^:private request-handler
   (reify RequestHandler
     (onGetTask [_ params context]
@@ -184,7 +187,8 @@
       (.securityRequirements [(SecurityRequirement. {"token" []})])
       (.defaultInputModes ["text/plain"]) (.defaultOutputModes ["text/plain"])
       (.skills [(-> (AgentSkill/builder) (.id "chat") (.name "Message the chat") (.tags ["coding"])
-                    (.description "Sends text to the agent and returns its answer.") .build)])
+                    (.inputModes ["text/plain"]) (.outputModes ["text/plain"])
+                    (.description "Sends text to the agent and returns its answer as text.") .build)])
       .build))
 
 (defn server [url ^Executor executor]

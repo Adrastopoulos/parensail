@@ -24,6 +24,7 @@ Run these before you commit:
 | Lint | `clojure-lsp diagnostics --raw --diagnostics-level warning` |
 | Tests of some namespaces | `bin/test parensail.session.core-test parensail.turn-test` |
 | All tests | `bin/test` |
+| Official kit of the Agent2Agent protocol, with git and [uv](https://docs.astral.sh/uv/) | `bin/a2a-kit` |
 
 ## Tests
 
