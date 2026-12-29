@@ -39,6 +39,27 @@
 (defn- allow [access kind name]
   (format "\n(allow %s (%s (param \"%s\")))" access kind name))
 
+(def ^:private own-group
+  "Makes a program the first of a process group, and then becomes it. A process that
+  loses its parent stays in the group, where it can be found. A second process looks
+  each second whether the program still runs, and then ends the group, also when
+  Parensail was killed. It is no child of the program, which knows its children, and
+  keeps none of its streams open. macOS has no command for this, and Perl is a part of
+  the system."
+  ["/usr/bin/perl" "-e"
+   "setpgrp(0, 0);
+    my $program = $$;
+    if (!fork) {
+      exit if fork;
+      close STDIN; close STDOUT; close STDERR;
+      sleep 1 while kill 0, $program;
+      kill 'KILL', -$program;
+      exit;
+    }
+    wait;
+    exec { $ARGV[0] } @ARGV;
+    exit 127;"])
+
 (defn- confined [{:keys [root read-only? scratch write replace read executables jdk protected protect-git? pipe project-runtime? argv]}]
   (let [reads (numbered "READ" read)
         programs (numbered "PROGRAM" executables)
@@ -60,7 +81,7 @@
                            (when scratch [["SCRATCH" scratch]])
                            (when pipe [["PIPE" pipe]])
                            reads programs writes denials)]
-    (concat ["/usr/bin/sandbox-exec"]
+    (concat own-group ["/usr/bin/sandbox-exec"]
             (mapcat (fn [[name value]] ["-D" (str name "=" value)]) parameters)
             ["-p" profile "--"] argv)))
 
@@ -92,6 +113,7 @@
    :java-home java-home
    :confined confined
    :program (fn [^Process proc] (.toHandle proc))
+   :end-group (fn [id] ["/bin/sh" "-c" "kill -KILL -- \"-$1\"" "sh" (str id)])
    :inner-id (fn [^ProcessHandle child] (.pid child))
    :developer-tools developer-tools
    ;; What the user installed comes first, as in a shell. The developer tools must

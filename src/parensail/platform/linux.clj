@@ -144,9 +144,12 @@
 
 (defn- command [profile arguments argv]
   ;; Java cannot give a child an open file, and Bubblewrap reads its filter from one.
-  (concat ["/bin/sh" "-c" "exec 3< \"$0\" && exec \"$@\"" (filter-path)
+  ;; The shell stays. When the program ends, Bubblewrap would wait for all that the
+  ;; program left behind. So it has to end with its parent, which must not be Java:
+  ;; there each thread counts as a parent of its own.
+  (concat ["/bin/sh" "-c" "exec 3< \"$0\" && { \"$@\" 3<&3; exit $?; }" (filter-path)
            "/usr/bin/aa-exec" "-p" profile "--"
-           "/usr/bin/bwrap" "--unshare-all" "--unshare-user" "--disable-userns" "--cap-drop" "ALL" "--new-session" "--seccomp" "3"]
+           "/usr/bin/bwrap" "--unshare-all" "--unshare-user" "--disable-userns" "--cap-drop" "ALL" "--new-session" "--die-with-parent" "--seccomp" "3"]
           (system-files) arguments
           ;; These come last, so that no path in them can come from the host.
           ["--proc" "/proc" "--dev" "/dev" "--remount-ro" "/" "--"] argv))
@@ -186,11 +189,12 @@
   (command (if protect-git? profile (str profile "-cleanup")) (concat (file-tree limits) ["--chdir" cwd]) argv))
 
 (defn- program
-  "Bubblewrap starts the first process of the new namespace, and that one the program."
+  "The shell starts Bubblewrap, that the first process of the new namespace, and that
+  one the program."
   [^Process proc]
   (let [child (fn [^ProcessHandle handle]
                 (with-open [children (.children handle)] (.orElse (.findFirst children) nil)))]
-    (some-> (.toHandle proc) child child)))
+    (some-> (.toHandle proc) child child child)))
 
 (defn- inner-id
   "The last of the process numbers in each namespace, or nil after its end."
