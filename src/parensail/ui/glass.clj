@@ -551,6 +551,9 @@
 (defn connect
   "Opens the system terminal. Closing the result restores the shell's screen."
   [{:keys [inline?] :as options}]
+  (when-not (able?)
+    (throw (ex-info (str "This terminal cannot show a chat, because it cannot move its cursor (TERM is dumb or not set)."
+                         " Use another terminal, or give the prompt on the command line: parensail \"Explain this project\"") {})))
   (when-let [type (System/getenv "TERM")]
     (when (str/starts-with? type "xterm-")
       (InfoCmp/setDefaultInfoCmp type ^String (InfoCmp/getDefaultInfoCmp "xterm-256color"))))
