@@ -90,4 +90,5 @@
   "What each open chat of this computer does now."
   [settings]
   (with-open [client (HttpClient/newHttpClient)]
-    (mapv (partial ask client) (open-chats settings nil))))
+    ;; At the same time, because one that hangs keeps the others waiting.
+    (mapv deref (mapv #(future (ask client %)) (open-chats settings nil)))))

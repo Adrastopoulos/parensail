@@ -175,16 +175,18 @@
                                                                   :approve (fn [_] (deliver asked true) @allow)})
                   now #(first (peers/conditions (:settings session)))]
               (try
-                (is (= {:id id :state "idle" :step nil :jobs 0} (dissoc (now) :workspace :quietSeconds)))
+                (is (= {:id id :state "idle" :step nil :jobs 0 :title nil :question nil :said nil} (dissoc (now) :workspace :quietSeconds)))
                 (let [turn (future (session/prompt! session "Run it"))]
                   (is (eventually #(seq @requests)))
                   (is (= ["works" "model"] ((juxt :state :step) (now))))
                   (deliver gate true)
                   (is (deref asked 20000 false))
-                  (is (= "asks" (:state (now))))
+                  (let [{:keys [state title question]} (now)]
+                    (is (= ["asks" "Run it"] [state title]))
+                    (is (str/starts-with? question "Run on host: true")))
                   (deliver allow true)
                   (deref turn 20000 nil)
-                  (is (= "idle" (:state (now))))
+                  (is (= ["idle" nil "Done."] ((juxt :state :question :said) (now))))
                   (is (nat-int? (:quietSeconds (now)))))
                 (finally (deliver gate true) (deliver allow true) (kill!)))
               (is (empty? (peers/conditions (:settings session)))))))
