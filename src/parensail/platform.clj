@@ -62,6 +62,12 @@
   [^ProcessHandle child]
   ((:inner-id system) child))
 
+(defn end-group
+  "The command that ends all that a confined program left behind, or nil if the sandbox
+  does that itself. id is the number of its process, which can have ended."
+  [id]
+  (when-let [command (:end-group system)] (command id)))
+
 (defn developer-tools
   "Git and other tools that are not in a directory for installed programs:
   :directories for the search path, :readable paths, and variables in :env."

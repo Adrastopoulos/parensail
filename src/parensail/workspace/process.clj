@@ -25,18 +25,21 @@
   (with-open [started (.descendants proc)]
     (vec (iterator-seq (.iterator started)))))
 
-(defn- freeze!
-  "Pauses processes, which Java cannot do. One that has ended does no harm."
-  [procs]
+(defn- signal!
+  "Runs a command that sends a signal, which Java cannot do. A process that has ended
+  does no harm."
+  [command]
   (try
-    (let [command (into ["/bin/sh" "-c" "kill -STOP \"$@\"" "sh"] (map #(str (.pid ^ProcessHandle %))) procs)
-          proc (program/start! (doto (ProcessBuilder. ^java.util.List command)
+    (let [proc (program/start! (doto (ProcessBuilder. ^java.util.List command)
                                  (.redirectError ProcessBuilder$Redirect/DISCARD)
                                  (.redirectOutput ProcessBuilder$Redirect/DISCARD)))]
       ;; Not waitFor, because an interrupt must not leave the processes paused.
       (-> (.onExit proc) (.completeOnTimeout nil 1 TimeUnit/SECONDS) .join))
     ;; The computer can have no room for one more process. They still have to end.
     (catch IOException _ nil)))
+
+(defn- freeze! [procs]
+  (signal! (into ["/bin/sh" "-c" "kill -STOP \"$@\"" "sh"] (map #(str (.pid ^ProcessHandle %))) procs)))
 
 (def ^:private freeze-limit
   "How many times to look for new processes. Each level of a tree needs one or two."
@@ -106,6 +109,11 @@
   (or (remove-empty! path)
       (do (remove-contents! path) (remove-empty! path))))
 
+(defn- end-group!
+  "Ends what a program started and what has lost its parent since."
+  [^Process proc]
+  (when-let [command (platform/end-group (.pid proc))] (signal! command)))
+
 (def ^:private shutdown-limit-ms
   "The next start removes the temporary files that a slow shutdown leaves."
   5000)
@@ -117,6 +125,7 @@
                      (let [{:keys [processes paths]} (locking live (first (reset-vals! live nil)))]
                        (run! kill! processes)
                        (run! stop! processes)
+                       (run! end-group! processes)
                        (run! remove-scratch! paths)
                        (scratch/release!)))]
       (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(bounded shutdown-limit-ms shutdown nil) "parensail-cleanup"))
@@ -138,8 +147,11 @@
 (defn launch! ^Process [start!]
   (acquire! :processes start!))
 
-(defn terminate! [proc]
+(defn terminate!
+  "Ends a program, which can have ended by itself, with all that it started."
+  [proc]
   (stop! proc)
+  (end-group! proc)
   (swap! @owned #(when % (update % :processes disj proc))))
 
 (defonce ^:private swept
