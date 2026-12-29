@@ -236,7 +236,9 @@
   "A name for a service at an address of the person, such as :models-example-org."
   [base-url]
   (let [name (-> (host base-url) str/lower-case (str/replace #":\d+$" "") (str/replace #"[^a-z0-9]+" "-") (str/replace #"^-|-$" ""))]
-    (keyword (if (re-find #"^[a-z]" name) name (str "service-" name)))))
+    (keyword (cond (#{"localhost" "127-0-0-1" "1"} name) "local"
+                   (re-find #"^[a-z]" name) name
+                   :else (str "service-" name)))))
 
 (defn- free-id [taken id]
   (first (remove taken (cons id (map #(keyword (str (name id) "-" %)) (iterate inc 2))))))
