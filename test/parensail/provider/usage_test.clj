@@ -4,7 +4,6 @@
             [parensail.provider.anthropic-messages :as messages]
             [parensail.provider.openai-chat :as chat]
             [parensail.provider.openai-responses :as responses]
-            [parensail.provider.prices :as prices]
             [parensail.provider.turns :as turns]))
 
 (defn- observed [protocol events]
@@ -80,13 +79,13 @@
     (is (= [status {:type :usage :output 9}]
            (observed :anthropic-messages (:anthropic-messages turns/tool-turn))))))
 
-(deftest a-request-costs-what-the-price-page-says
-  (doseq [[model usage micros] [["claude-opus-5-6" {:input 1000000 :cache-read 900000 :cache-write 100000 :output 1000} 700000]
-                                ["claude-opus-5-6" {:input 100000 :cache-write 100000 :cache-write-long 100000} 800000]
-                                ["gpt-6.3-astra" {:input 100000 :cache-read 50000 :output 1000} 460000]
-                                ["gpt-6.3-astra" {:input 300000 :cache-read 300000 :output 1000} 300000]
-                                ["unknown" {:input 5} nil] ["claude-opus-5-6" {:output 5} nil]]]
-    (is (= micros (prices/cost model usage)) (pr-str model usage))))
+(deftest a-request-costs-what-the-settings-say
+  (let [full {:input 4 :output 20 :cache-read 0.2 :cache-write 5 :cache-write-long 8}]
+    (doseq [[price usage micros] [[full {:input 1000000 :cache-read 900000 :cache-write 100000 :output 1000} 700000]
+                                  [full {:input 100000 :cache-write 100000 :cache-write-long 100000} 800000]
+                                  [{:input 4 :output 20} {:input 1000 :cache-read 500 :cache-write 500} 4000]
+                                  [nil {:input 5} nil] [full {:output 5} nil]]]
+      (is (= micros (#'provider/cost price usage)) (pr-str price usage)))))
 
 (deftest only-a-chat-that-waits-long-pays-for-an-hour-in-the-cache
   (let [body (:body messages/adapter)]

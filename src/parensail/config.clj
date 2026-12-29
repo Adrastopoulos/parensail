@@ -18,6 +18,11 @@
     (and (string? path) (.isAbsolute (io/file path))) (io/file path)
     :else (throw (ex-info ":guidance-dir must be an absolute path or start with ~/." {}))))
 
+(defn- price? [price]
+  (and (map? price) (:input price) (:output price)
+       (every? #{:input :output :cache-read :cache-write :cache-write-long} (keys price))
+       (every? #(and (number? %) (not (neg? %))) (vals price))))
+
 (defn read-config [path]
   ;; Project files are editable by the worker. Never discover executable settings there.
   (let [path (or path (System/getenv "PARENSAIL_CONFIG"))
@@ -39,6 +44,10 @@
                 :let [windows (:context-windows scope {})]]
           (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
             (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
+        (doseq [scope (cons config (vals (:providers config)))
+                :let [prices (:prices scope {})]]
+          (when-not (and (map? prices) (every? string? (keys prices)) (every? price? (vals prices)))
+            (throw (ex-info "Expected :prices to map model ID strings to {:input n :output n}, with optional :cache-read, :cache-write and :cache-write-long." {}))))
         (let [beside #(io/file (.getParentFile (.getAbsoluteFile file)) %)
               private (cond-> [file]
                         (:policy-file config) (conj (beside (:policy-file config)))
@@ -84,6 +93,13 @@
   [settings model]
   (or (get-in settings [:profile :context-windows model])
       (get-in settings [:context-windows model])))
+
+(defn price
+  "Returns the configured price of exactly this model ID for a million tokens, or nil.
+  The active provider profile takes precedence over the top level."
+  [settings model]
+  (or (get-in settings [:profile :prices model])
+      (get-in settings [:prices model])))
 
 (defn connection-options [{:keys [profile provider]} env]
   (let [{:keys [protocol base-url api-key-env codex-url]} profile

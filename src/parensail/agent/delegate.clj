@@ -15,6 +15,7 @@
             [parensail.agent.loop :as agent]
             [parensail.agent.rights :as rights]
             [parensail.agent.worktree :as worktree]
+            [parensail.config :as config]
             [parensail.hooks :as hooks]
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
@@ -57,7 +58,7 @@
           now #(assoc @held :measured @measured)
           complete (fn [options]
                      (let [complete (activity/beside meter [:helpers]
-                                                     #(provider/completer (merge {:connection connection :model model :effort effort
+                                                     #(provider/completer (merge {:connection connection :model model :effort effort :price (config/price settings model)
                                                                                   :emit (constantly nil) :observe %} options)))]
                        (fn [tool messages] (complete tool (prepare messages)))))
           session {:workspace workspace :model model :guidance guidance :operations operations

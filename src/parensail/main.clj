@@ -85,6 +85,9 @@ Example config.edn:
 A profile can set :api-key-env to the name of a credential variable.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
+Set :prices {\"model-id\" {:input 3 :output 15 :cache-read 0.3}} in the same places, for a
+million tokens in dollars, to see in (status) what a chat costs. :cache-write and
+:cache-write-long (an hour) are optional too. A missing cache price counts as input.
 Set :codex-url \"https://example.org/v1/codex\" in the profile of a gateway that also serves
 the Codex API. Parensail then reads the effort levels and context window of each model there,
 and --persist and (persist \"8h\" \"goal\") use persistent reasoning for a model that has it.
