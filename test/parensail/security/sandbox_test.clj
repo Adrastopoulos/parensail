@@ -129,12 +129,17 @@
       (.mkdirs (io/file workspace "bare" "hooks"))
       (.mkdirs (io/file workspace "bare" "worktrees" "project"))
       (.mkdirs (io/file workspace "plain"))
+      (.mkdirs (io/file workspace "nested" ".git" "modules" "part"))
+      (spit (io/file workspace "nested" ".git" "modules" "part" "config") "")
       (spit (io/file workspace ".git") "gitdir: ./bare/worktrees/project\n")
       (with-open [worker (repl/start workspace {})]
         (let [cell #(repl/evaluate worker %)]
           (is (denied? (cell "(spit \"nested/.git/config\" \"changed\")")))
           (is (denied? (cell "(spit \"bare/hooks/pre-commit\" \"changed\")")))
           (doseq [command ["\"mkdir\" \"plain/.GIT\"" "\"mv\" \"plain\" \"nested/.git/modules/config\""
+                           ;; The configuration in a directory that moves is not a name that a rule knows.
+                           "\"mv\" \"nested/.git/modules\" \"moved\"" "\"mv\" \"nested/.git/modules/part\" \"moved\""
+                           "\"mv\" \"plain\" \"nested/.git/modules/other\""
                            "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
             (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
