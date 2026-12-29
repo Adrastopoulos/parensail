@@ -132,7 +132,7 @@ Commits, branches and pushes of new commits to a task branch need no approval.
 :home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
 hooks in the sandbox may read. They find them at the same place in their own home.
 Memory keeps facts about each project on this computer: (memory) shows them, and
-:memory false turns it off.
+:memory false turns it off. :hooks-file can add a store that a team shares.
 :agents {:limit 8} sets how many agents can run at a time.
 Open chats can message each other: (peer/list) and (peer/send \"id\" \"text\"). They use the
 Agent2Agent protocol 1.0 on this computer only. A message and its answer survive a crash or
@@ -187,6 +187,14 @@ text) shows you a line, (mcp \"server\" \"tool\" {...}) calls a tool of a server
   and sleep. It starts again after (reload) and in another directory.
  :functions {\"space/name\" {:usage \"(space/name x) …\" :invoke f}} are for the model and you.
   f gets the map and then the arguments.
+ :memory {\"shared\" {...}} adds a store of facts beside the files on this computer, under
+  any name. Its functions get the map and then: :find words and a limit, :list a limit,
+  :save a fact, :correct an ID and a fact, :forget an ID. Only :find is required. A fact is
+  {:id :text :sources}, and :save and :correct return the new ID if there is one. The store
+  gets a fact only with (memory/save \"...\" {:scope \"shared\"}), and the words of each
+  (memory/find \"words\"). With :with-prompts true it also gets each prompt, and up to 6
+  matching facts come with it. A store has 10 s to answer, or 3 s before a prompt. With
+  --no-history it gets nothing. See examples/shared-memory.clj.
 (status) lists what is active. (reload) loads the file again. See examples/hooks.clj.
 At 70% of the model's context window, the model writes a summary in the background.
 It then replaces the older messages between two turns, or at 80% of the window. Your
