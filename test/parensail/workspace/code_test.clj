@@ -173,6 +173,13 @@
                       (if next (recur (conj parts items) (parse-long (re-find #"\d+" next))) (conj parts items))))]
         (is (= (range 1 451) (map :line (apply concat parts))))))))
 
+(deftest cells-that-ask-at-the-same-time-share-one-server-and-all-get-its-answer
+  (with-project {"a.fake" "save\n"}
+    (fn [_ open]
+      (let [runs (doall (pmap run-id (repeat 6 (open {}))))]
+        (is (some? (first runs)))
+        (is (= 1 (count (distinct runs))))))))
+
 (deftest a-missing-server-or-setting-names-what-to-do
   (with-project {"a.fake" "save\n" "b.other" "save\n"}
     (fn [_ open]

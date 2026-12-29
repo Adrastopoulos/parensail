@@ -48,9 +48,9 @@
 
 (defn- answer
   "The result for a request of the server, or nil if the client has no such method."
-  [{:keys [folders]} method params]
+  [{:keys [folders settings]} method params]
   (case method
-    "workspace/configuration" {:result (mapv (constantly nil) (:items params))}
+    "workspace/configuration" {:result (mapv #(get settings (:section %)) (:items params))}
     "workspace/applyEdit" {:result {:applied false :failureReason "This client only reads."}}
     "workspace/workspaceFolders" {:result folders}
     ;; clojure-lsp asks this when it cannot find libraries, and reads no source
@@ -99,6 +99,7 @@
              (assoc (select-keys params [:version :diagnostics]) :at (System/nanoTime)))
     (and (= "window/logMessage" method) (:ready-message connection))
     (when (re-find (:ready-message connection) (str (:message params))) (change! connection assoc :announced? true))
+    (and method (= method (:ready-method connection))) (change! connection assoc :announced? true)
     (and (= "window/showMessage" method) (= 1 (:type params)))
     (change! connection assoc :problem (str (:message params)))
     method nil
@@ -181,10 +182,13 @@
 (defn connect
   "Takes a started process and does not wait for it. :parent is our process
   number, which a server in the sandbox cannot look up. :ready-message matches the
-  log line of a server that tells only there when it knows the project's files."
-  [^Process process {:keys [name root parent options ready-message checks-on-save]}]
+  log line of a server that tells only there when it knows the project's files, and
+  :ready-method is a message for that. :settings has the values of the sections that
+  a server asks for."
+  [^Process process {:keys [name root parent options settings ready-message ready-method checks-on-save]}]
   (let [folders [{:uri (uri root) :name (str (.getFileName (Path/of root (make-array String 0))))}]
-        connection {:process process :outbox (LinkedBlockingQueue.) :folders folders :ready-message ready-message
+        connection {:process process :outbox (LinkedBlockingQueue.) :folders folders :settings settings
+                    :ready-message ready-message :ready-method ready-method
                     :state (atom {:next 0 :waiting #{} :answers {} :active {} :registered #{} :diagnostics {}
                                   :checks-on-save checks-on-save :quiet-since (System/nanoTime)})}
         errors (future (last-lines process))]
@@ -206,15 +210,17 @@
 
 (defn initialized?
   "Waits for the answer to the first request, also in a later call. Returns
-  whether the server can take others."
+  whether the server can take others. Several threads can wait for the same server."
   [{:keys [state initialize] :as connection} deadline]
-  (or (some? (:capabilities @state))
-      (when-let [{:keys [result error]} (wait-for connection deadline #(get-in % [:answers initialize]))]
+  (when (wait-for connection deadline #(or (:capabilities %) (get-in % [:answers initialize])))
+    ;; Only one of them says that we are ready, and before any other request.
+    (locking state
+      (when-let [{:keys [result error]} (get-in @state [:answers initialize])]
         (when error (throw (ex-info (str "The server did not start: " (:message error)) {})))
-        (take-answer! connection initialize)
         (notify! connection "initialized" {})
-        (change! connection assoc :capabilities (:capabilities result {}) :quiet-since (System/nanoTime))
-        true)))
+        (take-answer! connection initialize)
+        (change! connection assoc :capabilities (:capabilities result {}) :quiet-since (System/nanoTime))))
+    true))
 
 (defn request!
   "Returns the answer, with :result or :error, or nil after the deadline. An
