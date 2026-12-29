@@ -5,6 +5,7 @@
   the next tool boundary of a turn that runs, or else in a turn that it wakes."
   (:require [clojure.string :as str]
             [parensail.ui.command-line :as command-line]
+            [parensail.workspace.failure :as failure]
             [parensail.workspace.host :as host]
             [parensail.workspace.process :as process]
             [parensail.workspace.output :as output]
@@ -260,9 +261,9 @@
 
 (defn- run-job [run]
   (try
-    (let [{:keys [exit out err]} (run)]
+    (let [{:keys [exit out err cause]} (run)]
       (cond-> {:state (if (and exit (not (zero? exit))) :failed :finished)}
-        exit (assoc :exit exit) out (assoc :out out) (not (str/blank? err)) (assoc :errors err)))
+        exit (assoc :exit exit) out (assoc :out out) (not (str/blank? err)) (assoc :errors err) cause (assoc :cause cause)))
     (catch InterruptedException _ {:state :stopped})
     (catch Exception e {:state :failed :errors (or (ex-message e) "Job failed.")})))
 
@@ -348,7 +349,7 @@
                               (fn [_] (host/execute (host/command dir argv) {:log log} command-timeout-seconds)))
                           (host/project-task (assoc session :log log) dir argv))]
                 ;; The log has both streams in their order.
-                (fn [progress!] (select-keys (run progress!) [:exit :err])))))))
+                (fn [progress!] (let [result (run progress!)] (assoc (select-keys result [:exit :err]) :cause (failure/cause result)))))))))
 
 (defn- result-operation [background]
   {"job/result" {:example "(job/result \"1a2b3c4d\")" :usage (str "(job/result id) state, :exit, start and end of :out, and what went to :err."

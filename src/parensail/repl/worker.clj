@@ -131,7 +131,7 @@
 (defn- unhandled
   "The failed command that a form did not deal with: the value passes its result on,
   or there is no value, only output, after it. Any other value is an answer of the
-  form itself."
+  form itself. The first command that failed is the reason for the others."
   [{:keys [last-failed failures]} value]
   (let [value (if (and (var? value) (bound? value)) @value value)
         from? (fn [x {:keys [exit out err] :as failure}]
@@ -144,7 +144,9 @@
                                                                                      (sequential? value) (take 100 value))))
                                       failure))
                       (rseq (or failures []))))]
-    (when found {:exit (:exit found) :cause (failure/cause found)})))
+    (when found
+      (let [failed (conj (into [] (take-while #(not (identical? found %))) failures) found)]
+        {:exit (:exit (first failed)) :cause (failure/causes (map failure/cause failed))}))))
 
 (defn- host-function [out op view?]
   (with-meta
@@ -261,6 +263,13 @@
                       (when-let [failure (unhandled @(:state run) value)] (send! out lane "unhandled" failure))
                       ["result" nil])))))))
 
+(defn- after-failures
+  "The failure of a form, of which the first command that failed is the reason."
+  [{:keys [failures]} {:keys [cause] :as thrown}]
+  (if-let [{:keys [exit]} (first failures)]
+    (assoc thrown :exit exit :cause (failure/causes (conj (mapv failure/cause failures) cause)))
+    thrown))
+
 (defn- run-form! [out operations lane form]
   (let [run {:lane lane :printed (StringBuilder.) :state (atom {:open? true :calls {} :processes #{}})}]
     (swap! runs conj run)
@@ -268,7 +277,7 @@
                           (try (evaluate! out operations run form)
                                (catch Throwable e
                                  (set! *e e)
-                                 ["error" (failure e)])))]
+                                 ["error" (after-failures @(:state run) (failure e))])))]
       (close-run! run)
       (flush-output! out run)
       ;; A value for the prompt can be too large to send.
