@@ -1,41 +1,132 @@
 (ns build
-  "Compiles the sources in this directory, with `classes` as the compile path,
-  and packages them as parensail.jar. Writes the Java arguments of a launch."
+  "Makes an installation of the sources in the current directory. bin/build starts
+  this. Arguments: the checkout, and \"here\" if the installation can use the JDK,
+  the libraries and the Clojure CLI of this machine. Otherwise it has all that it
+  needs, and works in any directory."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.java.shell :refer [sh]]
             [clojure.string :as str])
-  (:import [java.io PrintStream]
+  (:import [java.io File]
+           [java.lang ProcessBuilder$Redirect ProcessHandle]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]
+           [java.time Instant]
+           [java.time.temporal ChronoUnit]
            [java.util.spi ToolProvider]))
 
-(run! compile '[parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])
+(def ^:private entry-points
+  '[parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])
 
-;; Package the sources as data. As .clj files in the JAR they could load in place
-;; of the compiled classes.
-(spit "classes/parensail/sources.edn" (pr-str ((requiring-resolve 'parensail.agent.introspection/snapshot) "src")))
+(defn- delete! [path]
+  (let [file (io/file path)]
+    (when (.exists file) (run! io/delete-file (reverse (file-seq file))))))
 
-;; Without compression, because a launch reads it each time.
-(let [src (.toPath (io/file "src"))
-      data (for [file (file-seq (io/file "src"))
-                 :when (and (.isFile file) (not (str/ends-with? (str file) ".clj")))
-                 arg ["-C" "src" (str (.relativize src (.toPath file)))]]
-             arg)
-      args (into ["--create" "--no-compress" "--file" "parensail.jar" "-C" "classes" "."] data)]
-  (when-not (zero? (.run ^ToolProvider (.get (ToolProvider/findFirst "jar")) ^PrintStream System/out ^PrintStream System/err (into-array String args)))
-    (throw (ex-info "Cannot create parensail.jar." {}))))
+(defn- tool! [name & args]
+  (let [^ToolProvider tool (.orElseThrow (ToolProvider/findFirst name))]
+    (when-not (zero? (.run tool System/out System/err ^"[Ljava.lang.String;" (into-array String args)))
+      (throw (ex-info (str name " failed.") {})))))
 
-(let [{:keys [jvm-opts main-opts]} (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run])
-      here (str (System/getProperty "user.dir") "/")
-      portable? (System/getProperty "parensail.portable")
-      libraries (for [path (str/split (System/getProperty "java.class.path") #":") :when (str/ends-with? path ".jar")]
-                  (cond-> path portable? (str/replace-first here "")))
-      java (concat jvm-opts
-                   (if portable?
-                     ["-Dparensail.deps=deps"]
-                     [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"])
-                   ["-cp" (str/join ":" (cons "parensail.jar" libraries)) "clojure.main"])
-      write! (fn [file args] (spit file (str/join "\n" (map pr-str args))))]
-  (assert (every? #(= (boolean portable?) (not (.isAbsolute (io/file %)))) libraries))
-  (write! "launch.args" (concat java main-opts))
-  (write! "trial.args" java))
+(defn- revision
+  "The commit of the checkout. An export has none, and must not report that of a
+  repository around it."
+  [checkout]
+  (let [git (fn [& args] (apply sh (concat ["git" "--no-optional-locks" "--git-dir=.git" "--work-tree=."] args [:dir checkout])))
+        {:keys [exit out]} (git "rev-parse" "--verify" "HEAD")]
+    (when (zero? exit)
+      (str (str/trim out)
+           (when-not (str/blank? (:out (git "status" "--porcelain" "--untracked-files=all" "--" "deps.edn" "src" "bin" "build.clj" "install.sh")))
+             "-dirty")))))
 
-(spit ".jdk" (System/getProperty "java.home"))
+(defn- package! [checkout]
+  (.mkdirs (io/file "classes" "parensail"))
+  (run! compile entry-points)
+  (spit "classes/parensail/build.edn" (pr-str {:version (not-empty (System/getenv "PARENSAIL_VERSION")) :revision (revision checkout)
+                                               :built-at (str (.truncatedTo (Instant/now) ChronoUnit/SECONDS))}))
+  ;; Package the sources as data. As .clj files in the JAR they could load in place
+  ;; of the compiled classes.
+  (spit "classes/parensail/sources.edn" (pr-str ((requiring-resolve 'parensail.agent.introspection/snapshot) "src")))
+  (let [src (.toPath (io/file "src"))
+        data (for [^File file (file-seq (io/file "src")) :when (and (.isFile file) (not (str/ends-with? (str file) ".clj")))]
+               ["-C" "src" (str (.relativize src (.toPath file)))])]
+    ;; Without compression, because a launch reads it each time.
+    (apply tool! "jar" "--create" "--no-compress" "--file" "parensail.jar" "-C" "classes" "." (apply concat data))))
+
+(defn- copy-programs! [checkout]
+  (.mkdirs (io/file "bin"))
+  (io/copy (io/file checkout "bin" "parensail") (io/file "bin" "parensail"))
+  (.setExecutable (io/file "bin" "parensail") true false)
+  ;; The person can need these files before the application can start.
+  (doseq [^File file (file-seq (io/file "src" "parensail" "platform")) :when (and (.isFile file) (not (str/ends-with? (str file) ".clj")))
+          :let [target (io/file "platform" (.getName (.getParentFile file)) (.getName file))]]
+    (io/make-parents target)
+    (io/copy file target)))
+
+(defn- java-arguments
+  "In an installation that is complete, all paths are relative to it."
+  [here?]
+  (let [root (str (System/getProperty "user.dir") "/")
+        libraries (for [path (str/split (System/getProperty "java.class.path") #":") :when (str/ends-with? path ".jar")]
+                    (cond-> path (not here?) (str/replace-first root "")))]
+    (assert (every? #(= here? (.isAbsolute (io/file %))) libraries))
+    (concat (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run :jvm-opts])
+            (if here?
+              [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"]
+              ["-Dparensail.deps=deps"])
+            ["-cp" (str/join ":" (cons "parensail.jar" libraries)) "clojure.main"])))
+
+(defn- runtime!
+  "The REPL is open to any code, so it gets all of Java SE. The other modules are
+  for sign-ins, ZIP files and libraries."
+  []
+  (tool! "jlink" "--add-modules" "java.se,jdk.httpserver,jdk.unsupported,jdk.zipfs"
+         "--strip-debug" "--no-header-files" "--no-man-pages" "--output" "runtime")
+  "runtime")
+
+(defn- ended?
+  "Waits up to a minute for the end of a process that still writes its cache. It is
+  not a child of this one, so Java does not report its end."
+  [id]
+  (let [alive? #(.isPresent (.filter (ProcessHandle/of id) ProcessHandle/.isAlive))]
+    (loop [tries 1200]
+      (cond (not (alive?)) true
+            (zero? tries) false
+            :else (do (Thread/sleep 50) (recur (dec tries)))))))
+
+(defn- try!
+  "Works through a trial chat, in which each process writes its cache."
+  [checkout java arguments]
+  (let [^File home (.toFile (Files/createTempDirectory "parensail-trial" (make-array FileAttribute 0)))
+        log (io/file home "log")
+        builder (doto (ProcessBuilder. ^java.util.List
+                       (concat [(str java "/bin/java") "-XX:AOTCacheOutput=client.aot"] arguments
+                               [(str (io/file checkout "test" "support" "trial.clj")) (System/getProperty "user.dir") (str home)]))
+                  (.redirectErrorStream true)
+                  (.redirectOutput (ProcessBuilder$Redirect/to log)))
+        _ (doto (.environment builder) (.remove "PARENSAIL_CONFIG") (.put "XDG_STATE_HOME" (str (io/file home "state"))))
+        exit (.waitFor (.start builder))
+        processes (io/file home "processes")]
+    (when-not (and (zero? exit)
+                   (every? ended? (map parse-long (re-seq #"\d+" (slurp processes))))
+                   (every? #(.isFile (io/file %)) ["client.aot" "worker.aot" "image.aot"]))
+      (println (slurp log))
+      (throw (ex-info "The new release failed its trial chat." {})))
+    (delete! home)))
+
+(let [[checkout where] *command-line-args*
+      here? (= "here" where)
+      arguments (java-arguments here?)
+      java (if here? (System/getProperty "java.home") (runtime!))]
+  (package! checkout)
+  (copy-programs! checkout)
+  (try! checkout java arguments)
+  (spit "launch.args" (str/join "\n" (map pr-str (concat arguments (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run :main-opts])))))
+  (run! delete! (concat ["src" "classes" "clojure.jvm"] (when-not here? [".cpcache" "deps.edn" "deps/.clojure" "deps/.gitlibs"])))
+  ;; Last, because this makes the directory an installation.
+  (spit ".parensail-install" (str java "\n"))
+  ;; The first start that uses the caches.
+  (let [{:keys [exit out err]} (sh "bin/parensail" "--version")]
+    (when-not (and (zero? exit) (str/blank? err))
+      (delete! ".parensail-install")
+      (throw (ex-info (str "The new release does not start: " out err) {})))))
+(shutdown-agents)
