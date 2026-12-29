@@ -219,7 +219,11 @@
         (try
           (git! repo "worktree" "add" "-q" "-b" "topic" (str linked))
           (is (re-find outside (cell (format "(spit (str %s \"/new\") \"x\")" path))))
+          (cell "(def note (str (System/getenv \"TMPDIR\") \"/note\"))")
+          (cell "(spit note \"kept\")")
           (is (str/includes? (cell (format "(project/add-dir %s)" path)) ":added true"))
+          (is (= "nil" (cell "(resolve 'note)")) "The REPL is a new one.")
+          (is (= "\"kept\"" (cell "(slurp (str (System/getenv \"TMPDIR\") \"/note\"))")) "Its temporary files are not.")
           (cell (format "(file/write (str %s \"/new\") \"x\\n\")" path))
           (cell (format "(file/edit (str %s \"/new\") \"x\" \"y\")" path))
           (is (= "0" (cell (format "(:exit (project/run \"/bin/sh\" \"-c\" \"git add new && git commit -q -m New\" {:dir %s}))" path))))
