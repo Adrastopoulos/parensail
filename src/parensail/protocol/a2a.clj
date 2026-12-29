@@ -167,9 +167,13 @@
             (or (.getFirst headers "Origin") (not= (.getAuthority (URI/create url)) (.getFirst headers "Host")))
             (refuse! exchange 403 "Forbidden")
             (= ["GET" "/.well-known/agent-card.json"] [method path]) (respond! exchange 200 (:card @sdk))
-            (not= ["POST" "/"] [method path]) (refuse! exchange 404 "Not found")
+            (not (#{["POST" "/"] ["GET" "/status"]} [method path])) (refuse! exchange 404 "Not found")
             :else (if-let [caller (when secret (peers/caller secret (bearer exchange)))]
-                    (call! post current caller exchange)
+                    (if (= "GET" method)
+                      (if-let [condition (:condition current)]
+                        (respond! exchange 200 (json/write-str (condition)))
+                        (refuse! exchange 404 "Not found"))
+                      (call! post current caller exchange))
                     (do (.set (.getResponseHeaders exchange) "WWW-Authenticate" "Bearer")
                         (refuse! exchange 401 "Unauthorized")))))))))
 
@@ -185,12 +189,12 @@
 (defn serve!
   "Says which session now gets the messages. Another chat than before means that
   the person closed the previous one, so its open messages end."
-  [{:keys [settings chat url] :as post} {:keys [id ledger background state] {:keys [workspace]} :settings :as session}]
+  [{:keys [settings chat url] :as post} {:keys [id ledger background state condition] {:keys [workspace]} :settings :as session}]
   (let [same? (= id (:id @chat))
         _ (when-not same? (cancel! post "The chat was closed.") (withdraw! post))
         {:keys [secret inbox outbox]} @chat
         busy? #(some? (:running-effort @state))
-        opened {:id id :background background :busy? busy?
+        opened {:id id :background background :busy? busy? :condition condition
                 :secret (or secret (secret-of ledger))
                 :inbox (or inbox (tasks/open ledger id))
                 :outbox (or outbox (sent/open settings ledger id))}]
