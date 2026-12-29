@@ -97,14 +97,15 @@ my ($directory) = $0 =~ m{(.*)/};
 my $file = $ARGV[-1];
 my $object = contents($file);
 my $signature = \"$directory/\" . sha256_hex($object);
-if (open(my $requests, '+<', \"$directory/requests\")) {
+# The core reads objects of up to 1 MiB.
+if (length($object) <= 1048576 && open(my $requests, '+<', \"$directory/requests\")) {
   # Commands that commit at the same time share the pipe.
   flock($requests, LOCK_EX);
   $requests->autoflush(1);
   print $requests encode_base64($object, ''), \"\\n\";
   close $requests;
+  for (1 .. 3000) { last if -e $signature; select(undef, undef, undef, 0.02) }
 }
-for (1 .. 3000) { last if -e $signature; select(undef, undef, undef, 0.02) }
 if (-s $signature) {
   open(my $out, '>:raw', \"$file.sig\") or die;
   print $out contents($signature);
@@ -115,11 +116,8 @@ print STDERR \"Parensail could not sign this commit with your key.\\n\";
 exit 1;
 ")
 
-(def ^:private refusal
-  "#!/bin/sh
-echo 'This signature format is not available in the sandbox. Commit with (host/run \"git\" \"commit\" ...).' >&2
-exit 1
-")
+(defn- refusal [reason]
+  (str "#!/bin/sh\necho '" reason " Commit with (host/run \"git\" \"commit\" ...).' >&2\nexit 1\n"))
 
 (defn- signable?
   "A commit or tag object by this user, and nothing else that the key could sign."
@@ -224,23 +222,18 @@ exit 1
                           (str (System/getProperty "user.home") "/.config/git/ignore")))]
     (when (.isFile file) file)))
 
-(defn open
-  "What a sandboxed command needs to commit as this user: :env, a directory to
-  :read, and a :pipe to write to when commits are signed."
-  [workspace]
-  (let [dir (process/scratch!)
-        private (process/scratch!)
-        ;; The core would run the program, and copy the file, that this names.
+(defn- open-in [workspace dir private]
+  (let [;; The core would run the program, and copy the file, that this names.
         trusted? (try (check-config! workspace) true (catch clojure.lang.ExceptionInfo _ false))
         values (identity-settings workspace)
         email (values "user.email")
         signed? (enabled? workspace "commit.gpgsign")
         format (or (values "gpg.format") "openpgp")
-        ssh? (and trusted? signed? email (= "ssh" format))
-        key (when ssh? (signing-key workspace private))
-        server (when key
-                 (serve! dir (merge key {:workspace workspace :scratch private :email email
-                                         :program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")})))
+        reason (cond (not= "ssh" format) "This signature format is not available in the sandbox."
+                     (not trusted?) "The sandbox does not sign, because the Git configuration includes a file that the agent can change."
+                     (nil? email) "The sandbox does not sign, because Git has no user.email.")
+        key (when (and signed? (nil? reason)) (signing-key workspace private))
+        reason (or reason (when-not key "The sandbox does not sign, because Git has no user.signingkey."))
         ignore (when trusted? (ignore-file workspace))
         settings (concat [["gc.auto" "0"] ["maintenance.auto" "false"]
                           ;; Git would record the tracked branch in its protected configuration.
@@ -254,12 +247,23 @@ exit 1
                          (when signed?
                            [["gpg.format" format] ["user.signingkey" "parensail"]
                             [(if (= "openpgp" format) "gpg.program" (str "gpg." format ".program"))
-                             (script! dir "sign" (if key helper refusal))]]))]
-    {:env (config-env settings) :read dir :pipe (:pipe server)
-     :close! (fn []
-               (when server ((:close! server)))
-               (process/clean! dir)
-               (process/clean! private))}))
+                             (script! dir "sign" (if reason (refusal reason) helper))]]))
+        env (config-env settings)
+        program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")]
+    ;; Last, because only :close! ends it.
+    (merge {:env env} (when key (serve! dir (merge key {:workspace workspace :scratch private :email email :program program}))))))
+
+(defn open
+  "What a sandboxed command needs to commit as this user: :env, a directory to
+  :read, and a :pipe to write to when commits are signed."
+  [workspace]
+  (let [dir (process/scratch!)
+        private (process/scratch!)
+        clean! (fn [] (process/clean! dir) (process/clean! private))]
+    (try
+      (let [{:keys [close!] :as opened} (open-in workspace dir private)]
+        (assoc opened :read dir :close! (fn [] (when close! (close!)) (clean!))))
+      (catch Throwable e (clean!) (throw e)))))
 
 (defn location
   "Reuse the repository lookup for both project identity and initial context.
