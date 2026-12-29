@@ -1,0 +1,78 @@
+(ns parensail.platform.macos
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str])
+  (:import [java.lang ProcessBuilder$Redirect]))
+
+(defn- developer-tools
+  "The platform's Git and Python. Their /usr/bin stubs need a developer service
+  unavailable to the sandbox."
+  []
+  ;; Every workspace shares this one lookup. Cancelling a status read must
+  ;; not cache InterruptedException, or poison future launches.
+  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/bin/xcode-select" "-p"])
+                       (.redirectError ProcessBuilder$Redirect/DISCARD)))]
+    (when (zero? (.exitValue (.join (.onExit proc))))
+      (let [root (str/trim (slurp (.getInputStream proc)))
+            canonical #(.getCanonicalPath (io/file root %))
+            python (io/file root "Library/Frameworks/Python3.framework/Versions/Current")]
+        {:bin (canonical "usr/bin")
+         :readable (cond-> [(canonical "usr/bin/git")]
+                     (.isDirectory python) (conj (.getCanonicalPath python)))}))))
+
+(def ^:private rules (slurp (io/resource "parensail/platform/macos/sandbox.sb")))
+(def ^:private protection (slurp (io/resource "parensail/platform/macos/protect.sb")))
+
+(defn- numbered [prefix values]
+  (map-indexed (fn [i value] [(str prefix i) value]) values))
+
+(defn- allow [access kind name]
+  (format "\n(allow %s (%s (param \"%s\")))" access kind name))
+
+(defn- confined [{:keys [root read-only? scratch write read executables jdk protected protect-git? socket project-runtime? argv]}]
+  (let [reads (numbered "READ" read)
+        programs (numbered "PROGRAM" executables)
+        writes (numbered "WRITE" write)
+        denials (numbered "GIT" protected)
+        profile (str rules
+                     (str/join (for [[name path] reads]
+                                 (allow "file-read*" (if (.isDirectory (io/file path)) "subpath" "literal") name)))
+                     (str/join (for [[name] programs] (allow "file-read*" "literal" name)))
+                     ;; Node loads its linked OpenSSL version's public config at startup.
+                     ;; Permit that file, not Homebrew's etc/ directory or adjacent keys.
+                     (when project-runtime? "\n(allow file-read* (regex #\"^/opt/homebrew/etc/openssl(@[0-9.]+)?/openssl\\.cnf$\"))")
+                     (when scratch (allow "file-read* file-write*" "subpath" "SCRATCH"))
+                     (str/join (for [[name] writes] (allow "file-read* file-write*" "subpath" name)))
+                     (when socket (allow "network-outbound" "literal" "SOCKET"))
+                     (when protect-git? protection)
+                     (str/join (for [[name] denials] (format "\n(deny file-write* (subpath (param \"%s\")))" name))))
+        parameters (concat [["WORKSPACE" root] ["JDK" jdk] ["ACCESS" (if read-only? "read" "write")]]
+                           (when scratch [["SCRATCH" scratch]])
+                           (when socket [["SOCKET" socket]])
+                           reads programs writes denials)]
+    (concat ["/usr/bin/sandbox-exec"]
+            (mapcat (fn [[name value]] ["-D" (str name "=" value)]) parameters)
+            ["-p" profile "--"] argv)))
+
+(def ^:private clipboard-script
+  "ObjC.import('AppKit');
+   function run(argv) {
+     const board = $.NSPasteboard.generalPasteboard;
+     let data = board.dataForType('public.png');
+     if (data.isNil()) {
+       const tiff = board.dataForType('public.tiff');
+       if (tiff.isNil()) return;
+       data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+     }
+     data.writeToFileAtomically(argv[0], true);
+   }")
+
+(def functions
+  {:confined confined
+   :program (fn [^Process proc] (.toHandle proc))
+   :developer-tools developer-tools
+   :program-directories ["/usr/bin" "/bin" "/usr/sbin" "/sbin" "/opt/homebrew/bin" "/usr/local/bin"]
+   :language-server-directories ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]
+   :locale "en_US.UTF-8"
+   :shared-parent? #{"/Volumes"}
+   :clipboard-image (fn [file] {:argv ["/usr/bin/osascript" "-l" "JavaScript" "-e" clipboard-script file]})
+   :open-url (fn [url] ["/usr/bin/open" url])})

@@ -4,6 +4,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.session.attachment :as attachment]
+            [parensail.platform :as platform]
             [parensail.session.history :as history]
             [parensail.workspace.process :as process])
   (:import [java.awt Color Graphics2D RenderingHints]
@@ -266,31 +267,19 @@
                  (and (absolute-path text) (not (str/includes? text "\n"))) (conj [(absolute-path text)])
                  (and (seq dragged) (every? some? dragged)) (conj (vec dragged))))))
 
-(def ^:private clipboard-script
-  "ObjC.import('AppKit');
-   function run(argv) {
-     const board = $.NSPasteboard.generalPasteboard;
-     let data = board.dataForType('public.png');
-     if (data.isNil()) {
-       const tiff = board.dataForType('public.tiff');
-       if (tiff.isNil()) return;
-       data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
-     }
-     data.writeToFileAtomically(argv[0], true);
-   }")
-
 (defn clipboard!
   "Reads the image on the clipboard. Call it only for a key that the person pressed."
   []
   (let [dir (Files/createTempDirectory "parensail-clip" (make-array FileAttribute 0)) ; only for this user
         file (.toFile (.resolve dir "image.png"))
-        builder (doto (ProcessBuilder. ^java.util.List ["/usr/bin/osascript" "-l" "JavaScript" "-e" clipboard-script (str file)])
+        {:keys [argv env]} (platform/clipboard-image file)
+        builder (doto (ProcessBuilder. ^java.util.List argv)
                   (.redirectOutput ProcessBuilder$Redirect/DISCARD)
                   (.redirectError ProcessBuilder$Redirect/DISCARD))]
-    (.clear (.environment builder))
+    (.retainAll (.keySet (.environment builder)) (set env))
     (try
       (let [proc (process/launch! #(.start builder))]
-        ;; macOS can ask the person first whether this may read the clipboard.
+        ;; The system can ask the person first whether this may read the clipboard.
         (try (when-not (.waitFor proc 30 TimeUnit/SECONDS) (refuse "The clipboard did not answer."))
              (finally (process/terminate! proc))))
       (when-not (.isFile file) (refuse "The clipboard has no image."))
