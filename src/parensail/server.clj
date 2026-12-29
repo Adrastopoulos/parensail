@@ -449,9 +449,7 @@
                      {:id id :messages (transcript/select messages what)}))
       ;; The agent has the same facts, and can also remove them.
       :memories (fn [] (if-let [memory (:memory (session))]
-                         (mapv #(-> (select-keys % [:id :text :scope :stale :always :at])
-                                    (assoc :sources (mapv (some-fn :file :url :quote) (:sources %))))
-                               (memory/all memory))
+                         (memory/all memory)
                          (throw (ex-info "Memory is off in this session." {}))))
       :logins (fn []
                 (confirm! server "Let changed live code list your connected services?" :logins)
