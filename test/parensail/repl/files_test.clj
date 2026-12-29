@@ -107,3 +107,13 @@
           (is (= "(ns example)\n" (slurp (io/file root "src/new.clj"))))
           (is (str/starts-with? (eval! "(file/write \"../no\" \"bad\")") "Error:"))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-temporary-file-can-be-read-without-a-copy-in-the-project
+  (let [root (.toFile (Files/createTempDirectory "view-temporary" (make-array FileAttribute 0)))]
+    (try
+      (with-open [worker (repl/start root {})]
+        (is (str/includes? (repl/evaluate worker "(let [f (str (System/getenv \"TMPDIR\") \"/log\")] (spit f \"rendered\") (file/view f))")
+                           "1: rendered"))
+        (is (str/includes? (repl/text (repl/evaluate worker "(file/view \"/etc/hosts\")")) "relative to this workspace")))
+      (is (empty? (.listFiles root)))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))

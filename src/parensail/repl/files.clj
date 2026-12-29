@@ -25,18 +25,22 @@
   "Other directories that the user allowed. The sandbox enforces them."
   (mapv #(.toPath (io/file %)) (remove str/blank? (str/split (System/getProperty "parensail.dirs" "") #":"))))
 
-(defn- resolve-path [path]
+(def ^:private temporary
+  "Where commands of this REPL put files that do not belong in the project."
+  (.toPath (.getCanonicalFile (io/file (System/getProperty "java.io.tmpdir")))))
+
+(defn- resolve-path [path outside]
   (when-not (or (and (string? path) (not (str/blank? path))) (instance? java.io.File path))
     (throw (ex-info "Use a relative workspace file path." {})))
   (let [p (.toPath (io/file path))
         real (.toPath (.getCanonicalFile (io/file path)))]
     (when (or (Files/isSymbolicLink p)
-              (not (if (.isAbsolute p) (some #(.startsWith real ^Path %) added) (.startsWith real workspace))))
+              (not (if (.isAbsolute p) (some #(.startsWith real ^Path %) outside) (.startsWith real workspace))))
       (throw (ex-info "Use a regular file with a path relative to this workspace, or absolute in an added directory." {})))
     real))
 
-(defn- target [path]
-  (let [real (resolve-path path)]
+(defn- target [path & [outside]]
+  (let [real (resolve-path path (or outside added))]
     (when (and (Files/exists real no-links) (not (Files/isRegularFile real no-links)))
       (throw (ex-info "Use a regular file." {})))
     real))
@@ -217,15 +221,15 @@
   ([first-path & more]
    (doseq [path (cons first-path more)]
      (println "---" (str path))
-     (let [file (resolve-path path)]
+     (let [file (resolve-path path (conj added temporary))]
        (cond (Files/isDirectory file no-links) (folder! file false)
              (Files/isRegularFile file no-links) (excerpt! file 16384 100)
              :else (println "[not a regular file or directory]"))))))
 
 (defn image
-  "Attach a PNG, JPEG, GIF or WebP workspace file to the current tool result."
+  "Attach a PNG, JPEG, GIF or WebP file of the workspace or $TMPDIR to the current tool result."
   [path]
-  (let [file (target path)]
+  (let [file (target path (conj added temporary))]
     (when-not *image!* (throw (ex-info "Images cannot be attached here." {})))
     ;; The host ends a worker that sends more than this.
     (when (> (Files/size file) (* 32 1024 1024))
@@ -319,7 +323,7 @@
                   (fn [spit]
                     (fn [target content & options]
                       (let [^Path file (when (and *wrote!* (or (string? target) (instance? java.io.File target)))
-                                         (try (resolve-path target) (catch Exception _ nil)))
+                                         (try (resolve-path target added) (catch Exception _ nil)))
                             new? (and file (Files/notExists file no-links))
                             before (when file (text-at file))]
                         (apply spit target content options)
