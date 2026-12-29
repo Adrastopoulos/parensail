@@ -11,6 +11,21 @@
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
+(deftest the-model-knows-the-home-of-the-person-which-the-sandbox-hides
+  (let [ask {:index 0 :id "a" :function {:name "repl" :arguments (json/write-str {:code "(println (System/getProperty \"user.home\"))"})}}
+        real (pr-str (System/getProperty "user.home"))]
+    (http/with-provider :openai-chat [(http/sse {:choices [{:delta {:tool_calls [ask]} :finish_reason "tool_calls"}]} "[DONE]")
+                                      (apply http/sse (:openai-chat turns/text-turn)) (apply http/sse (:openai-chat turns/text-turn))]
+      (fn [connection requests]
+        (doseq [commands [true false]]
+          (let [s (session/open-session {:connection connection :workspace "." :model "m" :commands commands :interactive? true :event! identity})]
+            (try (session/prompt! s "Where am I?") (finally ((:close! s))))))
+        (let [system #(:content (first (get-in @requests [% :body :messages])))]
+          (is (str/includes? (system 0) (str "Home of the user: " real)))
+          (is (not= (System/getProperty "user.home") (first (str/split-lines (:content (peek (get-in @requests [1 :body :messages]))))))
+              "The sandbox has another one.")
+          (is (not (str/includes? (system 2) "Home of the user")) "Without a way out of the sandbox it is of no use."))))))
+
 (deftest interactive-errors-keep-completed-tool-rounds-without-replaying-writes
   (let [root (.toFile (Files/createTempDirectory "recovery" (make-array FileAttribute 0)))
         log (io/file root "log")

@@ -73,10 +73,12 @@
   (with-session {:background? false}
     [(cells {:code "(do (println \"before\") (Thread/sleep 600000))"})
      (cells {:code "(sh \"sleep 600\")"})
-     (cells {:code "(do (dotimes [i 8] (println i) (Thread/sleep 500)) :counted)"})
+     (cells {:code "(do (dotimes [i 8] (println i) (Thread/sleep 1000)) :counted)"})
      (reply "Done.")]
     (fn [{:keys [s requests]}]
-      (with-redefs [session/quiet-ms 2000]
+      ;; The start of the REPL must not use up the limit.
+      (session/evaluate! s "1")
+      (with-redefs [session/quiet-ms 5000]
         (session/prompt! s "Work")
         (is (re-find #"(?s)^Stopped: this cell showed no sign of work.*before" (sent requests 1)))
         (is (re-find #"^Stopped: " (sent requests 2)))
