@@ -14,11 +14,12 @@ concurrency:
 
 jobs:
   test:
-    name: Clojure and installed CLI (${{ matrix.system }})
+    name: Tests ${{ matrix.part }} of 2${{ matrix.part == 2 && ' and installed CLI' || '' }} (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
         system: [macos-26, ubuntu-24.04]
+        part: [1, 2]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 15
     steps:
@@ -37,10 +38,14 @@ jobs:
           rm prepare.sh
           sh "$check"
       - name: Run tests with local endpoints
+        env:
+          PART: ${{ matrix.part }}/2
         run: bin/test
       - name: Check that the public installer keeps a working version
+        if: matrix.part == 2
         run: sh test/install/check.sh
       - name: Install and exercise a separate project
+        if: matrix.part == 2
         run: |
           ./install.sh
           mkdir "$RUNNER_TEMP/example project"

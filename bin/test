@@ -2,7 +2,8 @@
 # Runs each test file in a process of its own, several at a time: bin/test [NAMESPACE ...]
 # Tests start many workers and live images. Compiled classes save each of them
 # from compiling the source again. Processes, not threads, because tests replace
-# global definitions. JOBS sets how many run at a time.
+# global definitions. JOBS sets how many run at a time. PART=1/2 takes the first of two
+# parts, for a second machine that takes the other.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -16,6 +17,9 @@ clojure -Srepro -J-Dclojure.compile.path=target/classes -M:compiled -e \
 # Large files tend to take longest, so they start first.
 if [ $# = 0 ]; then
     set -- $(find test -name '*_test.clj' -exec ls -S {} + | sed 's|^test/||; s|\.clj$||; s|/|.|g; s|_|-|g')
+fi
+if [ -n "${PART:-}" ]; then
+    set -- $(printf '%s\n' "$@" | awk -v part="${PART%/*}" -v parts="${PART#*/}" 'NR % parts == part % parts')
 fi
 cores=$(getconf _NPROCESSORS_ONLN)
 status=0
