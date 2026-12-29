@@ -307,6 +307,15 @@
   (swap! images update (:image ref) #(or % image))
   ref)
 
+(defn attach!
+  "Puts a prepared image beside the result of the cell that has this atom."
+  [{:keys [own]} attached image]
+  (when (>= (count @attached) attachment/result-limit)
+    (throw (ex-info (str "One result can have up to " attachment/result-limit " images.") {})))
+  (let [ref (add! own image)]
+    (swap! attached conj ref)
+    ref))
+
 (defn known? [{:keys [own staged]} ref]
   (boolean (some #(= ref (:ref (get @% (:image ref)))) [own staged])))
 
@@ -402,3 +411,8 @@
                   (range (dec (count messages)) -1 -1))]
       ;; Native reasoning is valid only after the original preceding messages.
       (into [] (map-indexed (fn [i message] (if (and changed (> i changed)) (with-meta message nil) message))) resolved))))
+
+(defn for-model
+  "Messages as a provider gets them, with their context and the data of their images."
+  [store messages]
+  (resolve-images store (mapv attachment/expand messages)))

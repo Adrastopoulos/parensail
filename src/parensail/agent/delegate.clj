@@ -22,6 +22,7 @@
             [parensail.session.activity :as activity]
             [parensail.session.history :as history]
             [parensail.session.ledger :as ledger]
+            [parensail.session.media :as media]
             [parensail.session.transcript :as transcript]
             [parensail.workspace.git :as git]
             [parensail.workspace.host :as host]
@@ -41,14 +42,28 @@
 
 ;; One turn
 
+(def ^:private ^:dynamic *attached* "The images of the cell that this thread serves." nil)
+
+(defn- look!
+  "Lets an agent see an image with the result of its cell, as the main agent does."
+  [images image]
+  (media/attach! images *attached* image))
+
+(defn- evaluate! [worker code]
+  (binding [*attached* (atom [])]
+    (let [result (repl/evaluate worker code)
+          images @*attached*]
+      (if (seq images) (assoc (if (string? result) {:content result} result) :images images) result))))
+
 (defn- answer
   "Runs one turn after history and returns its :messages, and the :context that the
   next turn needs to send the same start. The loop runs in the core as released, so
   a live change to the main agent's loop cannot influence its reviewers."
   [{:keys [connection guidance rules hooks meter] :as settings}
-   {:keys [model effort task workspace operations read-only? note requests history prepare context progress! checkpoint! steer! stop?]
-    :or {history [] prepare identity progress! (constantly nil)} :as options}]
+   {:keys [model effort task workspace operations read-only? note requests history images context progress! checkpoint! steer! stop?]
+    :or {history [] progress! (constantly nil)} :as options}]
   (with-open [^Closeable worker (repl/start workspace (assoc (select-keys options [:read-only? :git :home :executables])
+                                                             :image! #(look! images (media/prepare %))
                                                              :operations (hooks/around hooks (constantly true) operations)))]
     (let [due (rules/watcher rules)
           measured (atom (:measured context))
@@ -59,7 +74,7 @@
                      (let [complete (activity/beside meter [:helpers]
                                                      #(provider/completer (merge {:connection connection :model model :effort effort :price (config/price settings model)
                                                                                   :emit (constantly nil) :observe %} options)))]
-                       (fn [tool messages] (complete tool (prepare messages)))))
+                       (fn [tool messages] (complete tool (media/for-model images messages)))))
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    ;; Only an agent's own transcript keeps its start.
@@ -72,9 +87,9 @@
                                (when title (progress! title))
                                (or (:text (due code))
                                    (hooks/refusal hooks "repl" [code])
-                                   (repl/evaluate worker code)))}
+                                   (evaluate! worker code)))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
-                                             :job notes :capacity (capacity/of settings model measured)
+                                             :job notes :images #(media/room-used images %) :capacity (capacity/of settings model measured)
                                              :complete (complete {:measured measured}) :summarize (complete nil)
                                              ;; The first message is the system prompt.
                                              :checkpoint! (when checkpoint! #(checkpoint! {:messages (subvec % 1) :context (now)}))})]
@@ -83,16 +98,17 @@
 
 (defn aside
   "Answers a :task from the :history of a conversation, which does not change.
-  :prepare makes its messages ready for the model. It can look things up in the
-  workspace as a reader does."
+  :images holds what its messages refer to. It can look things up in the workspace
+  as a reader does."
   [{:keys [workspace operations-in] :as settings} request]
-  (:content (peek (:messages (answer settings (assoc request :workspace workspace :read-only? true :operations (operations-in workspace)
+  ;; What it looks at must not stay in the conversation.
+  (:content (peek (:messages (answer settings (assoc (update request :images #(assoc % :own (atom @(:own %)))) :workspace workspace :read-only? true :operations (operations-in workspace)
                                                      :requests default-requests))))))
 
 ;; What the chat knows about its agents. The roster maps an ID to an agent. Its
 ;; metadata has a generation, which a stop changes, and tells whether the chat closes.
 
-(def ^:private fleeting "Belongs to this process." [:thread :ended :log :told?])
+(def ^:private fleeting "Belongs to this process." [:thread :ended :log :images :told?])
 
 (defn- change!
   "Applies f to an agent, and saves the agent."
@@ -165,36 +181,42 @@
 (defn- turn!
   "Runs one turn of an agent. Returns how it ended."
   [{:keys [roster operations-in] :as env} id text]
-  (let [{:keys [model effort requests-limit log] :as entry} (get @roster id)
+  (let [{:keys [model effort requests-limit log rights] :as entry} (get @roster id)
         question (atom nil)
         sent? (volatile! false)
         {:keys [workspace operations] :as place} (place! env entry)
-        extra (rights/open env (:rights entry) id workspace)]
+        progress! (fn [title] (swap! roster update id #(if title (assoc % :doing title) (update % :requests (fnil inc 0)))))
+        steer! (fn [] (when-let [text (take-messages! env id)] (vreset! sent? true) text))]
     (try
       (with-log env entry
         (fn [store]
           (when store (reset! log (select-keys (:snapshot store) [:messages :pending :context])))
           (let [{:keys [messages pending context]} @log
-              ;; A turn that ended before its first reply is not in the messages yet.
-                text (str/join "\n\n" (remove nil? [pending text]))
-                _ (log! entry log store {:pending text})
-                done (answer env (merge place
-                                        {:model model :effort effort :requests requests-limit :history (vec messages) :context context :task text :note (note entry)
-                                         :operations (merge (operations-in workspace) operations (:operations extra) (ask question))
-                                         :progress! (fn [title]
-                                                      (swap! roster update id #(if title (assoc % :doing title) (update % :requests (fnil inc 0)))))
-                                         :steer! (fn [] (when-let [text (take-messages! env id)] (vreset! sent? true) text))
-                                         :stop? #(some? @question)
-                                         :checkpoint! (fn [changes]
-                                                        (log! entry log store (assoc changes :pending nil))
-                                                      ;; Only now a message to the agent is in its transcript.
-                                                        (when @sent? (vreset! sent? false) (change! env id identity)))}))]
-            (log! entry log store (assoc done :pending nil))
-            (if-let [question @question]
-              {:state :asking :question question}
-              {:state :finished :report (:content (peek (:messages done)))}))))
+                images (if store (media/open-store (history/image-directory store) nil) (:images entry))
+                extra (rights/open env rights id workspace #(look! images %))
+                save! (fn [{:keys [messages] :as changes}]
+                        ;; First, because the transcript refers to them.
+                        (media/persist! images messages)
+                        (log! entry log store (assoc changes :pending nil)))
+                ;; A turn that ended before its first reply is not in the messages yet.
+                text (str/join "\n\n" (remove nil? [pending text]))]
+            (try
+              (log! entry log store {:pending text})
+              (let [done (answer env (merge place
+                                            {:model model :effort effort :requests requests-limit :history (vec messages) :context context
+                                             :task text :note (note entry) :images images
+                                             :operations (merge (operations-in workspace) operations (:operations extra) (ask question))
+                                             :progress! progress! :steer! steer! :stop? #(some? @question)
+                                             :checkpoint! (fn [changes]
+                                                            (save! changes)
+                                                            ;; Only now a message to the agent is in its transcript.
+                                                            (when @sent? (vreset! sent? false) (change! env id identity)))}))]
+                (save! done)
+                (if-let [question @question]
+                  {:state :asking :question question}
+                  {:state :finished :report (:content (peek (:messages done)))}))
+              (finally ((:close! extra)))))))
       (finally
-        ((:close! extra))
         (when (:git place) (worktree/close-access! place))))))
 
 (defn- save-work!
@@ -263,7 +285,7 @@
 (defn- start-turn! [{:keys [roster background] :as env} id text]
   (let [ended (promise)
         thread (.unstarted (Thread/ofVirtual) ^Runnable (bound-fn [] (try (work! env id text) (finally (deliver ended true)))))
-        entry (change! env id #(-> (merge {:log (atom {:messages [] :pending nil})} %)
+        entry (change! env id #(-> (merge {:log (atom {:messages [] :pending nil}) :images (media/open-store nil nil)} %)
                                    (dissoc :question :error :report :result :collected? :told?)
                                    (assoc :state :running :thread thread :ended ended)))]
     (jobs/untell! background id)
