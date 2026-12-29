@@ -1,0 +1,79 @@
+# Parensail
+
+A coding agent for the terminal that works in a live Clojure REPL and can change its own running code.
+
+Most coding agents give the model a list of tools. Parensail gives it one: a persistent REPL in your project. The model reads files, edits them, runs commands and computes over the results with ordinary code, and what it defines stays there for the next step. You type in the same REPL. You do not need to know Clojure to use it: write what you want in plain words.
+
+## What is different
+
+- **One REPL that you share.** A line that starts with `(` runs as code. Everything else goes to the model. Both see the same definitions.
+- **It can rebuild itself while it runs.** Ask it to change its commands, its terminal or its agent loop. `(live)` shows the changes, `(live :undo)` takes the last one back, and `(live :save)` keeps them. If a change breaks a turn, the last working version returns.
+- **The operating system draws the line.** Code of the model runs in a sandbox. It can write in your project only, and it has no network.
+- **Approvals that code cannot fake.** The part of Parensail that can change never decides about access. What leaves the sandbox needs a key press from you, or a permission that you gave before.
+- **Your models.** It speaks the OpenAI Chat, OpenAI Responses and Anthropic Messages protocols, to a hosted service or to a server on your computer.
+
+It also has saved chats, side questions, background jobs, helper agents, web search, MCP servers, code navigation by language servers, skills and `AGENTS.md` files. `(help)` lists the functions.
+
+## Install
+
+Parensail runs on macOS. It needs JDK 25 or newer and the [Clojure CLI](https://clojure.org/guides/install_clojure).
+
+```sh
+git clone https://github.com/gabeql/parensail
+cd parensail
+./install.sh
+```
+
+This installs the command `parensail` in `~/.local/bin`.
+
+## Start
+
+Name a model endpoint in `~/.config/parensail/config.edn`:
+
+```clojure
+{:provider :local
+ :model "model-id"
+ :providers {:local {:protocol :openai-chat
+                     :base-url "http://localhost:8000/v1"}}
+ :web true :commands true :agents true}
+```
+
+A hosted service takes its key from a variable that you name with `:api-key-env`. Then open your project:
+
+```sh
+cd my-project
+parensail
+```
+
+`parensail --help` explains every option and setting.
+
+## The sandbox
+
+You can try it without a model:
+
+```console
+$ parensail --eval '(reduce + (map :n [{:item "sail" :n 3} {:item "rope" :n 5}]))'
+8
+$ parensail --eval '(spit "/tmp/outside.txt" "x")'
+parensail: Execution error (FileNotFoundException) at java.io.FileOutputStream/open0 (FileOutputStream.java:-2).
+/tmp/outside.txt (Operation not permitted)
+```
+
+How much it may do without asking is up to you:
+
+| Mode | Code in the sandbox | Commands and tools outside |
+|---|---|---|
+| `--ask` | asks for each cell | asks |
+| default | runs | asks, unless you allowed it |
+| `--auto` | runs | blocked, unless you allowed it |
+| `--full` | runs | runs with the rights of your account |
+
+`--full` is not a sandbox. Saved chats contain your prompts and the results as plain text on your computer. `--no-history` keeps a chat in memory only.
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) explains the architecture and its rules. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks and the style.
+
+## License
+
+[MIT](LICENSE)
