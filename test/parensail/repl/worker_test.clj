@@ -32,6 +32,26 @@
                                  ["(sh \"exit 1\")" []]]]
           (is (= expected (reported code)) code))))))
 
+(deftest the-first-command-that-failed-names-the-reason
+  (let [events (atom [])
+        cause (fn [worker code]
+                (reset! events [])
+                (let [result (repl/evaluate worker code)]
+                  (:cause (or (:failed result) (first (filter #(= :unhandled (:type %)) @events))))))
+        player "echo 'WARNING: old version'; echo 'ERROR: [youtube] The page needs to be reloaded'"
+        reason "ERROR: [youtube] The page needs to be reloaded"
+        after "ls: *.mp4: No such file or directory"
+        shell (fn [f line] (str "(" f " " (pr-str line) ")"))
+        fail-after (str "echo '" after "' >&2; exit 2")]
+    (with-open [worker (repl/start "." {:event! #(swap! events conj %)})]
+      (doseq [[code expected]
+              [[(shell "sh" (str player " | tail -5; " fail-after)) reason]
+               [(shell "sh" (str "(" player ") >&2; echo 1; " fail-after)) reason]
+               [(str "(do " (shell "sh" (str player "; exit 1")) (shell "sh" fail-after) ")") (str reason "\n" after)]
+               [(str "(do " (shell "sh" (str player "; exit 1")) (shell "sh!" fail-after) ")") (str reason "\n" after)]
+               [(shell "sh" "echo 'passed: 3, failed: 0, error: 0'; echo 'cp: x: Permission denied' >&2; exit 1") "cp: x: Permission denied"]]]
+        (is (= expected (cause worker code)) code)))))
+
 (deftest a-failed-form-is-data-and-explains-where-and-why
   (with-open [worker (repl/start "." {})]
     (let [run #(repl/evaluate worker %)]
