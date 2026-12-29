@@ -2,6 +2,7 @@
   "What runs beside a turn. Files are the gates, so no test depends on how fast
   the computer is: a cell ends only after the test lets it."
   (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
@@ -125,6 +126,35 @@
         (is (str/includes? (sent requests 2) "from the background"))
         (session/wake! s)
         (is (= 4 (count @requests)))))))
+
+(deftest one-request-waits-for-a-job-and-gets-its-result
+  (with-session {}
+    [(cells {:code "(def j (:id (job/start \"until [ -e go ]; do sleep 0.05; done; echo built\")))"})
+     (cells {:wait 600000 :code "(job/wait j)"})
+     (reply "Built.")]
+    (fn [{:keys [s requests open!]}]
+      (let [turn (future (session/prompt! s "Build"))]
+        (is (eventually #(= 2 (count @requests))))
+        (Thread/sleep 500)
+        (is (not (realized? turn)))
+        (open! "go")
+        (is (not= :late (deref turn 20000 :late)))
+        (is (= [{:out "built\n" :state "finished" :exit 0}] (map #(select-keys % [:out :state :exit]) (edn/read-string (sent requests 2)))))
+        (session/wake! s)
+        (is (= 3 (count @requests)) "Its end is no news any more.")))))
+
+(deftest a-long-wait-ends-when-something-else-needs-the-chat
+  (with-session {}
+    [(cells {:code "(job/start \"until [ -e go ]; do sleep 0.05; done; exit 3\")"})
+     (cells {:wait 600000 :code (until "never")})
+     (reply "I look at the failure.")]
+    (fn [{:keys [s requests open!]}]
+      (let [turn (future (session/prompt! s "Work"))]
+        (is (eventually #(= 2 (count @requests))))
+        (open! "go")
+        (is (not= :late (deref turn 20000 :late)))
+        (is (str/includes? (sent requests 2) "Still running"))
+        (is (str/includes? (sent requests 2) "failed, exit 3"))))))
 
 (deftest a-question-that-nobody-answers-holds-neither-the-turn-nor-the-next-one
   (let [asked (promise) allow (promise)]
