@@ -9,10 +9,13 @@
             [clojure.string :as str]
             [parensail.workspace.process :as process]
             [parensail.session.history :as history])
-  (:import [java.io File]
+  (:import [java.io File IOException]
            [java.lang ProcessHandle]
+           [java.net URI]
+           [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
            [java.security MessageDigest SecureRandom]
+           [java.time Duration]
            [java.util Base64]
            [javax.crypto Mac]
            [javax.crypto.spec SecretKeySpec]))
@@ -68,3 +71,22 @@
   [settings from id]
   (when-let [peer (some #(when (= id (:id %)) %) (open-chats settings from))]
     (assoc peer :token (token (:secret peer) from))))
+
+(defn- ask
+  "What an open chat says of itself. One that hangs does not answer, and one of an
+  older release does not know the question."
+  [^HttpClient client {:keys [id url secret workspace]}]
+  (merge {:id id :workspace workspace}
+         (try
+           (let [request (-> (HttpRequest/newBuilder (URI/create (str url "status")))
+                             (.header "Authorization" (str "Bearer " (token secret "status")))
+                             (.timeout (Duration/ofSeconds 5)) .build)
+                 response (.send client request (HttpResponse$BodyHandlers/ofString))]
+             (if (= 200 (.statusCode response)) (json/read-str (.body response) :key-fn keyword) {:state "unknown"}))
+           (catch IOException _ {:state "silent"}))))
+
+(defn conditions
+  "What each open chat of this computer does now."
+  [settings]
+  (with-open [client (HttpClient/newHttpClient)]
+    (mapv (partial ask client) (open-chats settings nil))))
