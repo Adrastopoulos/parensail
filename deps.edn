@@ -26,7 +26,7 @@
   :compiled {:extra-paths ["target/classes"]}
   :installed {:replace-paths ["parensail.jar"]}
   :run  {:main-opts ["-m" "parensail.main"]
-         :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED" "-XX:+UseSerialGC" "-Xms64m"]}
   :test {:extra-paths ["test"]
          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
          :extra-deps {io.github.cognitect-labs/test-runner

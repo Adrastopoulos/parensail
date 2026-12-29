@@ -240,8 +240,9 @@
   "Starts the live image. It can read only the application and the JDK. It has no
   workspace, credentials, writable directory or network."
   ^Process []
-  (let [cache (System/getProperty "parensail.image-cache")
-        command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
+  (let [cache (some-> (System/getProperty "parensail.image-cache") canonical)
+        command (concat [(str jdk "/bin/java") "-XX:+UseSerialGC" "-XX:TieredStopAtLevel=1" "-Xms32m" "-Xmx1g"
+                         "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
                          (str "-Dparensail.home=" (System/getProperty "user.home"))]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=off:stderr" (str "-XX:AOTCache=" cache)])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.main"])]
@@ -250,9 +251,10 @@
 (defn launch
   "Starts a worker. Validate :read-paths with read-path and :executables with executable."
   [dir access]
-  (let [cache (System/getProperty "parensail.worker-cache")
+  (let [cache (some-> (System/getProperty "parensail.worker-cache") canonical)
         access (cond-> access cache (update :read-paths conj cache))
-        command (concat [(str jdk "/bin/java") "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
+        ;; Without the second compiler, long calculations take three times as long.
+        command (concat [(str jdk "/bin/java") "-XX:+UseSerialGC" "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
                         (when-let [dir (:worker-scratch access)] [(str "-Djava.io.tmpdir=" dir)])
                         (when (seq (:dirs access)) [(str "-Dparensail.dirs=" (str/join ":" (:dirs access)))])
