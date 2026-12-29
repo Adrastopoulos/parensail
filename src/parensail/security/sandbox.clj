@@ -97,7 +97,7 @@
 (defn- linked-metadata
   "Metadata that Git keeps outside a linked worktree, without other worktrees. A
   commit in the worktree runs the shared hooks, and writes only what is in :write
-  and the files in :replace, which do not always exist."
+  and the file in :replace, which does not always exist."
   [^File root ^File private]
   (let [shared (shared-directory private)]
     ;; Files in the workspace are untrusted. Git's own record, outside the
@@ -111,7 +111,7 @@
        :write (when (in-git-directory? shared)
                 (into [private] (map #(io/file shared %)) ["logs" "objects" "refs"]))
        :replace (when (in-git-directory? shared)
-                  (map #(io/file shared %) ["packed-refs" "packed-refs.lock" "packed-refs.new"]))})))
+                  (map #(io/file shared %) ["packed-refs"]))})))
 
 (defn- protected-metadata
   "The Git directory that .git names. It can be inside the workspace under another name."
