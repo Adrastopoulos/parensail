@@ -6,10 +6,12 @@
   (:require [clojure.string :as str]
             [parensail.ui.command-line :as command-line]
             [parensail.workspace.host :as host]
+            [parensail.workspace.process :as process]
             [parensail.workspace.output :as output]
             [parensail.security.permissions :as permissions]))
 
 (def ^:private entry-limit 64)
+(def stop-limit-ms "How long a stop waits for work to react." 5000)
 (def ^:private page-size 8000)
 (def ^:private log-news "What the model gets of a log without asking, in bytes." 4000)
 (def ^:private report-news "The same of a text that was written for it." 16000)
@@ -179,7 +181,8 @@
 
 (defn add!
   "Registers something that runs. :kind is :cell, :command, :message or :agent.
-  :stop! ends it and waits for that. :progress is text, or a function for it.
+  :stop! ends it, waits for that, and returns false if it does not react. :kill!
+  ends its processes then. :progress is text, or a function for it.
   :output is an output, if it prints. With another :state it is only kept to be read."
   [jobs {:keys [id label] :as entry}]
   (let [entry (merge {:id (or id (new-id)) :state :running :started (System/nanoTime)} entry
@@ -195,7 +198,7 @@
    (when-let [entry (locking jobs
                       (let [entry (get-in @jobs [:entries id])]
                         (when (= :running (:state entry))
-                          (let [final (-> entry (dissoc :progress :stop!) (merge (with-text result id))
+                          (let [final (-> entry (dissoc :progress :stop! :kill!) (merge (with-text result id))
                                           (assoc :pending? (not quiet?) :ended (System/nanoTime)))]
                             (swap! jobs assoc-in [:entries id] final)
                             (signal! jobs)
@@ -227,20 +230,28 @@
   an entry that ends with (ending outcome). An interrupt of the caller stops the work."
   [jobs {:keys [ms paused away! ending] :as entry} work]
   (let [outcome (atom nil)
+        commands (atom #{})
+        kill! #(run! process/terminate! @commands)
         thread (.unstarted (Thread/ofVirtual)
                            (bound-fn []
-                             (reset! outcome (try {:value (work)} (catch Throwable e {:error e})))
+                             (reset! outcome (binding [host/*commands* commands]
+                                               (try {:value (work)} (catch Throwable e {:error e}))))
                              (signal! jobs)))
-        stop! (fn [] (.interrupt thread) (.join thread))
+        stop! (fn []
+                (.interrupt thread)
+                (.join thread)
+                (not (:runs-on (ex-data (some-> @outcome :error ex-cause)))))
         started (System/nanoTime)
         left (when ms (timer ms))
         remaining (fn [] (when left (when-let [held (paused)] (+ (left) held))))]
     (.start thread)
     (try
       (wait-for! jobs #(or @outcome (pressing? jobs)) remaining)
-      (catch InterruptedException e (stop!) (throw e)))
+      (catch InterruptedException e
+        (when (= ::late (process/bounded stop-limit-ms stop! ::late)) (Thread/startVirtualThread kill!))
+        (throw e)))
     (or @outcome
-        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :away! :ending) (assoc :stop! stop! :started started))))]
+        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :away! :ending) (assoc :stop! stop! :kill! kill! :started started))))]
           (away!)
           (Thread/startVirtualThread (fn [] (.join thread) (end! jobs id (ending @outcome))))
           nil))))
@@ -267,9 +278,11 @@
     (let [run (prepare)
           id (or (:id entry) (new-id))
           progress (volatile! nil)
+          commands (atom #{})
           quiet? (not (and wake? (wake?)))
-          thread (.unstarted (Thread/ofVirtual) #(end! background id (run-job (fn [] (run (fn [text] (vreset! progress text))))) quiet?))
-          entry (assoc entry :id id :kind (or kind :command) :label label :progress progress :stop! #(do (.interrupt thread) (.join thread)))]
+          thread (.unstarted (Thread/ofVirtual) #(end! background id (binding [host/*commands* commands] (run-job (fn [] (run (fn [text] (vreset! progress text)))))) quiet?))
+          entry (assoc entry :id id :kind (or kind :command) :label label :progress progress
+                       :stop! #(do (.interrupt thread) (.join thread)) :kill! #(run! process/terminate! @commands))]
       ;; Stop can race a permission question. Do not start a process after
       ;; stop, or let it finish before it can be found by its caller.
       (locking background
@@ -280,22 +293,40 @@
           (.start thread)
           (summary entry))))))
 
+(defn- unresponsive [{:keys [id label kind]}]
+  (if (= :agent kind)
+    (str "Agent " id " has not ended yet. It still saves its work.")
+    (str (str/capitalize (name kind)) " " id " (" label ") did not react to its stop. Its processes were ended.")))
+
 (defn- end-all!
-  "Stops running entries. The one who asks for that knows it, so it is no news."
+  "Stops running entries. The one who asks for that knows it, so it is no news.
+  Ends the processes of those that do not react, and returns these entries. An
+  entry is :stopping? until its work has ended."
   [jobs entries]
   (let [ended (System/nanoTime)
-        quiet #(-> % (cond-> (= :running (:state %)) (assoc :state :stopped :ended ended)) (dissoc :pending? :progress :stop!))]
-    (swap! jobs update :entries #(reduce (fn [found {:keys [id]}] (update found id quiet)) % entries))
-    (signal! jobs)
-    ;; Each can take a moment to end.
-    (run! deref (mapv (fn [{:keys [stop!]}] (future (when stop! (stop!)))) entries))))
+        quiet #(-> % (cond-> (= :running (:state %)) (assoc :state :stopped :ended ended :stopping? true)) (dissoc :pending? :progress :stop! :kill!))
+        stops (do (swap! jobs update :entries #(reduce (fn [found {:keys [id]}] (update found id quiet)) % entries))
+                  (signal! jobs)
+                  ;; At the same time, because each can take a moment to end.
+                  (mapv (fn [{:keys [stop!] :as entry}] [entry (future (when stop! (stop!)))]) entries))
+        left (timer stop-limit-ms)
+        stuck (into [] (keep (fn [[entry stop]] (when (false? (deref stop (max 0 (left)) false)) entry))) stops)]
+    (doseq [{:keys [kill! kind] :as entry} stuck]
+      (when kill! (Thread/startVirtualThread kill!))
+      ;; The end of a cell tells this itself.
+      (when-let [event! (and (not= :cell kind) (:event! @jobs))] (event! {:type :notice :text (unresponsive entry)})))
+    ;; At the end of the chat, what did not react stays open for the next start.
+    (let [open (if (closed? jobs) (set (map :id stuck)) #{})]
+      (swap! jobs update :entries #(reduce (fn [found id] (update found id dissoc :stopping?)) % (remove open (map :id entries)))))
+    stuck))
 
 (defn stop! [jobs id]
-  (end-all! jobs [(entry! jobs id)])
-  (summary (entry! jobs id)))
+  (let [stuck (end-all! jobs [(entry! jobs id)])]
+    (cond-> (summary (entry! jobs id)) (seq stuck) (assoc :note (unresponsive (first stuck))))))
 
 (defn cancel!
-  "Stops everything in the table. Nothing that waits for a permission can start later."
+  "Stops everything in the table. Nothing that waits for a permission can start
+  later. Returns the entries that did not react."
   [jobs close?]
   (let [state (locking jobs
                 (swap! jobs #(cond-> (assoc (update % :generation inc) :notes (array-map)) close? (assoc :closed? true))))]
