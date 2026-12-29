@@ -1,0 +1,37 @@
+name: Public installer
+# Runs the line of parensail.org on fresh machines after a release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install from parensail.org (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-26, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take Java, Clojure and Git away from this machine
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            sudo mkdir /private/away
+            for path in /Applications/Xcode*.app /Library/Developer/CommandLineTools /Library/Java/JavaVirtualMachines /opt/homebrew; do
+              if [ -e "$path" ]; then sudo mv "$path" /private/away/; fi
+            done
+            sudo xcode-select --reset || :
+          else
+            sudo apt-get remove -y -q git git-man bubblewrap > /dev/null
+            sudo rm -f /usr/bin/java /usr/bin/javac
+          fi
+      - name: Install and use it as a new person
+        run: sh test/install/new-person.sh

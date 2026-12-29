@@ -3,7 +3,8 @@
 # installed. On Linux this changes the machine: it runs the command that prepares
 # the sandbox. Meant for a machine that is thrown away.
 #
-#   new-person.sh ADDRESS-OF-THE-RELEASE
+#   new-person.sh                          the public line, from parensail.org
+#   new-person.sh ADDRESS-OF-THE-RELEASE   this script, with a release from there
 set -eu
 
 script=$(cd "$(dirname "$0")/../.." && pwd -P)/site/install
@@ -13,7 +14,11 @@ person() { env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$
 want() { if [ "$1" != "$2" ]; then printf 'Expected %s, not %s.\n' "$1" "$2" >&2; exit 1; fi; }
 
 if person sh -c 'command -v clojure'; then echo 'This machine still has Clojure.' >&2; exit 1; fi
-person PARENSAIL_RELEASES="$1" sh < "$script"
+if [ $# = 0 ]; then
+    person sh -c 'curl -fsSL parensail.org/install | sh'
+else
+    person PARENSAIL_RELEASES="$1" sh < "$script"
+fi
 cd "$home/a project"
 parensail=$home/.local/bin/parensail
 person "$parensail" --version
