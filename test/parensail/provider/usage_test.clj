@@ -4,6 +4,7 @@
             [parensail.provider.anthropic-messages :as messages]
             [parensail.provider.openai-chat :as chat]
             [parensail.provider.openai-responses :as responses]
+            [parensail.provider.prices :as prices]
             [parensail.provider.turns :as turns]))
 
 (defn- observed [protocol events]
@@ -78,3 +79,16 @@
     (is (= [] (observed :openai-responses (:openai-responses turns/tool-turn))))
     (is (= [status {:type :usage :output 9}]
            (observed :anthropic-messages (:anthropic-messages turns/tool-turn))))))
+
+(deftest a-request-costs-what-the-price-page-says
+  (doseq [[model usage micros] [["claude-opus-5-6" {:input 1000000 :cache-read 900000 :cache-write 100000 :output 1000} 700000]
+                                ["claude-opus-5-6" {:input 100000 :cache-write 100000 :cache-write-long 100000} 800000]
+                                ["gpt-6.3-astra" {:input 100000 :cache-read 50000 :output 1000} 460000]
+                                ["gpt-6.3-astra" {:input 300000 :cache-read 300000 :output 1000} 300000]
+                                ["unknown" {:input 5} nil] ["claude-opus-5-6" {:output 5} nil]]]
+    (is (= micros (prices/cost model usage)) (pr-str model usage))))
+
+(deftest only-a-chat-that-waits-long-pays-for-an-hour-in-the-cache
+  (let [body (:body messages/adapter)]
+    (is (= {:type "ephemeral" :ttl "1h"} (:cache_control (body {:model "m" :long-cache? true} []))))
+    (is (= {:type "ephemeral"} (:cache_control (body {:model "m"} []))))))

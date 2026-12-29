@@ -8,7 +8,8 @@
             [parensail.agent.context :as context]
             [parensail.provider.anthropic-messages :as anthropic-messages]
             [parensail.provider.openai-chat :as openai-chat]
-            [parensail.provider.openai-responses :as openai-responses])
+            [parensail.provider.openai-responses :as openai-responses]
+            [parensail.provider.prices :as prices])
   (:import [clojure.lang ExceptionInfo]
            [java.io BufferedReader IOException InputStream]
            [java.net URI URISyntaxException URLEncoder]
@@ -302,12 +303,14 @@
         write (if anthropic?
                 (:cache_creation_input_tokens report)
                 (or (get-in report [:prompt_tokens_details :cache_write_tokens])
-                    (get-in report [:input_tokens_details :cache_write_tokens])))]
+                    (get-in report [:input_tokens_details :cache_write_tokens])))
+        long-write (get-in report [:cache_creation :ephemeral_1h_input_tokens])]
     (cond-> {}
       (nat-int? input) (assoc :input input)
       (nat-int? output) (assoc :output output)
       (nat-int? read) (assoc :cache-read read)
-      (nat-int? write) (assoc :cache-write write))))
+      (nat-int? write) (assoc :cache-write write)
+      (and (nat-int? long-write) (pos? long-write)) (assoc :cache-write-long long-write))))
 
 (defn- usage-event [protocol {:keys [input cache-read cache-write] :as counts}]
   ;; Only Messages reports uncached input. Never feed this derived total back
@@ -434,8 +437,11 @@
   An image of a message has its :media-type and Base64 :data here.
 
   With a :deadline, an Instant, the model uses persistent reasoning until then in
-  place of an :effort. That needs a connection and model that are `persistent?`."
-  [{:keys [connection model effort deadline emit observe tool] :as request} messages]
+  place of an :effort. That needs a connection and model that are `persistent?`.
+
+  :long-cache? asks the provider to keep the prompt for an hour, where the protocol
+  offers that. It is for a chat that often waits longer than some minutes."
+  [{:keys [connection model effort deadline emit observe tool long-cache?] :as request} messages]
   (let [connection (if deadline (:responses connection) connection)
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
@@ -443,15 +449,17 @@
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        payload (body {:model model :effort effort :deadline deadline :tool tool} wire)]
+        payload (body {:model model :effort effort :deadline deadline :tool tool :long-cache? long-cache?} wire)]
     (with-retries connection request
       (fn [shown!]
-        (let [turn (with-open [stream (open connection path payload)]
-                     (let [input (events connection stream)]
-                       (decode (if observe (measured-events (:protocol connection) input observe) input)
-                               #(when (seq %) (shown!) (emit %)))))]
-          (with-meta (assistant-message stops turn)
-            {::native {:source source :wire (:wire turn)}}))))))
+        (let [{:keys [wire] :as turn}
+              (with-open [stream (open connection path payload)]
+                (let [input (events connection stream)]
+                  (decode (if observe (measured-events (:protocol connection) input observe) input)
+                          #(when (seq %) (shown!) (emit %)))))
+              message (assistant-message stops turn)]
+          (cond-> message
+            (not= wire (encode message)) (with-meta {::native {:source source :wire wire}})))))))
 
 (defn completer
   "The :complete function of an agent loop, for one connection and model. It keeps
@@ -462,5 +470,8 @@
           observe (fn [{:keys [type input] :as event}]
                     (when (and measured (= :usage type) (pos-int? input))
                       (reset! measured {:model model :chars @size :tokens input}))
-                    (when observe (observe event)))]
+                    (when observe
+                      (observe (if-let [cost (when (= :usage type) (prices/cost model event))]
+                                 (assoc event :cost cost :priced 1)
+                                 event))))]
       (activity/during meter :provider #(complete (assoc request :tool tool :observe observe) messages)))))
