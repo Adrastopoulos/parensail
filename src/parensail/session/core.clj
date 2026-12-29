@@ -117,12 +117,13 @@
 
 (defn- start-worker
   "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
-  [{:keys [settings operations attach! event!]} {:keys [paths dirs]}]
+  [{:keys [settings operations attach! event! temporary]} {:keys [paths dirs]}]
   (let [{:keys [workspace read-only? executables git home]} settings]
     (repl/start workspace {:operations operations :read-paths paths :event! #(if (= :unhandled (:type %))
                                                                                (vreset! (:unhandled *cell*) (select-keys % [:exit :cause]))
                                                                                (event! (tagged %)))
                            :read-only? read-only? :executables executables :git git :home home :dirs dirs
+                           :scratch (some-> temporary deref)
                            :image! #(attach! (media/prepare %))})))
 
 (defn- mounts [{:keys [paths dirs]}]
@@ -813,6 +814,10 @@
         ;; The operations of a process that has not run anything are those of the old session.
         _ (some-> (:spare kept) drop-spare!)
         spare (atom nil)
+        ;; The files in $TMPDIR stay when the REPL starts again. The links are made
+        ;; only now: later, code in the sandbox could lead them to another place.
+        temporary (or (:temporary kept)
+                      (when-not read-only? (once #(let [dir (process/scratch!)] (home/link! (:home settings) dir) dir))))
         ;; An agent at rest remains when the session moves to another directory.
         jobs (or (:jobs kept) (atom (into {} (remove (comp delegate/running? val)) (some-> (:jobs previous) deref))))
         background (doto (or (:background kept) (jobs/open event!)) (jobs/connect! event!))
@@ -851,6 +856,7 @@
                         #(unfinished/cut! ledger (jobs/cancel! background true))
                         #(stop-worker! worker)
                         #(drop-spare! spare)
+                        #(when (and temporary (realized? temporary)) (process/clean! @temporary))
                         #(delegate/settle! (assoc settings :roster jobs :ledger ledger :background background :event! event!)
                                            (+ (System/currentTimeMillis) jobs/stop-limit-ms))
                         #(when navigation (code/close! navigation))
@@ -969,7 +975,7 @@
             session {:id id :signs signs :condition #(condition state meter signs background) :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
-                     :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
+                     :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary
                      :hooks (hooks/listing (:hooks settings)) :hooks-run hooks-run :hooks-ended hooks-ended
                      :jobs jobs :agent-env agent-env :background background :wakes? wakes? :request (atom nil) :cancel-work! cancel-work! :navigation navigation
                      :aside (when connection (partial delegate/aside agent-env))

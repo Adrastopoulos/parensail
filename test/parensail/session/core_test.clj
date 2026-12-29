@@ -7,6 +7,7 @@
             [parensail.commands.session.status :as status]
             [parensail.security.permissions :as permissions]
             [parensail.provider :as provider]
+            [parensail.repl.host :as repl]
             [support.http :as http]
             [support.turns :as turns]
             [parensail.session.core :as session]
@@ -56,6 +57,18 @@
             (is (= [false true false false]
                    (mapv #(str/includes? (:content (peek (get-in % [:body :messages]))) "Fresh REPL") (rest @requests)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest temporary-files-outlive-a-repl-that-dies-and-go-with-the-chat
+  (let [workspace (.toFile (Files/createTempDirectory "temporary" (make-array FileAttribute 0)))
+        s (session/open-session {:workspace workspace :interactive? true :event! identity})
+        cell #(try (repl/text (session/evaluate! s %)) (catch Exception e (ex-message e)))
+        dir (edn/read-string (cell "(System/getenv \"TMPDIR\")"))]
+    (try
+      (cell "(spit (str (System/getenv \"TMPDIR\") \"/note\") \"kept\")")
+      (cell "(System/exit 1)")
+      (is (= "\"kept\"" (cell "(slurp (str (System/getenv \"TMPDIR\") \"/note\"))")))
+      (finally ((:close! s)) (.delete workspace)))
+    (is (not (.exists (io/file dir))))))
 
 (deftest a-stop-while-the-repl-starts-does-not-break-the-next-cells
   (let [open git/open begun (promise)]

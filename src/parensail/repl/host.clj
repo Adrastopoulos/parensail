@@ -55,18 +55,21 @@
       (catch IOException _)
       (finally (when scratch (process/clean! scratch))))))
 
-(defn start [dir {:keys [operations read-only?] :as options}]
+(defn start
+  "Starts a worker for a directory. :scratch is a directory for its temporary files that
+  outlives it, already with the links of :home. Without one, the worker has its own."
+  [dir {:keys [operations read-only? scratch] :as options}]
   (let [dir (sandbox/workspace dir)
-        scratch (when-not read-only? (process/scratch!))
+        own (when-not (or read-only? scratch) (process/scratch!))
         access (-> (select-keys options [:read-paths :read-only? :executables :home :dirs])
                    (assoc :git (some-> (:git options) deref)))
-        proc (try (when scratch (home/link! (:home access) scratch))
-                  (process/launch! #(sandbox/launch dir (assoc access :worker-scratch scratch)))
-                  (catch Exception e (when scratch (process/clean! scratch)) (throw e)))
+        proc (try (when own (home/link! (:home access) own))
+                  (process/launch! #(sandbox/launch dir (assoc access :worker-scratch (or own scratch))))
+                  (catch Exception e (when own (process/clean! own)) (throw e)))
         input (DataOutputStream. (.getOutputStream proc))
         output (DataInputStream. (.getInputStream proc))
         ends {:lanes (ConcurrentHashMap.) :ended (promise)}
-        worker (->Worker proc input output ends (route! output ends) operations (:event! options) (:image! options) scratch (atom nil)
+        worker (->Worker proc input output ends (route! output ends) operations (:event! options) (:image! options) own (atom nil)
                          (atom {:idle (sorted-set) :lanes 0 :running 0}))]
     (try
       (wire/send! input (update-vals (or operations {}) :usage))
