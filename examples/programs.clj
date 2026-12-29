@@ -1,7 +1,8 @@
-(ns parensail.security.programs
+(ns programs
   "Which programs a command would run, read from its text without running it. A
   policy can then judge what a command does, and not the words that occur in it.
-  This describes honest commands. It is no boundary: a program can run others."
+  This describes honest commands. It is no boundary: a program can run others.
+  To use it, put this file beside your policy file, as policy.clj does."
   (:require [clojure.string :as str])
   (:import [java.util.regex Matcher Pattern]))
 
