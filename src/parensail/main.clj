@@ -157,6 +157,20 @@ workspace grants, not arbitrary code. Full access is not a sandbox.
 For a command it also gets :programs, what the line would run, also inside pipes, $(…)
 and sh -c: [{:program \"git\" :args [\"push\"] :env {}}]. Judge these, not the words of the
 line. :unclear? true means that a program can be missing, such as the one of $NAME.
+:hooks-file names trusted Clojure beside config.edn that runs with your account. Its
+last value is a map of functions, all optional. Each gets a map with :session,
+:workspace, :agent? (true for a helper agent), and two functions of a text: :tell! gives
+the model a notification and starts a turn, :notice! shows you a line.
+ :before-call gets :function and :args of a call by the model. A cell is \"repl\" with its
+  code, and a new helper is \"agent/spawn\". Return why it must not run and what to do
+  instead, or nil. If this hook fails or takes 10 s, the call does not run.
+ :after-call also gets :result or :error. Return text for the model, or nil.
+ :before-request gets :model and :body of a request to the provider. Return another
+  body, or nil. Change the same messages always in the same way, for the prompt cache.
+ :session-start runs once beside a chat that opens.
+ :timers {\"name\" {:every seconds :run f}} run while the chat is open.
+ :functions {\"space/name\" {:usage \"(space/name x) …\" :invoke f}} are for the model and you.
+(status) lists what is active. (reload) loads the file again. See examples/hooks.clj.
 At 70% of the model's context window, the model writes a summary in the background.
 It then replaces the older messages between two turns, or at 80% of the window. Your
 own words stay beside it as quotes. The window comes from :context-windows or the

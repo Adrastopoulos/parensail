@@ -19,6 +19,7 @@
             [parensail.session.ledger :as ledger]
             [parensail.workspace.home :as home]
             [parensail.workspace.output :as output]
+            [parensail.hooks :as hooks]
             [parensail.workspace.host :as host]
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
@@ -276,16 +277,21 @@
 
 (defn- evaluation
   "Runs a cell of the agent and returns a map: the :content of its result, whether
-  and how it :failed, and its :images."
-  [session code log]
-  (let [result (try (evaluate! session code log)
-                    ;; The turn goes on. Its next cell gets a new process.
-                    (catch clojure.lang.ExceptionInfo e
-                      (if (:reset-worker (ex-data e))
-                        {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
-                        (throw e))))
-        images (first (reset-vals! (:attached *cell*) []))]
+  and how it :failed, its :images and the :notes of hooks."
+  [{:keys [background] :as session} code log]
+  (let [[result notes] (hooks/cell (:hooks-run session) code
+                                   #(try (evaluate! session code log)
+                                         ;; The turn goes on. Its next cell gets a new process.
+                                         (catch clojure.lang.ExceptionInfo e
+                                           (if (:reset-worker (ex-data e))
+                                             {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
+                                             (throw e)))))
+        images (first (reset-vals! (:attached *cell*) []))
+        away? @(:away? *cell*)]
+    ;; No turn takes the result of this cell any more.
+    (when (and notes away?) (jobs/tell! background {:id (jobs/new-id) :text notes}))
     (cond-> (if (string? result) {:content result} (select-keys result [:content :failed]))
+      (and notes (not away?)) (assoc :notes notes)
       (seq images) (assoc :images images))))
 
 (def ^:private default-wait 10000)
@@ -355,10 +361,10 @@
                                 "Cell requires approval. Use --yes to run sandboxed cells.")
                             {:declined true})))
           (event! {:type :status :text "Evaluating" :cell id})
-          (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
+          (let [{:keys [content notes] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
             (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images])))
-            (let [context (background session (some-> (:memory session) memory/late!))]
-              (cond-> result context (assoc :context context))))))
+            (let [context (not-empty (str/join "\n\n" (remove nil? [notes (background session (some-> (:memory session) memory/late!))])))]
+              (cond-> (dissoc result :notes) context (assoc :context context))))))
       (catch Exception e
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
@@ -713,9 +719,15 @@
         background (doto (or (:background kept) (jobs/open event!)) (jobs/connect! event!))
         wakes? (boolean (and (:background? settings) (not read-only?)))
         cancel-work! (fn [] (delegate/cancel! jobs) (jobs/cancel! background false))
+        hooks-ended (atom (constantly nil))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         ledger (ledger/open store)
         id (or (:id previous) (:id store) (str (random-uuid)))
+        hooks-run (hooks/open (:hooks settings)
+                              {:session id :workspace (:workspace settings) :agent? false
+                               :notice! (fn [text] (event! {:type :notice :text (str text)}))
+                               :tell! (fn [text] (jobs/tell! background {:id (jobs/new-id) :text (str "From a hook of the user: " text)}))})
+        settings (cond-> settings connection (assoc :connection (hooks/on-requests connection hooks-run)))
         snapshot (if previous (select-keys @(:state previous) [:name :model :effort :messages :pending :pending-images :interrupted? :usage :context])
                      (or branch (:snapshot store)))
         closed? (or (:closed? kept) (volatile! false))
@@ -740,7 +752,8 @@
                       (swap! attached conj ref)
                       ref)))
         close! (fn []
-                 (each! #(delegate/cancel! jobs)
+                 (each! #(@hooks-ended)
+                        #(delegate/cancel! jobs)
                         #(compaction/stop! compaction)
                         #(jobs/cancel! background true)
                         #(stop-worker! worker)
@@ -818,7 +831,7 @@
                                                               " and :truncated? after 32 hits or incomplete data.")
                                                   :invoke (partial project/search workspace)}))
             inspect (inspect-in (:workspace settings))
-            agent-env (assoc broker :event! event! :roster jobs :ledger ledger :navigation navigation
+            agent-env (assoc broker :event! event! :hooks (hooks/for-agents hooks-run) :roster jobs :ledger ledger :navigation navigation
                              :operations-in inspect-in :model-now #(:model @state)
                              ;; The person sees which agent asks. Its refusal ends no cell of the main agent.
                              :approve-for (fn [id]
@@ -854,10 +867,13 @@
                                                                              :approve (:approve broker)})})
                          agents? (into (delegate/operations agent-env)))
             operations (cond-> operations memory (into (memory/operations memory)))
+            operations (merge (when-not read-only? (hooks/functions (:hooks settings))) operations)
+            operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
             session {:id id :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
+                     :hooks (hooks/listing (:hooks settings)) :hooks-run hooks-run :hooks-ended hooks-ended
                      :jobs jobs :agent-env agent-env :background background :wakes? wakes? :request (atom nil) :cancel-work! cancel-work! :navigation navigation
                      :aside (when connection (partial delegate/aside agent-env))
                      :operations operations :event! event! :authorize! authorize!
@@ -888,6 +904,8 @@
           ;; First, so that work which goes on is not reported as left.
           (delegate/resume! agent-env)
           (doseq [text (worktree/leftovers settings @project)] (event! {:type :notice :text text})))
+        (when-let [ended (:hooks-ended kept)] ((first (reset-vals! ended (constantly nil)))))
+        (when connection (reset! hooks-ended (hooks/start! hooks-run (nil? previous))))
         (assoc session :prompt! #(prompt! session % (:budget settings))
                :add-image! #(media/add! (:own images) (media/from-base64 %))
                :fork-snapshot #(assoc (select-keys @state [:name :messages :model :effort :pending :pending-images :interrupted? :context])
