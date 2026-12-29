@@ -102,7 +102,9 @@
   (let [{task-id :task} (entry outbox id)
         news (LinkedBlockingQueue.)
         _ (swap! signals assoc id news)
-        close! (sdk "follow!" peer task-id #(.put news %) #(.put news ::closed))]
+        ;; The SDK can call back on this thread, and drops what that throws. put would
+        ;; throw away an interrupt there, and offer keeps it.
+        close! (sdk "follow!" peer task-id #(.offer news %) #(.offer news ::closed))]
     (try
       (loop [{:keys [state] :as task} (sdk "fetch!" peer task-id)]
         (progress! (progress state))
@@ -187,7 +189,7 @@
   (let [message {:id (str (random-uuid)) :from :you :text text}]
     (when (:result (entry outbox id)) (throw (ex-info "This message has its answer already. Send a new one to the chat." {})))
     (change! outbox id #(-> % (update :unsent conj message) (update :messages conj message)))
-    (some-> ^LinkedBlockingQueue (@signals id) (.put ::reply))
+    (some-> ^LinkedBlockingQueue (@signals id) (.offer ::reply))
     nil))
 
 (defn resume!

@@ -100,9 +100,9 @@
     (.sendResponseHeaders exchange 200 0)
     (.subscribe publisher (reify Flow$Subscriber
                             (onSubscribe [_ s] (deliver subscription s) (.request ^Flow$Subscription s Long/MAX_VALUE))
-                            (onNext [_ event] (.put events event))
-                            (onError [_ _] (.put events ::end))
-                            (onComplete [_] (.put events ::end))))
+                            (onNext [_ event] (.offer events event))
+                            (onError [_ _] (.offer events ::end))
+                            (onComplete [_] (.offer events ::end))))
     (try
       (with-open [^OutputStream out (.getResponseBody exchange)]
         (loop [n 0]
