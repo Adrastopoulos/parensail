@@ -63,3 +63,10 @@
            ["finished cell" "repl" "{\"title\":\"Read\",\"code\":\"1\"}"]]]
     (testing [protocol reason]
       (is (= [preparing] (observed protocol (call protocol 0 tool [arguments])))))))
+
+(deftest the-lines-of-code-are-counted-while-it-is-written-and-its-text-stays-private
+  (doseq [protocol protocols]
+    (testing protocol
+      ;; A line end is \\n in the arguments. \\\\n is a backslash and an n in the code.
+      (is (= [preparing (assoc preparing :title "Run") {:type :writing :lines 2}]
+             (observed protocol (call protocol 0 "repl" ["{\"title\":\"Run\",\"code\":\"(a \\\\n)\\" "n(b)\\n(c)"])))))))
