@@ -72,3 +72,30 @@
                  (finally ((:close! s)))))
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"HTTP 503"
                                 (agent/turn {:complete (provider/completer session)} [] "review"))))))))
+
+(deftest a-bounded-agent-hands-in-what-it-has-instead-of-losing-it
+  (let [call (fn [id] {:role "assistant" :content "Two of three files checked."
+                       :tool_calls [{:id id :type "function" :function {:name "repl" :arguments "{\"code\":\"1\"}"}}]})
+        ran (atom 0)
+        run (fn [last-reply]
+              (let [replies (atom [(call "a") (call "b") last-reply])
+                    sent (atom [])
+                    session {:turn-limit 2 :evaluate (fn [& _] (swap! ran inc) "1")
+                             :complete (fn [_ messages] (swap! sent conj messages) (ffirst (swap-vals! replies rest)))}]
+                [(agent/turn session [] "Check the files") @sent]))
+        [messages sent] (run {:role "assistant" :content "Two are fine, one is open."})]
+    (is (= "Two are fine, one is open." (:content (peek messages))))
+    (is (re-find #"all 2 requests" (:content (peek (peek sent)))))
+    (is (= 2 @ran))
+    ;; A model that calls a tool anyway does not run it, and leaves no call without a result.
+    (let [[messages] (run (call "c"))]
+      (is (= {:role "assistant" :content "Two of three files checked."} (peek messages)))
+      (is (= 4 @ran)))))
+
+(deftest a-turn-can-end-after-a-round-to-wait-for-an-answer
+  (let [asked (atom false)
+        messages (agent/turn {:stop? (fn [] @asked) :evaluate (fn [& _] (reset! asked true) "Asked.")
+                              :complete (fn [& _] {:role "assistant" :content ""
+                                                   :tool_calls [{:id "a" :type "function" :function {:name "repl" :arguments "{\"code\":\"1\"}"}}]})}
+                             [] "Decide")]
+    (is (= ["user" "assistant" "tool"] (map :role messages)))))
