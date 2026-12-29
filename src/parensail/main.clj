@@ -1,5 +1,6 @@
 (ns parensail.main
-  (:require [clojure.edn :as edn]
+  (:require [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [parensail.commands :as commands]
             [parensail.config :as config]
@@ -8,6 +9,7 @@
             [parensail.image :as image]
             [parensail.session.media :as media]
             [parensail.platform :as platform]
+            [parensail.protocol.a2a.peers :as peers]
             [parensail.provider :as provider]
             [parensail.provider.access :as access]
             [parensail.release :as release]
@@ -26,7 +28,7 @@
 (def ^:private usage
   "Usage: parensail [options] [PROMPT]
        parensail --chat [options] PROMPT
-       parensail --setup | --resume [ID] | --sessions | --repl | --eval FORM | --acp
+       parensail --setup | --resume [ID] | --sessions | --status | --repl | --eval FORM | --acp
 
 The first start asks for a model service. It offers a key from your environment and a
 model server on this computer first. (setup) in a chat, or --setup without one, adds
@@ -47,6 +49,10 @@ cell and host permissions apply before it runs, as for any other action.
                         With --resume ID it is the next message of that chat.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
+  --status              Say for scripts what each open chat does, in one line of JSON each.
+                        state is idle, works, asks (it waits for you), silent (it does not
+                        answer) or unknown (an older release), and quietSeconds is the
+                        time since its last sign of work
   --no-history          Keep this conversation in memory only
   --persist TIME        Unattended sandbox work for at most TIME (e.g. 8h), with
                         persistent reasoning if the model has it
@@ -224,7 +230,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       nil opts
       ("--help" "-h") {:action :help}
       "--version" {:action :version}
-      ("--models" "--repl" "--sessions" "--acp" "--setup")
+      ("--models" "--repl" "--sessions" "--status" "--acp" "--setup")
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
       "--read-only" (recur (next args) (assoc opts :read-only? true))
@@ -398,6 +404,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
         :version (let [{:keys [version revision]} (runtime/info)]
                    (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
                    0)
+        :status (do (run! #(println (json/write-str % :escape-slash false)) (peers/conditions {})) 0)
         (if (= :reload (run (if (seq restart)
                               ;; The first message was sent before the restart.
                               (merge (dissoc opts :model :effort :prompt :chat) (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?]))

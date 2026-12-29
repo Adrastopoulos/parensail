@@ -728,6 +728,16 @@
                              nil steps)]
     (throw failure)))
 
+(defn- condition
+  "What a chat does now, for a program that watches it from outside."
+  [state meter signs background]
+  (let [{:keys [running]} @meter
+        busy? (some? (:running-effort @state))]
+    {:state (cond (some #{:approval} running) "asks" busy? "works" :else "idle")
+     :step (when busy? ({:provider "model" :tool "cell"} (peek running)))
+     :quietSeconds (quot (- (System/nanoTime) @signs) 1000000000)
+     :jobs (jobs/running background)}))
+
 (defn- open-in
   "previous is a session whose conversation goes on in another one. kept is the
   same session if everything that runs in it goes on, too."
@@ -737,6 +747,8 @@
     (throw (ex-info "Fork requires saved history and a new session." {})))
   (let [mcp (mcp/enabled mcp)
         settings (assoc (dissoc settings :source :fork :shown-workspace) :workspace (sandbox/workspace workspace) :mcp mcp)
+        signs (or (:signs kept) (atom (System/nanoTime)))
+        event! (fn [event] (reset! signs (System/nanoTime)) (event! event))
         _ (same-path! shown-workspace (:workspace settings))
         command-policy (:command-policy settings)
         _ (policy/check! command-policy {(if read-only? :read :write) (:workspace settings)})
@@ -916,7 +928,7 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :signs signs :condition #(condition state meter signs background) :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
