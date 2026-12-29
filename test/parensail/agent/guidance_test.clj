@@ -29,7 +29,8 @@
         workspace (io/file root "repo")
         config (io/file root "config")]
     (try
-      (run! #(.mkdirs %) [workspace config])
+      ;; The checkout of these tests holds the directory. Its own guidance must stay out.
+      (run! #(.mkdirs %) [(io/file workspace ".git") config])
       (f workspace config)
       (finally (delete-tree! root)))))
 
@@ -74,6 +75,30 @@
           (is (= "" (invoke found "project/instructions" dir))))
         (doseq [dir ["../config" "src/../../config" "/etc" nil 1 (str/join "/" (repeat 65 "a"))]]
           (refused #"workspace" (invoke found "project/instructions" dir)))))))
+
+(deftest a-subdirectory-gets-the-guidance-of-its-repository
+  (with-dirs
+    (fn [workspace config]
+      (let [sub (io/file workspace "src/api")]
+        (.mkdirs sub)
+        (write! (.getParentFile workspace) "AGENTS.md" "outside convention")
+        (write! workspace "AGENTS.md" "root convention")
+        (write! workspace "src/AGENTS.md" "middle convention")
+        (write! workspace "src/api/AGENTS.md" "closest convention")
+        (write! workspace "test/AGENTS.md" "sibling convention")
+        (let [{:keys [instructions sources]} (discover sub config)]
+          (is (re-find #"(?s)root convention.*middle convention.*closest convention" instructions))
+          (is (not (re-find #"(outside|sibling) convention" instructions)))
+          (is (= (map #(.getCanonicalPath (io/file workspace %)) ["AGENTS.md" "src/AGENTS.md" "src/api/AGENTS.md"])
+                 (map #(.getCanonicalPath (io/file %)) sources))))
+        (is (= 1 (count (re-seq #"root convention" (:instructions (discover sub workspace))))))
+        (doseq [path ["AGENTS.md" "src/AGENTS.md"]]
+          (write! workspace path (apply str (repeat 65536 "x"))))
+        (write! workspace "src/api/deep/AGENTS.md" "deep convention")
+        (is (< (count (:instructions (discover (io/file sub "deep") config))) 1500))
+        (delete-tree! (io/file workspace ".git"))
+        (.mkdirs (io/file sub ".git"))
+        (is (= 1 (count (:sources (discover sub config)))))))))
 
 (deftest a-workspace-that-is-the-config-directory-is-read-once
   (with-dirs

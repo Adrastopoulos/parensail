@@ -27,6 +27,16 @@
   (keep #(section (str (str/join "/" %) "/AGENTS.md") (files/read-file root % "AGENTS.md"))
         (rest (reductions conj [] parts))))
 
+(defn- above
+  "The top of the repository that holds a workspace, and the directories from there
+  down to the parent of the workspace. Nil when the workspace is not below a top."
+  [workspace]
+  (let [^Path workspace (.normalize (.toAbsolutePath (.toPath (io/file workspace))))
+        top (first (filter #(.exists (.toFile (.resolve ^Path % ".git")))
+                           (take-while some? (iterate Path/.getParent workspace))))]
+    (when (and top (not= top workspace))
+      [(str top) (butlast (reductions conj [] (map str (.relativize ^Path top workspace))))])))
+
 (defn- open-names
   "The names in a directory that match a pattern."
   [dir pattern]
@@ -130,21 +140,37 @@
        (str/join "\n" (for [[id skill] catalog] (str (pr-str id) " — " (:description skill))))
        (when (pos? omitted) (str "\n(" omitted " more skill directories exceed the catalog limit.)"))))
 
+(defn- files-above
+  "AGENTS.md of the directories above a workspace, from the top of its repository."
+  [workspace]
+  (let [[top above] (above workspace)
+        found (for [dirs above] {:dir (str (apply io/file top dirs)) :file (files/read-file top dirs "AGENTS.md")})
+        too-long? (> (reduce + (map (comp count :text :file) found)) nested-limit)]
+    (for [{:keys [dir file]} found :when file]
+      {:label (str dir "/AGENTS.md") :dir dir
+       :file (if too-long? {:skipped "the files above the workspace exceed 128 KiB"} file)})))
+
+(defn- guidance-files
+  "The AGENTS.md files that apply from the start, from broad to specific."
+  [workspace guidance-dir]
+  (let [project (conj (vec (files-above workspace))
+                      {:label "Workspace AGENTS.md" :dir workspace :file (files/read-file workspace [] "AGENTS.md")})
+        global (when-not (or (nil? guidance-dir) (some #(same-file? guidance-dir (:dir %)) project))
+                 {:label "Global AGENTS.md" :dir guidance-dir :file (files/read-file guidance-dir [] "AGENTS.md")})]
+    (for [{:keys [label dir file]} (cons global project)
+          :let [text (section label file)]
+          :when text]
+      {:text text
+       :source (str (io/file dir "AGENTS.md")
+                    (when-let [reason (:skipped file)] (str " (not loaded: " reason ")")))})))
+
 (defn discover
-  "Reads root guidance, rules and skill metadata. Skill bodies and nested guidance
-  stay on disk until requested. Optional :user-home contributes skills and rules,
-  not AGENTS.md. :dirs holds the other directories that the user opened."
+  "Reads the AGENTS.md files from the top of the repository down to the workspace,
+  rules and skill metadata. Skill bodies and nested guidance stay on disk until
+  requested. Optional :user-home contributes skills and rules, not AGENTS.md.
+  :dirs holds the other directories that the user opened."
   [{:keys [workspace guidance-dir user-home dirs]}]
-  (let [files (for [[label dir] [["Global" (when-not (and guidance-dir (same-file? guidance-dir workspace))
-                                             guidance-dir)]
-                                 ["Workspace" workspace]]
-                    :when dir
-                    :let [file (files/read-file dir [] "AGENTS.md")
-                          text (section (str label " AGENTS.md") file)]
-                    :when text]
-                {:text text
-                 :source (str (io/file dir "AGENTS.md")
-                              (when-let [reason (:skipped file)] (str " (not loaded: " reason ")")))})
+  (let [files (guidance-files workspace guidance-dir)
         places (scopes workspace guidance-dir user-home)
         skills (reduce (partial scan-scope "skills" (fn [_ root dirs names] (scan root dirs names)) #"[a-z0-9]+(?:-[a-z0-9]+)*")
                        (sorted-map) places)
