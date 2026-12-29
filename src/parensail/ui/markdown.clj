@@ -85,21 +85,26 @@
           (recur end (conj out (.subSequence s start end)))
           :else (recur start out))))))
 
-(defn- fill [^AttributedString line width]
-  (loop [[word & more] (mapcat #(if (<= (columns (trim-end %)) width) [%] (slice % width)) (words line))
+(defn- fill
+  "Sets the words of a line in rows. end is what a row or a word leaves out at its
+  end: trim-end, or identity to keep every space."
+  [end ^AttributedString line width]
+  (loop [[word & more] (mapcat #(if (<= (columns (end %)) width) [%] (slice % width)) (words line))
          current [] used 0 out []]
     (cond
-      (nil? word) (conj out (trim-end (apply join current)))
-      (or (empty? current) (<= (+ used (columns (trim-end word))) width))
+      (nil? word) (conj out (end (apply join current)))
+      (or (empty? current) (<= (+ used (columns (end word))) width))
       (recur more (conj current word) (+ used (columns word)) out)
-      :else (recur more [word] (columns word) (conj out (trim-end (apply join current)))))))
+      :else (recur more [word] (columns word) (conj out (end (apply join current)))))))
 
-(defn- wrap [text width]
-  (into [] (mapcat #(fill % width)) (slice text Integer/MAX_VALUE)))
+(defn- wrap
+  ([text width] (wrap trim-end text width))
+  ([end text width] (into [] (mapcat #(fill end % width)) (slice text Integer/MAX_VALUE))))
 
-(defn literal-lines [source width]
-  ;; An approval must not lose spaces or indentation at soft word boundaries.
-  (mapv str (slice (styled source) (max 1 width))))
+(defn literal-lines
+  "Rows that together have every character of the source, for an approval."
+  [source width]
+  (mapv str (wrap identity (styled source) (max 1 width))))
 
 (defn text-lines [source width]
   (mapv str (wrap (styled source) (max 1 width))))

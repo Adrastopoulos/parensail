@@ -30,6 +30,13 @@
                  (approval/visible 27))]
     (is (str/includes? (apply str (:lines view)) "/bin/echo \"  x  50%  --   a b  \""))))
 
+(deftest a-question-breaks-between-words-and-still-shows-every-character
+  (let [text "Remove  the branch that nobody has used since the last release?"
+        lines (:lines (-> (approval/panel {:widen text}) (approval/layout 24 18) (approval/visible 22)))
+        shown (str/join lines)]
+    (is (str/starts-with? shown text))
+    (is (every? #(re-find #"[ ?]$" %) (take-while #(not (str/includes? % "Parensail")) lines)))))
+
 (deftest a-manual-page-and-a-model-request-for-the-same-url-have-different-scope
   (let [url "https://example.org/offer?q=50%25"
         preview (fn [action]
