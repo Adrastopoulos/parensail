@@ -28,7 +28,7 @@
                                    (catch clojure.lang.ExceptionInfo _ (failed! "did not finish.")))
         value (some-> stdout str/trim)]
     ;; Its output can hold a part of a credential.
-    (when-not (zero? exit) (failed! (str "failed with exit code " exit ".")))
+    (when-not (zero? exit) (failed! (str "failed with exit code " exit ". :headers takes a shell line that prints the value, such as cat FILE, not the value.")))
     (when-not (and value (re-matches #"[\x20-\x7e]+" value)) (failed! "printed no usable value."))
     value))
 

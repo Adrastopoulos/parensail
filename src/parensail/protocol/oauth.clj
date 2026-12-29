@@ -275,7 +275,7 @@
           access-token
           (let [found (or (:found target)
                           (discovery/discover url challenge)
-                          (throw (ex-info (str name " does not say how to sign in. Configure its credentials with :token-env or :headers.") {})))]
+                          (throw (ex-info (str name " does not say how to sign in. Configure its credentials with :token-env, :api-key-env or :headers.") {})))]
             (check-issuer! saved target found)
             (when approve! (approve!))
             (authorize! context target challenge found))))
