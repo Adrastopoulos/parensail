@@ -9,7 +9,7 @@
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.a2a.sdk :as sdk]
             [parensail.protocol.a2a.tasks :as tasks]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.net InetAddress ServerSocket URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]

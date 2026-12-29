@@ -6,7 +6,7 @@
             [parensail.agent.jobs :as jobs]
             [parensail.config :as config]
             [parensail.hooks :as hooks]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.image :as image]
             [parensail.release :as release]
             [parensail.server :as server]

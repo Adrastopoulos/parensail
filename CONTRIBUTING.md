@@ -22,7 +22,7 @@ Run these before you commit:
 |---|---|
 | Format | `clojure-lsp format` |
 | Lint | `clojure-lsp diagnostics --raw --diagnostics-level warning` |
-| Tests of some namespaces | `bin/test parensail.session.core-test parensail.turn-test` |
+| Tests of some namespaces | `bin/test parensail.session.core-test integration.turn-test` |
 | All tests | `bin/test` |
 | Official kit of the Agent2Agent protocol, with git and [uv](https://docs.astral.sh/uv/) | `bin/a2a-kit` |
 
@@ -33,7 +33,7 @@ Run these before you commit:
 - Include the failure: a process that ends, a file that is cut off, a server that does not answer, a person who stops the work.
 - Wait for a condition, not for a time. A test must pass on a busy computer.
 - Each test file runs in its own process, because tests replace global definitions.
-- Try a change of the interface in a real terminal. `parensail.emulator` in `test` sends keys to it and reads its cells.
+- Try a change of the interface in a real terminal. `support.emulator` in `test` sends keys to it and reads its cells.
 
 ## Commits
 

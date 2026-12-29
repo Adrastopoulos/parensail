@@ -10,7 +10,7 @@
            [java.nio.file.attribute FileAttribute]))
 
 (defn- fake [& modes]
-  {:fake {:command (into [(.getCanonicalPath (io/file "test/parensail/code/server.py"))] modes) :extensions ["fake"]}})
+  {:fake {:command (into [(.getCanonicalPath (io/file "test/support/language_server.py"))] modes) :extensions ["fake"]}})
 
 (defn- with-project
   "Calls f with the project directory and a function that opens a service on it.
@@ -41,7 +41,7 @@
 
 (defn- running? []
   (with-open [processes (.descendants (ProcessHandle/current))]
-    (.anyMatch processes #(str/includes? (.orElse (.commandLine (.info ^ProcessHandle %)) "") "code/server.py"))))
+    (.anyMatch processes #(str/includes? (.orElse (.commandLine (.info ^ProcessHandle %)) "") "support/language_server.py"))))
 
 (defn- eventually [f]
   (loop [n 100] (or (f) (when (pos? n) (Thread/sleep 50) (recur (dec n))))))

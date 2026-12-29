@@ -28,7 +28,7 @@
 (deftest an-mcp-server-cannot-echo-its-configured-credential-into-the-worker
   (let [servers {:local {:command (str (System/getProperty "java.home") "/bin/java")
                          :args ["-cp" (System/getProperty "java.class.path")
-                                "clojure.main" "-m" "parensail.mcp.server"]
+                                "clojure.main" "-m" "support.mcp-server"]
                          :env {"DEST" "HOME"}}}]
     (with-open [clients (mcp/open-session servers)
                 worker (repl/start "." {:operations (capabilities/operations

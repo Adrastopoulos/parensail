@@ -6,7 +6,7 @@
             [clojure.test :refer [deftest is]]
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]

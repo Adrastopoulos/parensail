@@ -2,7 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.emulator :refer [at await! copied drag highlighted right shown with-screen]]
+            [support.emulator :refer [at await! copied drag highlighted right shown with-screen]]
             [parensail.ui.client :as client]
             [parensail.ui.glass :as glass]
             [parensail.protocol.link :as link]

@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.ui.console :as console]
-            [parensail.emulator :refer [shown with-screen]]
+            [support.emulator :refer [shown with-screen]]
             [parensail.ui.terminal :as terminal]))
 
 (defn- call [id title]

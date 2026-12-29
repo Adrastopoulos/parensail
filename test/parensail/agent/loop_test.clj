@@ -6,8 +6,8 @@
             [parensail.agent.loop :as agent]
             [parensail.provider :as provider]
             [parensail.session.core :as session]
-            [parensail.provider.http :as http]
-            [parensail.provider.turns :as turns])
+            [support.http :as http]
+            [support.turns :as turns])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
