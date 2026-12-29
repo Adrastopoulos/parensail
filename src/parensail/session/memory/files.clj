@@ -86,7 +86,7 @@
   "The facts that a saved conversation already gave to the agent: a line by ID."
   [messages]
   (reduce (fn [given text]
-            (if-let [[_ id fact] (re-matches #"- \[(m-[0-9a-f]{8})\] (.*)" text)]
+            (if-let [[_ id fact] (re-matches #"- \[(m-[0-9a-f]{8}|[a-z][a-z0-9-]*/[!-~&&[^\]]]+)\] (.*)" text)]
               (if (= fact "was removed") (dissoc given id) (assoc given id text))
               given))
           {} (mapcat #(some-> (:context %) str/split-lines) messages)))
@@ -262,6 +262,12 @@
   (let [{:keys [scope]} (or (get (facts files) id) (fail! (str "No fact " id ".")))]
     (append! files scope {:id id :forgotten? true})
     {:id id :forgotten true}))
+
+(defn forgotten!
+  "Another store does not have the fact any more. If the agent was given it, its
+  next prompt says so."
+  [{:keys [cache]} id]
+  (swap! cache update-in [:outside :forgotten] (fnil conj #{}) id))
 
 (defn store
   "The files as a store of facts, for one session."

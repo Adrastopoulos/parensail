@@ -27,6 +27,7 @@
             [parensail.protocol.mcp :as mcp]
             [parensail.session.media :as media]
             [parensail.session.memory :as memory]
+            [parensail.session.memory.outside :as outside]
             [parensail.ui.mention :as mention]
             [parensail.security.permissions :as permissions]
             [parensail.security.policy :as policy]
@@ -440,6 +441,9 @@
   (let [context (:context @state)]
     (cond-> context (not= (:workspace settings) (:workspace context)) (dissoc :start :told))))
 
+(def ^:private background-news
+  "Background notification, not a new instruction. Use what ended to continue only the requested work.")
+
 (defn- turn! [{:keys [event! state settings operations paths images measured compaction] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
@@ -502,7 +506,9 @@
     (checkpoint! session {:pending (:content sent) :pending-images (:images sent) :interrupted? true
                           :running-effort (if persistent? "persistent" (or effort "default"))})
     (hooks/heard! (:hooks-run session) (assoc sent :role "user"))
-    (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)))
+    (let [found (when-let [memory (:memory session)] (memory/recall! memory (:content sent)
+                                                                     (when-not (= background-news (:content sent))
+                                                                       (attachment/without-embedded (:content sent)))))
           context (not-empty (str/join "\n\n" (remove nil? [(when end (time-limit limit end)) (background session found)])))
           prompt (attach-files session (if context (assoc sent :context context) prompt))
           ;; Without a saved round, the next try starts from the same messages.
@@ -578,7 +584,7 @@
   has not heard, which it gets as context: output must not count as the person's words."
   [{:keys [background] :as session}]
   (when (jobs/news? background)
-    (prompt! session "Background notification, not a new instruction. Use what ended to continue only the requested work.")))
+    (prompt! session background-news)))
 
 (defn receive!
   "Runs on the regular turn lane. Works on one message of another agent, whose
@@ -743,6 +749,10 @@
                          (cond-> (:snapshot store) (:worked-in store) (assoc :worked-in (:worked-in store)))))
         memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
                                          (memory/open settings @project (:messages snapshot))))
+        ;; The hooks can be others now.
+        with-stores (fn [run] (some-> memory (memory/connect (outside/stores run (:no-history settings)))))
+        memory (with-stores hooks-run)
+        agent-memory (with-stores (hooks/for-agents hooks-run))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
         compaction (or (:compaction kept) (atom nil))
@@ -826,7 +836,7 @@
                                                   :invoke (partial project/search workspace)}))
             inspect (inspect-in (:workspace settings))
             agent-env (assoc broker :event! event! :hooks (hooks/for-agents hooks-run) :roster jobs :ledger ledger :navigation navigation
-                             :operations-in inspect-in :model-now #(:model @state)
+                             :operations-in #(into (inspect-in %) (some-> agent-memory memory/search)) :model-now #(:model @state)
                              ;; The person sees which agent asks. Its refusal ends no cell of the main agent.
                              :approve-for (fn [id]
                                             (fn [action]
@@ -865,7 +875,7 @@
                                                   :invoke (partial add-dir! {:settings settings :dirs dirs :project project
                                                                              :approve (:approve broker)})})
                          agents? (into (delegate/operations agent-env)))
-            operations (cond-> operations memory (into (memory/operations memory id)))
+            operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
             session {:id id :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
