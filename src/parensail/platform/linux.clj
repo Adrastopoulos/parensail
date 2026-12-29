@@ -165,14 +165,23 @@
                                                 "The AppArmor profile is not enforced.")))
     (catch java.io.IOException e (ex-message e))))
 
+(defn- remedy
+  "What check.sh says, which is the command that prepares this computer. A checkout
+  and an installation have the file, because the command copies another one beside it."
+  []
+  (let [here (System/getProperty "user.dir")
+        script (some #(let [file (io/file here % "linux" "check.sh")] (when (.isFile file) file))
+                     ["platform" "src/parensail/platform"])
+        proc (.start (doto (ProcessBuilder. ^java.util.List ["/bin/sh" (str script)]) (.redirectErrorStream true)))]
+    (not-empty (str/trim (slurp (.getInputStream proc))))))
+
 (defn- check!
   "Refuses to run anything with a part of the sandbox missing."
   []
   (when-not @ready?
     (let [problem (defect)]
       (when problem
-        (throw (ex-info (str "The sandbox cannot start. It needs Bubblewrap and Parensail's AppArmor profile. "
-                             "Run install.sh, which names the command that adds them.\n" problem) {})))
+        (throw (ex-info (str "The sandbox cannot start. " (or (remedy) problem)) {})))
       (reset! ready? true))))
 
 (defn- confined [{:keys [protect-git? cwd argv] :as limits}]
@@ -200,7 +209,10 @@
    [ -s \"$1\" ] || rm -f \"$1\"")
 
 (def functions
-  {:confined confined
+  {:check! check!
+   :placeholder? (constantly false)
+   :java-home (constantly nil)
+   :confined confined
    :program program
    :inner-id inner-id
    :developer-tools (constantly nil)

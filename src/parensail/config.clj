@@ -10,6 +10,11 @@
   (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))
            "parensail"))
 
+(defn default-file
+  "Where the settings are if nobody names another file."
+  ^java.io.File []
+  (io/file (default-dir) "config.edn"))
+
 (defn- guidance-root [path]
   (cond
     (nil? path) (default-dir)
@@ -27,7 +32,7 @@
   ;; Project files are editable by the worker. Never discover executable settings there.
   (let [path (or path (System/getenv "PARENSAIL_CONFIG"))
         file (cond
-               (not path) (io/file (default-dir) "config.edn")
+               (not path) (default-file)
                (.isAbsolute (io/file path)) (io/file path)
                :else (io/file (System/getProperty "parensail.workspace" ".") path))]
     (if (or path (.exists file))
@@ -49,12 +54,14 @@
           (when-not (and (map? prices) (every? string? (keys prices)) (every? price? (vals prices)))
             (throw (ex-info "Expected :prices to map model ID strings to {:input n :output n}, with optional :cache-read, :cache-write and :cache-write-long." {}))))
         (let [beside #(io/file (.getParentFile (.getAbsoluteFile file)) %)
-              private (cond-> [file]
+              keys-beside #(cond-> % (:api-key-file %) (update :api-key-file (comp str beside)))
+              config (cond-> config (:providers config) (update :providers update-vals keys-beside))
+              private (cond-> (into [file] (keep :api-key-file) (vals (:providers config)))
                         (:policy-file config) (conj (beside (:policy-file config)))
                         (:hooks-file config) (conj (beside (:hooks-file config)))
                         (:mcp-file config) (conj (mcp-config/source (:mcp-file config))))]
           (cond-> config
-            (or (:mcp-file config) (:policy-file config) (:hooks-file config)) (assoc :private-files private)
+            (or (next private) (:mcp-file config) (:policy-file config) (:hooks-file config)) (assoc :private-files private)
             (:hooks-file config) (as-> config (let [file (beside (:hooks-file config))]
                                                 (assoc config :hooks-file file :hooks (hooks/read-hooks file))))
             (:init-file config) (assoc :init (slurp (beside (:init-file config))))
@@ -102,11 +109,14 @@
       (get-in settings [:prices model])))
 
 (defn connection-options [{:keys [profile provider]} env]
-  (let [{:keys [protocol base-url api-key-env responses-url]} profile
+  (let [{:keys [protocol base-url api-key-env api-key-file responses-url]} profile
         api-key (cond api-key-env (env api-key-env)
+                      api-key-file (try (str/trim (slurp api-key-file))
+                                        (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
                       (not provider) (env "PARENSAIL_API_KEY"))]
     (when (str/blank? base-url)
-      (throw (ex-info "Set PARENSAIL_BASE_URL or choose a configured provider." {})))
+      (throw (ex-info (str "No model service is set. Start parensail in a terminal to choose one, or name it in "
+                           (default-file) " or PARENSAIL_BASE_URL.") {})))
     (when (and api-key-env (str/blank? api-key))
       (throw (ex-info (str "Missing credential environment variable: " api-key-env) {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
