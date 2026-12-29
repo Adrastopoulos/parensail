@@ -257,17 +257,21 @@
       ((:load @active)))))
 
 (defn suggestions [line]
-  (when-let [{:keys [direct? bench recent files directories]} @app]
-    (let [{:keys [state skills rules web-results]} @client/current]
-      (commands/completions
-       (registry direct?) line
-       {:skills skills :rules rules :sources @web-results
-        :recent #(@recent) :directories #(@directories %)
-        :files (when-not direct? #(@files)) :models (:models bench) :model (:model @state)
-        :efforts #((:efforts bench) (:model @state))
-        :model-details (fn [id]
-                         (str (when (= id (:model @state)) "current  ")
-                              (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))}))))
+  (when-let [{:keys [direct? bench recent files directories starters]} @app]
+    ;; What helps a new person goes for good with the first character.
+    (when-not (or (= "" line) (nil? @starters)) (reset! starters nil))
+    (if (= "" line)
+      @starters
+      (let [{:keys [state skills rules web-results]} @client/current]
+        (commands/completions
+         (registry direct?) line
+         {:skills skills :rules rules :sources @web-results
+          :recent #(@recent) :directories #(@directories %)
+          :files (when-not direct? #(@files)) :models (:models bench) :model (:model @state)
+          :efforts #((:efforts bench) (:model @state))
+          :model-details (fn [id]
+                           (str (when (= id (:model @state)) "current  ")
+                                (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))})))))
 
 (defn- refresh-files! [{:keys [files]}]
   (reset! files (lazy-options client/candidates)))
@@ -338,7 +342,7 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? colors draft attachments note again? resume] :as options}]
+  [{:keys [action inline? mouse? colors draft attachments note again? resume welcome] :as options}]
   (let [direct? (= :repl action)
         terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
@@ -348,7 +352,9 @@
                        :paint! #(client/tell! :frame %) :print! #(client/tell! :print %)
                        :copy! #(client/copy! %) :repaint! #(client/tell! :repaint)
                        :defect! (fn [^Throwable e] (client/tell! :defect (str (.getSimpleName (class e)) ": " (ex-message e))))})
+        new? (and welcome (not again?) (empty? (:messages @client/current)))
         opened (assoc (interaction/begin ui options) :bench bench :direct? direct?
+                      :starters (atom (when new? (for [[text why] (:starters welcome)] [text why {:open text}])))
                       :recent (atom nil) :files (atom nil) :directories (atom nil))
         session @client/current]
     (reset! app opened)
@@ -363,6 +369,7 @@
     (when-let [skipped (seq (:skipped (:live session)))]
       (term/note! ui (str "Saved live changes skipped, because the release changed below them: " (str/join ", " skipped))))
     (when note (term/note! ui note))
+    (when new? (term/prose! ui (:note welcome)))
     (when (seq draft) (.write (.getBuffer (:input ui)) ^String draft))
     (doto (Thread. ^Runnable #(read-loop opened) "console") .start)
     nil))

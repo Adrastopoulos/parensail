@@ -2,8 +2,9 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.ui.client :as client]
             [parensail.ui.console :as console]
-            [support.emulator :refer [shown with-screen]]
+            [support.emulator :refer [await! shown with-screen]]
             [parensail.ui.terminal :as terminal]))
 
 (defn- call [id title]
@@ -43,3 +44,30 @@
                                        {:role "tool" :tool_call_id "b" :content "nil" :failed false}
                                        {:role "assistant" :content "Done."}])
         (is (= ["▌ Go" "" "  ✓ One" "  ✓ Two" "" "  Done."] (str/split-lines (str printed))))))))
+
+(deftest a-suggestion-goes-into-the-line-and-none-returns-after-the-first-character
+  (let [starters (fn [] (atom [["Explain this" nil {:open "Explain this"}] ["Show it live" "(live :undo) takes it back" {:open "Show it live"}]]))]
+    (reset! client/current {:state (atom {}) :web-results (atom [])})
+    (try
+      (with-screen {:suggest #(console/suggestions %) :cols 80}
+        (fn [{:keys [ui send!] :as app}]
+          (reset! console/app {:starters (starters) :direct? false})
+          (let [line (future (terminal/prompt! ui))]
+            (is (await! #(str/includes? (shown app) "❯ Explain this")))
+            (send! "\033[B" "\r")
+            (is (await! #(re-find #"(?m)^❯ Show it live$" (shown app))))
+            (is (not (realized? line)) "it is not sent by itself")
+            (is (not (str/includes? (shown app) "Explain this")))
+            (send! " please\r")
+            (is (= "Show it live please" (deref line 3000 :timeout))))
+          (reset! console/app {:starters (starters) :direct? false})
+          (let [line (future (terminal/prompt! ui))]
+            (is (await! #(str/includes? (shown app) "Explain this")))
+            (send! "x")
+            (is (await! #(not (str/includes? (shown app) "Explain this"))))
+            (send! "\177")
+            (is (await! #(str/includes? (shown app) "❯ Ask anything · (")))
+            (is (not (str/includes? (shown app) "Explain this")))
+            (send! "\r")
+            (is (= "" (deref line 3000 :timeout)) "Enter on an empty line works as always"))))
+      (finally (reset! console/app nil) (reset! client/current nil)))))

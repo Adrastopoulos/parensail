@@ -141,8 +141,8 @@
 
 (defn- opening
   "The hint in an empty draft before the first message."
-  [theme width]
-  (theme/line theme [(theme/clip "Ask anything · ( Clojure and controls · @ files" width) :dim]))
+  [theme width menu]
+  (theme/line theme [(theme/clip (if menu "Ask anything, or take a line above with ↑↓ and Enter" "Ask anything · ( Clojure and controls · @ files") width) :dim]))
 
 (defn draw! [{:keys [screen ^Terminal terminal ^LineReaderImpl input]} menu
              {:keys [info preview overlay queue]}]
@@ -194,8 +194,8 @@
         limit (max 1 (min (quot h 2) (- h reserved (count dock))))
         {:keys [rows x y caret]} (draft/layout input w limit prefix)
         _ (vreset! (:caret screen) caret)
-        rows (if (and empty-draft? (empty? (:rows latest)) (not (:previous latest)) (not finding?) (:footer chrome))
-               [(theme/line theme [prefix] [(opening theme (- w 2))])]
+        rows (if (and empty-draft? (or menu (and (empty? (:rows latest)) (not (:previous latest)))) (not finding?) (:footer chrome))
+               [(theme/line theme [prefix] [(opening theme (- w 2) menu)])]
                rows)
         room (max 0 (- h (count rows) (count dock) (count below-draft)))
         tail (when-not still (or panel (when-not (or finding? (:top latest)) (ansi-lines preview))))
