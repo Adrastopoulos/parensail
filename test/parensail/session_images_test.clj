@@ -51,7 +51,8 @@
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "images" (make-array FileAttribute 0))))
         workspace (doto (io/file root "work") .mkdir)]
     (try (f root {:workspace (str workspace) :state-dir (io/file root "state") :guidance-dir (io/file root "none")
-                  :model "m" :save? true :interactive? true :event! identity :approve (constantly false)})
+                  :model "m" :context-windows {"m" 1000000}
+                  :save? true :interactive? true :event! identity :approve (constantly false)})
          (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (defn- with-open-session [settings f]

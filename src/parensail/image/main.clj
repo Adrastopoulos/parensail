@@ -70,6 +70,7 @@
                                    (first (transfer/unpack [(link/call! link :complete tool (transfer/pack messages))])))
                        :evaluate (fn [code title] (link/call! link :cell code title))
                        :on-request (fn [projection] (link/call! link :on-request projection))
+                       :capacity (fn [size] (link/call! link :capacity size))
                        :checkpoint! (fn [messages] (link/call! link :checkpoint (change! messages)))
                        :steer! (fn [] (console/steer!)))]
     (change! (agent/run session (transfer/unpack packed) prompt))))

@@ -3,13 +3,52 @@
             [parensail.attachment :as attachment]))
 
 (def ^:private progress-chars 4096)
-(def default-tool-budget 65536)
-(def default-answer-budget 16384)
 
-(defn tool-budget [configured window]
-  ;; A retention policy in UTF-16 units, not a token estimate. Keep at most
-  ;; one unit per advertised context token, bounded even on very large models.
-  (or configured (if window (min window 131072) default-tool-budget)))
+(def default-capacity
+  "The characters of one request while nothing tells the window of its model."
+  81920)
+
+(defn- share
+  "The part of a capacity for older answers. Tool rounds get the rest."
+  [n]
+  (quot n 5))
+
+(defn size
+  "What messages count in a request, in UTF-16 units."
+  [messages]
+  (transduce (map (fn [{:keys [content file-preview tool_calls] :as message}]
+                    (transduce (map #(count (get-in % [:function :arguments]))) +
+                               (+ (count content) (count file-preview) (attachment/cost message))
+                               tool_calls)))
+             + messages))
+
+(defn long?
+  "Whether a history of this size could lose something if its model had the default capacity."
+  [size]
+  (> size (share default-capacity)))
+
+(defn capacity
+  "The characters that one request to model can have. Its window is in tokens, which
+  only the endpoint can count, so measured is an earlier request with its size as
+  :chars and the :tokens that the endpoint reported. Without one, each character
+  counts as a token, which is more than text takes. A fifth of the window stays free
+  for the reply, and for text that takes more tokens than the measured request."
+  [window model measured]
+  (if window
+    (let [usable (quot (*' 4 window) 5)
+          {:keys [chars tokens]} (when (= model (:model measured)) measured)]
+      (if tokens (quot (*' usable chars) tokens) usable))
+    default-capacity))
+
+(defn budgets
+  "The most characters of tool rounds, and of older answers, in a request with this
+  capacity. Instructions and the user's words always stay, so both share the rest.
+  A setting replaces either one."
+  [{:keys [tool-history-chars answer-history-chars]} capacity messages]
+  (let [fixed (size (eduction (filter #(#{"system" "user"} (:role %))) (map #(dissoc % :file-preview)) messages))
+        free (max 0 (- capacity fixed))]
+    [(or tool-history-chars (- free (share free)))
+     (or answer-history-chars (share free))]))
 
 (defn- progress [text remaining]
   (if (<= (count text) remaining)
@@ -90,7 +129,7 @@
   Keep a contiguous suffix of whole tool rounds, always including the latest.
   Keep the latest ordinary answer plus whole older answers that fit, newest
   first. Counts include the latest answer. Budgets are UTF-16 units."
-  ([messages tool-budget] (project messages tool-budget default-answer-budget))
+  ([messages tool-budget] (project messages tool-budget (share default-capacity)))
   ([messages tool-budget answer-budget]
    (let [[keep-from rounds chars] (tool-window messages tool-budget)
          [dropped answer-chars] (answers messages answer-budget)]
@@ -101,8 +140,9 @@
             :kept-answer-chars answer-chars :omitted-answers (count dropped)))))
 
 (defn advance
-  "Extend a projection within one turn at unchanged budgets. Both vectors are
-  full transcripts; after adds one complete tool round and optional steering."
+  "Extend a projection within one turn. Both vectors are full transcripts; after
+  adds one complete tool round and optional steering. A budget can grow from one
+  round to the next, but what an earlier round omitted stays out until the next turn."
   [previous before after tool-budget answer-budget]
   (let [suffix (subvec after (count before))
         [_ _ charge] (tool-window suffix tool-budget)

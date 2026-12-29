@@ -43,13 +43,20 @@
             (is (= ["a" "b"] (mapv :tool_call_id (filter :tool_call_id (:messages @(:state s)))))))
           (finally ((:close! s))))))))
 
+(defn- listing [& models]
+  (http/respond 200 {} (json/write-str {:data models})))
+
 (deftest large-reads-stay-available-unless-the-model-window-or-user-limit-requires-eviction
-  (doseq [[opts expected] [[{} ["a" "b" "c"]]
-                           [{:context-windows {"m" 20000}} ["c"]]
-                           [{:tool-history-chars 50000 :context-windows {"m" 20000}} ["a" "b" "c"]]
-                           [{:model-window (constantly 18000)} ["c"]]]]
+  (doseq [[opts listed expected] [[{} {:id "m"} ["a" "b" "c"]]
+                                  [{} {:id "m" :context_window 20000} ["c"]]
+                                  [{} {:id "m" :context_window 1000000} ["a" "b" "c"]]
+                                  [{:context-windows {"m" 20000}} nil ["c"]]
+                                  [{:tool-history-chars 50000 :context-windows {"m" 20000}} nil ["a" "b" "c"]]
+                                  [{:model-window (constantly 18000)} nil ["c"]]]
+          :let [[a b c] (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"])]]
     (http/with-provider :openai-chat
-      (conj (mapv #(calls (cell % "(.repeat \"x\" 14000)")) ["a" "b" "c"]) (answer "done"))
+      ;; Without a setting, the window is asked for once, when the history has become long.
+      (concat [a b] (when listed [(listing listed)]) [c (answer "done")])
       (fn [connection requests]
         (let [s (session/open-session (merge {:connection connection :workspace "." :model "m"
                                               :interactive? true :event! identity} opts))]
@@ -59,6 +66,25 @@
               (is (= expected (vec (keep :tool_call_id messages))))
               (is (= ["a" "b" "c"] (vec (keep :tool_call_id (:messages @(:state s)))))))
             (finally ((:close! s)))))))))
+
+(deftest the-token-count-of-a-reply-decides-how-much-text-the-window-takes
+  (doseq [[chars-per-token expected] [[4 ["a" "b" "c"]] [1 ["c"]]]]
+    (let [sent (promise)
+          read-one (fn [id]
+                     (fn [exchange]
+                       (let [chars (transduce (map (comp count :content)) + (get-in (peek @@sent) [:body :messages]))]
+                         ((http/sse {:choices [{:delta {:tool_calls [(cell id "(.repeat \"x\" 14000)")]} :finish_reason "tool_calls"}]}
+                                    {:choices [] :usage {:prompt_tokens (quot chars chars-per-token)}} "[DONE]")
+                          exchange))))]
+      (http/with-provider :openai-chat (conj (mapv read-one ["a" "b" "c"]) (answer "done"))
+        (fn [connection requests]
+          (deliver sent requests)
+          (let [s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 20000}
+                                         :interactive? true :event! identity})]
+            (try
+              (session/prompt! s "Compare all three documents")
+              (is (= expected (vec (keep :tool_call_id (get-in (last @requests) [:body :messages])))))
+              (finally ((:close! s))))))))))
 
 (deftest a-fresh-worker-can-recover-evicted-evidence-without-repeating-a-write
   (let [root (.toFile (Files/createTempDirectory "recall" (make-array FileAttribute 0)))

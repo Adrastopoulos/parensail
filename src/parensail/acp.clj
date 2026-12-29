@@ -81,10 +81,12 @@
 (defn- with-captions [text images]
   (str/join "\n" (cons text (attachment/captions {:content text :images images}))))
 
-(defn- event! [connection session {:keys [type id text code action error? failed images]}]
+(defn- event! [connection session {:keys [type id text code action error? failed images] :as event}]
   (case type
     :user (message-chunk! connection session "user_message_chunk" (with-captions text images))
     :delta (message-chunk! connection session "agent_message_chunk" text)
+    ;; Clients join the chunks, and the new reply repeats the part that they have.
+    :retry (when (:shown? event) (message-chunk! connection session "agent_message_chunk" (str "\n\n" text "\n\n")))
     :cell (let [cell {;; Some providers use the same call ID again in a later turn.
                       :toolCallId (str (random-uuid))
                       :title (title "Clojure" code) :name "repl" :kind "execute"
@@ -406,9 +408,10 @@
 
   Each :prompt! runs on its own thread, and a cancel interrupts that thread.
   :event! takes {:type :delta :text}, {:type :cell :id :code}, {:type :host
-  :action} for a host action that starts, and {:type :result :id :text :error? :failed}.
-  It ignores other types. :approve blocks until the client allows or rejects an
-  action of the latest cell. It throws InterruptedException after a cancel."
+  :action} for a host action that starts, {:type :result :id :text :error? :failed}, and
+  {:type :retry :text :shown?} before a reply starts again. It ignores other types.
+  :approve blocks until the client allows or rejects an action of the latest cell. It
+  throws InterruptedException after a cancel."
   [open-session & {:keys [list-sessions no-history fork?]}]
   (let [^ExecutorService executor (Executors/newVirtualThreadPerTaskExecutor)
         stdout System/out

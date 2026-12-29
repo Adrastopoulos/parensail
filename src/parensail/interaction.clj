@@ -110,6 +110,9 @@
                                    (:search action) (str "Searching " (:provider action))
                                    (:mcp action) "MCP" (:login action) "Waiting for the sign-in" (:GET action) "Fetching" :else "Working"))
       :notice (term/note! ui text)
+      ;; The cut-off reply stays on the screen, so tell why it appears again.
+      :retry (do (when (:shown? event) (term/note! ui text))
+                 (term/status! ui text))
       :status (do
                 ;; Only model evaluations have a preceding proposal.
                 (when (and (= text "Evaluating") @cell (not (:running? @cell)))
