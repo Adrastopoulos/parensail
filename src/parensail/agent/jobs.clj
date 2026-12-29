@@ -77,7 +77,7 @@
   "The state of a job with the start and the end of its output, or one page of it.
   An operator looking at the output must not suppress the notification for the agent."
   [jobs id offset collect?]
-  (when-not (or (nil? offset) (nat-int? offset)) (throw (ex-info "Give an offset within the output, from 0." {})))
+  (when-not (or (nil? offset) (nat-int? offset)) (throw (ex-info "Give an offset within the output, from 0." {:argument true})))
   (locking jobs
     (let [{:keys [state output errors pending?] :as entry} (entry! jobs id)
           value (merge (summary entry)
@@ -302,7 +302,7 @@
         outside? (get options "host" false)
         id (new-id)
         log (output/open id)]
-    (when-not (boolean? outside?) (throw (ex-info "Use :host true or false." {})))
+    (when-not (boolean? outside?) (throw (ex-info "Use :host true or false." {:argument true})))
     (when (and outside? (not commands)) (throw (ex-info "Host commands are disabled." {})))
     (start! session {:id id :kind :command :label (command-line/text argv) :output log}
             (fn []
