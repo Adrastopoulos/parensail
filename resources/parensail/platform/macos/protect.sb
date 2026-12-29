@@ -7,5 +7,10 @@
 ; repositories of submodules and worktrees in it. The file system ignores case.
 (deny file-write* (regex #"/\.[gG][iI][tT]$"))
 (deny file-write* (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])(/[^/]*)?$"))
+; The name of a submodule can have slashes, so its repository can be at any depth.
+; There, only directories that a commit or a rebase needs can be made or moved.
+(deny file-write* (require-all (vnode-type DIRECTORY)
+      (regex #"/\.[gG][iI][tT]/[mM][oO][dD][uU][lL][eE][sS]/")
+      (require-not (regex #"/\.[gG][iI][tT]/[mM][oO][dD][uU][lL][eE][sS]/.+/(objects|refs|logs|lfs|sequencer|rebase-[^/]*)(/|$)"))))
 (deny file-write*
       (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]/.*/|[wW][oO][rR][kK][tT][rR][eE][eE][sS]/[^/]*/)?([cC][oO][nN][fF][iI][gG][^/]*|[hH][oO][oO][kK][sS]|[cC][oO][mM][mM][oO][nN][dD][iI][rR]|[gG][iI][tT][dD][iI][rR]|[rR][eE][mM][oO][tT][eE][sS]|[bB][rR][aA][nN][cC][hH][eE][sS])(/|$)"))

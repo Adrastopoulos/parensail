@@ -6,8 +6,7 @@
   (:import [java.io File]
            [java.lang ProcessHandle]
            [java.nio ByteBuffer ByteOrder]
-           [java.nio.file Files Path]
-           [java.nio.file.attribute FileAttribute PosixFilePermissions]))
+           [java.nio.file Files Path]))
 
 ;; System calls
 
@@ -52,31 +51,23 @@
   (delay (filter-bytes (filter-program (or (calls (System/getProperty "os.arch"))
                                            (throw (ex-info "Parensail runs only on x86-64 and ARM64 processors on Linux." {})))))))
 
-;; Files that a launch needs
+(defonce ^:private filter-file (atom nil))
 
-(defonce ^:private support (atom nil))
-
-(defn- support-files
-  "The filter, and a file that nobody can read. The system can clean its
-  temporary directory while this process runs."
+(defn- filter-path
+  "A file with the filter. The system can delete it while this process runs."
   []
-  (locking support
-    (when-not (and @support (every? #(.exists ^File %) (vals @support)))
-      (let [dir (.toFile (Files/createTempDirectory "parensail-sandbox" (make-array FileAttribute 0)))
-            files {:filter (io/file dir "filter") :hidden (io/file dir "hidden")}]
-        (io/copy @filter-content (:filter files))
-        (Files/createFile (.toPath ^File (:hidden files))
-                          (into-array FileAttribute [(PosixFilePermissions/asFileAttribute #{})]))
-        (run! #(.deleteOnExit ^File %) [dir (:filter files) (:hidden files)])
-        (reset! support files)))
-    (update-vals @support str)))
+  (locking filter-file
+    (when-not (some-> ^File @filter-file .exists)
+      (let [file (doto (File/createTempFile "parensail-filter" nil) .deleteOnExit)]
+        (io/copy @filter-content file)
+        (reset! filter-file file)))
+    (str @filter-file)))
 
 ;; File tree
 
 (defn- path-of ^Path [path] (Path/of path (make-array String 0)))
 (defn- below? [path directory] (.startsWith (path-of path) ^String directory))
 (defn- depth [path] (.getNameCount (path-of path)))
-(defn- directory? [path] (.isDirectory (io/file path)))
 (defn- exists? [path] (.exists (io/file path)))
 
 (defn- system-files
@@ -105,21 +96,19 @@
   (let [file (io/file path)] (and (.exists file) (= path (.getCanonicalPath file)))))
 
 (defn- shared-directory
-  "Mounts a directory in which files can be replaced. A mounted file cannot be
-  replaced, and one that does not exist cannot be mounted. So this mounts the
-  directory and hides what is not granted in it. A program can create any name
-  here, so nothing but grants of directories inside is mounted from it."
-  [hidden grants dir]
-  (concat (mount :write dir)
-          (mapcat (fn [name]
-                    (let [path (str dir "/" name)
-                          inside (filter #(and (not= path %) (below? % path)) (keys grants))]
-                      (cond (or (contains? grants path) (not (real? path))) nil
-                            (directory? path) (concat ["--tmpfs" path]
-                                                      (mapcat #(mount (grants %) %) inside)
-                                                      ["--remount-ro" path])
-                            :else ["--ro-bind" hidden path])))
-                  (sort (.list (io/file dir))))))
+  "Shows only the grants in a directory where a program can also replace files. A
+  mounted file cannot be replaced, and one that does not exist cannot be mounted.
+  So those files are links to a second mount of the whole directory, in which the
+  AppArmor profile refuses everything else."
+  [index grants replace dir]
+  (let [second (str "/parensail-shared/" index)
+        inside #(= dir (.getParent (io/file %)))
+        files (filter inside replace)]
+    (concat ["--tmpfs" dir]
+            (mapcat (fn [[path access]] (mount access path))
+                    (sort-by (comp depth key) (filter (fn [[path]] (and (below? path dir) (real? path) (not (some #{path} files)))) grants)))
+            (mapcat (fn [file] ["--symlink" (str second "/" (.getName (io/file file))) file]) files)
+            ["--remount-ro" dir "--bind" dir second])))
 
 (defn- protect
   "Mounts a directory in a writable one again as read-only. Nothing in the sandbox
@@ -136,21 +125,25 @@
 (defn- file-tree [{:keys [root read-only? scratch write replace read executables jdk protected]}]
   (let [writable (cond-> write scratch (conj scratch) (not read-only?) (conj root))
         in-writable? (fn [path] (some #(below? path %) writable))
-        shared (remove in-writable? (distinct (map #(.getParent (io/file %)) replace)))
-        grants (merge (zipmap (concat read executables [jdk root]) (repeat :read))
-                      (zipmap (concat writable replace) (repeat :write)))
-        {in-shared true plain false} (group-by (fn [[path]] (boolean (some #(below? path %) shared))) grants)]
-    (concat (mapcat (fn [[path access]]
-                      (when (and (real? path) (or (= :write access) (not (in-writable? path)))) (mount access path)))
-                    (sort-by (comp depth key) plain))
-            (mapcat #(shared-directory (:hidden (support-files)) (into {} in-shared) %) (filter real? shared))
+        shared (filter real? (remove in-writable? (distinct (map #(.getParent (io/file %)) replace))))
+        grants (merge (zipmap (concat read (filter #(.isFile (io/file %)) executables) [jdk root]) (repeat :read))
+                      (zipmap writable (repeat :write)))]
+    (concat (mapcat (fn [[path access]] (mount access path))
+                    (sort-by (comp depth key)
+                             (filter (fn [[path access]]
+                                       (and (real? path) (or (= :write access) (not (in-writable? path)))
+                                            (not-any? #(below? path %) shared)))
+                                     grants)))
+            (apply concat (map-indexed #(shared-directory %1 grants replace %2) shared))
             (mapcat #(protect writable %) protected))))
 
 ;; Launch
 
+(def ^:private profile "The name in the AppArmor file, with the number of its rules." "parensail-2")
+
 (defn- command [profile arguments argv]
   ;; Java cannot give a child an open file, and Bubblewrap reads its filter from one.
-  (concat ["/bin/sh" "-c" "exec 3< \"$0\" && exec \"$@\"" (:filter (support-files))
+  (concat ["/bin/sh" "-c" "exec 3< \"$0\" && exec \"$@\"" (filter-path)
            "/usr/bin/aa-exec" "-p" profile "--"
            "/usr/bin/bwrap" "--unshare-all" "--unshare-user" "--disable-userns" "--cap-drop" "ALL" "--new-session" "--seccomp" "3"]
           (system-files) arguments
@@ -165,7 +158,7 @@
   (when-not @ready?
     (let [problem (try
                     (let [proc (.start (doto (ProcessBuilder. ^java.util.List
-                                              (vec (command "parensail" [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"])))
+                                              (vec (command profile [] ["/bin/sh" "-c" "! mkdir /dev/.git 2> /dev/null"])))
                                          (.redirectErrorStream true)))
                           text (slurp (.getInputStream proc))]
                       (when-not (zero? (.waitFor proc))
@@ -178,7 +171,7 @@
 
 (defn- confined [{:keys [protect-git? cwd argv] :as limits}]
   (check!)
-  (command (if protect-git? "parensail" "parensail-cleanup") (concat (file-tree limits) ["--chdir" cwd]) argv))
+  (command (if protect-git? profile (str profile "-cleanup")) (concat (file-tree limits) ["--chdir" cwd]) argv))
 
 (defn- program
   "Bubblewrap starts the first process of the new namespace, and that one the program."

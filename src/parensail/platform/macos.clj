@@ -31,7 +31,7 @@
 (defn- confined [{:keys [root read-only? scratch write replace read executables jdk protected protect-git? pipe project-runtime? argv]}]
   (let [reads (numbered "READ" read)
         programs (numbered "PROGRAM" executables)
-        writes (numbered "WRITE" (concat write replace))
+        writes (numbered "WRITE" (concat write (mapcat (fn [file] [file (str file ".lock") (str file ".new")]) replace)))
         denials (numbered "GIT" protected)
         profile (str rules
                      (str/join (for [[name path] reads]

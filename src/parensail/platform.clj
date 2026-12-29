@@ -14,7 +14,8 @@
   :cwd              the directory to start in
   :scratch          a writable directory, or nil
   :write            more writable directories
-  :replace          files that can be written, created and replaced
+  :replace          files that a program can create and replace as Git does, through
+                    NAME.lock and NAME.new beside them
   :read             readable directories, with all that is in them, and files
   :executables      readable files, never directories
   :jdk              the Java installation, readable
