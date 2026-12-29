@@ -16,7 +16,8 @@
             [parensail.sessions :as sessions]
             [parensail.terminal :as term]
             [parensail.views :as views]
-            [parensail.workbench :as workbench]))
+            [parensail.workbench :as workbench])
+  (:import [java.time Duration]))
 
 (defonce ^{:doc "The running interface."} app (atom nil))
 
@@ -272,6 +273,9 @@
       nil)
     (case (:type event)
       :peer-message (interaction/enqueue! app "Message from another agent" :background #(client/receive! (:id event)))
+      :continue (do (term/note! (:ui app) "Continuing the task.")
+                    (interaction/enqueue! app "Continue" :background
+                                          #(client/continue! (some-> (:seconds event) Duration/ofSeconds))))
       :job-ready
       (do (refresh-files! app)
           ((:workspace! bench))

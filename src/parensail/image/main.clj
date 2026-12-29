@@ -10,6 +10,7 @@
             [parensail.link :as link]
             [parensail.transfer :as transfer])
   (:import [java.io OutputStream PrintStream]
+           [java.lang.management ManagementFactory ThreadMXBean]
            [java.util.concurrent LinkedBlockingQueue]))
 
 (def ^:private value-limit 16000)
@@ -90,22 +91,22 @@
   "Handles keys in order. Returns a function that tells whether that still works."
   [^LinkedBlockingQueue keys]
   (let [since (atom nil)
+        ^ThreadMXBean threads (ManagementFactory/getThreadMXBean)
         thread (Thread. ^Runnable
                 #(while true
                    ;; Wait first, then find the function: it can change meanwhile.
                    (let [text (.take keys)]
-                     (reset! since (System/nanoTime))
+                     (reset! since (.getCurrentThreadCpuTime threads))
                      (console/input! text)
                      (reset! since nil)))
                         "console-keys")]
     (doto thread (.setDaemon true) .start)
     (fn []
       ;; An editor that is busy with a command makes this thread wait, which is
-      ;; fine. A handler that computes for seconds is stuck.
+      ;; fine, and so does a busy computer. A handler that computes for seconds is stuck.
       (let [started @since]
         (and (.isAlive thread)
-             (not (and started (> (- (System/nanoTime) started) spin-nanos)
-                       (= Thread$State/RUNNABLE (.getState thread)))))))))
+             (not (and started (> (- (.getThreadCpuTime threads (.threadId thread)) started) spin-nanos))))))))
 
 (defn- compile-error [^Throwable e]
   ;; The compiler wraps the cause with a position in the submitted text.
@@ -151,6 +152,7 @@
                                               (catch clojure.lang.Compiler$CompilerException e (throw (compile-error e)))
                                               (catch clojure.lang.ExceptionInfo e (throw e))
                                               (catch Exception e (throw (ex-info (str/trim (str e)) {})))))
+                                 :pulse (fn [] true)
                                  :ping (fn [] (and (keys?) (console/alive?)))
                                  :turn (fn [params messages prompt] (turn @connection params messages prompt))}}))
     (reset! client/core @connection)

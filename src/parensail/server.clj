@@ -82,6 +82,42 @@
     (link/tell! link :event event)
     (when (= :notice (:type event)) (swap! unsent conj event))))
 
+;; Turns that outlive their interface
+
+(def ^:private continue-limit
+  "How often work goes on by itself without a complete turn. What brings the
+  interface down can be the work itself."
+  3)
+
+(defn- continue-lost!
+  "Goes on with a turn that ended because its interface crashed. Both the end of
+  the turn and the start of the next interface call this, in either order."
+  [{:keys [peer lost] :as server}]
+  (locking peer
+    (let [{:keys [link ready?]} @peer]
+      (when (and ready? (not (link/closed? link)))
+        (when-let [{:keys [end tries]} (first (reset-vals! lost nil))]
+          (let [seconds (when end (quot (- end (System/nanoTime)) 1000000000))]
+            (cond
+              (> tries continue-limit) (event! server {:type :notice :text "The interface restarted during this task. Use (continue) to go on."})
+              (or (nil? seconds) (pos? seconds)) (link/tell! link :event (cond-> {:type :continue} seconds (assoc :seconds seconds))))))))))
+
+(defn- lasting!
+  "Runs a turn for the interface. If that crashes meanwhile, the next one goes on."
+  [{:keys [peer lost tries] :as server} seconds run!]
+  (let [link (:link @peer)
+        fallen? #(boolean (and link (link/closed? link)))
+        end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))]
+    (try
+      (binding [session/*fallen?* fallen?] (run!))
+      (reset! tries 0)
+      nil
+      (catch Throwable e
+        (when (fallen?)
+          (reset! lost {:end end :tries (swap! tries inc)})
+          (continue-lost! server))
+        (throw e)))))
+
 ;; Consent
 
 (defn- confirm!
@@ -205,9 +241,10 @@
         op (fn [f] (fn [& args] (let [value (apply f args)] (push! server) value)))]
     (update-vals
      {:prompt (fn [text seconds]
-                (let [budget (when seconds (Duration/ofSeconds seconds))]
-                  (if budget (session/prompt! (session) text budget) ((:prompt! (session)) text))
-                  nil))
+                (lasting! server seconds
+                          #(if seconds
+                             (session/prompt! (session) text (Duration/ofSeconds seconds))
+                             ((:prompt! (session)) text))))
       :attach-files (fn [prompt] (session/attach-files (session) prompt))
       :evaluate (fn [code]
                   (when (= :ask (:mode @(:policy (session)))) (confirm! server (str "Evaluate in workspace:\n" code)))
@@ -288,7 +325,7 @@
       :jobs (fn [] (when-let [pool (:background (session))] (jobs/listing pool)))
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
-      :wake (fn [id] (session/wake! (session) id) nil)
+      :wake (fn [id] (lasting! server nil #(session/wake! (session) id)))
       :receive (fn [id] (session/receive! (session) id) nil)
       :live (fn [action] (live! server action))
       :copy (fn [text]
@@ -326,6 +363,8 @@
         [again?] (reset-vals! started true)]
     (link/call! link :start (assoc interface :inline? (:inline? glass) :colors (glass/colors glass) :draft @draft :attachments @labels :note note :again? again?)))
   (link/tell! link :size (glass/region glass))
+  (locking peer (swap! peer #(when % (assoc % :ready? true))))
+  (continue-lost! server)
   ;; An image may have stopped between a completion event and its queued turn.
   (when-let [pool (:background @(:current server))]
     (doseq [id (jobs/ready pool)] (link/tell! link :event {:type :job-ready :id id :wake? true})))
@@ -340,6 +379,7 @@
   [settings]
   (let [server (promise)
         peer (atom nil)
+        tries (atom 0)
         ;; Reading an image takes a moment. The keys after it must wait, but the
         ;; core's own keys must not.
         ^ExecutorService inputs (Executors/newSingleThreadExecutor (.factory (Thread/ofVirtual)))
@@ -357,10 +397,12 @@
                 :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
                 :on-reset #(glass/offer-recovery! (:glass @server) (image/modified? (:image @server)))
                 :on-recover (fn [choice]
+                              ;; The person may want to be rid of the work, too.
+                              (reset! tries continue-limit)
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:peer peer :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
+        base {:peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :confirmed (atom #{}) :draft (atom "")
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume]) :mouse? (:mouse settings))}

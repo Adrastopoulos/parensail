@@ -319,3 +319,33 @@
                   (is (= "Only text" (:content (last (get-in (second (prompts @all-requests)) [:body :messages])))))
                   (send! "(exit)\r")
                   (is (str/includes? (str (deref running 10000 nil)) "--resume")))))))))))
+
+(deftest work-goes-on-by-itself-after-the-interface-crashes
+  (with-files
+    (fn [_ settings]
+      (let [live (promise) open image/open
+            crash (fn [_]
+                    (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
+                    (Thread/sleep 2000))
+            replies (atom [(cells "(:state (job/start \"sleep 60\"))") crash (cells "(mapv :state (job/list))") (answer "Went on.")])]
+        (http/with-provider :openai-chat (repeat (by-request replies))
+          (fn [connection all-requests]
+            (with-open [term (LineDisciplineTerminal. "test" "xterm-256color" (ByteArrayOutputStream.) StandardCharsets/UTF_8)]
+              (.setSize term (Size. 100 30))
+              (let [current (promise)
+                    shown? (fn [text] #(some (fn [row] (str/includes? (str/replace row #"\033\[[0-9;]*m" "") text))
+                                             (get-in @(:state @current) [:frame :rows])))]
+                (with-redefs [glass/connect (fn [options]
+                                              (let [opened (assoc (glass/open term options) :close! (constantly nil))]
+                                                (deliver current opened)
+                                                opened))
+                              image/open (fn [& args] (let [opened (apply open args)] (deliver live opened) opened))]
+                  (let [running (future (server/run (assoc settings :connection connection)))]
+                    (is (some true? (repeatedly 5 (fn [] (await! #(and (realized? current) ((shown? "❯"))))))))
+                    (glass/typed! @current "Start it.\r")
+                    (is (some true? (repeatedly 5 #(await! (shown? "Went on.")))))
+                    (let [[_ _ continued listed] (map #(last (get-in % [:body :messages])) (prompts @all-requests))]
+                      (is (str/starts-with? (str (:content continued)) "Continue the interrupted task."))
+                      (is (str/includes? (str (:content listed)) "running") "the crash does not stop background work"))
+                    (glass/typed! @current "(exit)\r")
+                    (is (str/includes? (str (deref running 10000 nil)) "--resume"))))))))))))

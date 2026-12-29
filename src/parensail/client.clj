@@ -47,6 +47,16 @@
         ;; Show everything the turn reported before what follows it.
         (finally (link/settle! @core)))))
 
+(defn continue!
+  "Goes on with the turn that was interrupted."
+  [budget]
+  (let [{:keys [pending pending-images]} @(:state @current)]
+    (prompt! (cond
+               (seq pending-images) {:content pending :images pending-images}
+               pending pending
+               :else "Continue the interrupted task. Check current state first.")
+             budget)))
+
 (defn wake! [id] (try (call! :wake id) (finally (link/settle! @core))))
 (defn receive! [id] (try (call! :receive id) (finally (link/settle! @core))))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))
