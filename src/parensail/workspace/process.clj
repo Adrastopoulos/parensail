@@ -2,11 +2,11 @@
   "Lifetime of the REPL and commands started by this client. A JVM shutdown
   signal can bypass application finally blocks. Stop writers before cleanup."
   (:require [parensail.platform :as platform]
-            [parensail.security.sandbox :as sandbox])
+            [parensail.security.sandbox :as sandbox]
+            [parensail.workspace.scratch :as scratch])
   (:import [java.io IOException]
            [java.lang ProcessBuilder$Redirect ProcessHandle]
-           [java.nio.file Files LinkOption Path]
-           [java.nio.file.attribute FileAttribute]
+           [java.nio.file Files Path]
            [java.util.concurrent TimeUnit]
            [java.util.stream Stream]))
 
@@ -73,7 +73,8 @@
           shutdown (fn []
                      (let [{:keys [processes paths]} (locking live (first (reset-vals! live nil)))]
                        (run! stop! processes)
-                       (run! remove-scratch! paths)))]
+                       (run! remove-scratch! paths)
+                       (scratch/release!)))]
       (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable shutdown "parensail-cleanup"))
       live)))
 
@@ -92,10 +93,13 @@
   (stop! proc)
   (swap! @owned #(when % (update % :processes disj proc))))
 
+(defonce ^:private swept
+  (delay (Thread/startVirtualThread #(scratch/sweep! remove-scratch!))))
+
 (defn scratch! []
-  ;; Resolve before handing this path to a worker. It can later be a link.
-  (acquire! :paths #(str (.toRealPath (Files/createTempDirectory "parensail-cmd" (make-array FileAttribute 0))
-                                      (make-array LinkOption 0)))))
+  (let [path (acquire! :paths scratch/create!)]
+    @swept
+    path))
 
 (defn clean! [scratch]
   (when (contains? (:paths @@owned) scratch)
