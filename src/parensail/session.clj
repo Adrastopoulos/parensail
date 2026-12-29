@@ -3,6 +3,7 @@
   and :approve, and serialize turns; interrupt the calling thread to cancel."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.a2a :as a2a]
             [parensail.activity :as activity]
             [parensail.agent :as agent]
             [parensail.attachment :as attachment]
@@ -373,6 +374,21 @@
       (event! {:type :notice :text (str "Job " id " finished · (jobs \"" id "\")")})
       (prompt! session text))))
 
+(defn receive!
+  "Runs on the regular turn lane. Works on one message of another agent, whose
+  sender gets the final answer."
+  [{:keys [settings event! state] :as session} id]
+  (when-let [post (:post settings)]
+    (when-let [message (a2a/claim! post id)]
+      (event! {:type :notice :text (str "Message from " (if-let [from (:from message)] (str "chat " (subs from 0 8)) "another program")
+                                        " · " (clipped (:text message)))})
+      (try
+        (prompt! session (a2a/notification message))
+        (a2a/finish! post id :completed (:content (peek (:messages @state))))
+        (finally
+          ;; After an answer this changes nothing.
+          (a2a/finish! post id :failed "The turn ended without an answer."))))))
+
 (def ^:private worker-functions
   "Functions that a worker defines itself, without a request to the host."
   {"file/changes" {:usage "(file/changes) or (file/changes path) review this REPL’s helper writes"}
@@ -590,6 +606,7 @@
                          (not read-only?) (into (capabilities/operations broker))
                          navigation (into (code/operations navigation broker))
                          background (into (jobs/operations (assoc broker :background background :wake? #(some? (:running-effort @state)))))
+                         (and background (:post settings)) (into (a2a/operations (assoc broker :background background :wake? #(some? (:running-effort @state)))))
                          (not read-only?) (assoc "project/add-dir"
                                                  {:usage (str "(project/add-dir \"/absolute/path\") asks the user to let you also change files there,"
                                                               " such as a worktree of this repository.")

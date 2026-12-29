@@ -270,7 +270,9 @@
       :result ((:workspace! bench))
       :status (when (= "Thinking" (:text event)) ((:discover! bench)))
       nil)
-    (if (= :job-ready (:type event))
+    (case (:type event)
+      :peer-message (interaction/enqueue! app "Message from another agent" :background #(client/receive! (:id event)))
+      :job-ready
       (do (refresh-files! app)
           ((:workspace! bench))
           (if (:wake? event)

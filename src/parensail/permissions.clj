@@ -45,6 +45,7 @@
                         prefix (assoc :wide {:grant {:prefix prefix} :label (str (str/join " " prefix) " …")})))
     hook {:session {:grant {:hook hook} :label (str "the " hook " hook of this project")}}
     agent {:wide {:grant {:agents true} :label "agents"}}
+    (:peer action) {:session {:grant {:peer (:peer action)} :label "messages to this chat"}}
     search {:session {:grant action :label "this search"}
             :wide {:grant {:searches true} :label "web searches"}}
     add-dir (cond-> {:session {:grant action :label "this directory"}}
@@ -62,7 +63,7 @@
     (:agents grant) (contains? action :agent)
     (:searches grant) (contains? action :search)
     (:worktrees grant) (and (contains? action :add-dir) (:same-project? action))
-    (or (:mcp grant) (:hook grant)) (= grant (select-keys action (keys grant)))
+    (or (:mcp grant) (:hook grant) (:peer grant)) (= grant (select-keys action (keys grant)))
     :else (= grant action)))
 
 (defn- trusted

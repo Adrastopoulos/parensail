@@ -5,6 +5,7 @@
   operation that widens access or shows other data needs the person's key."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.a2a :as a2a]
             [parensail.activity :as activity]
             [parensail.attachment :as attachment]
             [parensail.code :as code]
@@ -151,6 +152,7 @@
     (let [opened (open! server (cond-> (assoc (dissoc (:settings old) :fork :source) :resume id)
                                  fork? (assoc :fork (:id old) :source ((:fork-snapshot old)))))]
       (reset! current opened)
+      (when-let [post (:post settings)] (a2a/address! post opened))
       (reset! labels {})
       ((:close! old))
       {:from (:id old) :id (:id opened)})))
@@ -167,6 +169,7 @@
     (let [moved (session/move! @current (assoc options :shown-workspace (:workspace options)))]
       (watch! server moved)
       (reset! current moved)
+      (when-let [post (:post (:settings server))] (a2a/address! post moved))
       (:workspace options))))
 
 (defn- resume-line [{:keys [id state store settings]}]
@@ -278,11 +281,15 @@
                    (reset! windows (into {} (keep (fn [{:keys [id context-window]}] (when context-window [id context-window]))) models))
                    models))
       :reloadable (fn [] (session/reloadable? (session)))
-      :cancel-work (fn [] ((:cancel-work! (session))) nil)
+      :cancel-work (fn []
+                     (when-let [post (:post settings)] (a2a/cancel! post "The user stopped the work of this chat."))
+                     ((:cancel-work! (session)))
+                     nil)
       :jobs (fn [] (when-let [pool (:background (session))] (jobs/listing pool)))
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [id] (session/wake! (session) id) nil)
+      :receive (fn [id] (session/receive! (session) id) nil)
       :live (fn [action] (live! server action))
       :copy (fn [text]
               (when (and (image/modified? (:image server)) (not (glass/recent-key? glass)))
@@ -322,6 +329,8 @@
   ;; An image may have stopped between a completion event and its queued turn.
   (when-let [pool (:background @(:current server))]
     (doseq [id (jobs/ready pool)] (link/tell! link :event {:type :job-ready :id id :wake? true})))
+  (when-let [post (:post (:settings server))]
+    (doseq [id (a2a/waiting post)] (link/tell! link :event {:type :peer-message :id id})))
   (run! #(event! server %) (first (reset-vals! (:unsent server) [])))
   (show-status! glass (image/status image)))
 
@@ -360,7 +369,7 @@
                                                     :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                                                     :memories :forget-memory :logins :login :logout
                                                     :candidates :git-status :directories :catalog :reloadable :cancel-work
-                                                    :jobs :job-result :stop-job :wake :live :copy :finish]]
+                                                    :jobs :job-result :stop-job :wake :receive :live :copy :finish]]
                                             [op (fn [& args] (apply (get (:operations @server) op) args))]))
                           :tells (tells base)
                           :start! (fn [link] (start-interface! @server @server link))
@@ -375,7 +384,9 @@
                           :on-fatal (fn [message] (deliver finished {:fatal message}))
                           :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
         app (assoc base :image live)
-        settings (assoc settings :image live :interactive? true :background? (not (:budget settings))
+        post (when-not (or (= :repl (:action settings)) (:read-only? settings) (:budget settings) (false? (:peers settings)))
+               (a2a/open settings #(event! base %)))
+        settings (assoc settings :post post :image live :interactive? true :background? (not (:budget settings))
                         :model-window #(or (config/context-window settings %) (get @(:windows base) %))
                         :staged (:staged base)
                         :controls #(controls @server)
@@ -386,6 +397,7 @@
     (deliver server app)
     (try
       (reset! (:current app) (open! app {}))
+      (when post (a2a/address! post @(:current app)))
       (glass/start! glass #(deliver finished :exit))
       (image/start! live)
       (let [outcome @finished
@@ -396,6 +408,7 @@
           :else (resume-line active)))
       (finally
         (reset! peer nil)
+        (when post ((:close! post)))
         (.shutdownNow inputs)
         ((:close! glass))
         (image/close! live)
