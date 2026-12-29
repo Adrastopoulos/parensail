@@ -17,6 +17,9 @@
        (literal "/private/etc/localtime") (literal "/dev/random")
        (literal "/dev/urandom") (subpath (param "JDK")))
 (allow file-read* file-write* (literal "/dev/null"))
+; Java lists its open descriptors here when it starts a process. Without the list it
+; closes every possible one, which takes 100 ms and more. A process sees only its own.
+(allow file-read* (literal "/dev/fd"))
 (allow file-read* (subpath (param "WORKSPACE")))
 (if (string=? (param "ACCESS") "write")
     (allow file-write* (subpath (param "WORKSPACE"))))

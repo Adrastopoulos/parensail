@@ -138,3 +138,10 @@
                            "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
             (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
           (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
+
+(deftest java-can-list-its-open-descriptors-so-that-a-command-starts-fast
+  ;; Without the list it closes a million possible ones before each command.
+  (with-directory
+    (fn [root]
+      (with-open [worker (repl/start root {})]
+        (is (= "true" (repl/evaluate worker "(pos? (count (.list (io/file \"/dev/fd\"))))")))))))
