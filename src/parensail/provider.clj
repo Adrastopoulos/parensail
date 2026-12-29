@@ -228,6 +228,15 @@
   [connection]
   (sort (keep :id (model-entries connection))))
 
+(defn newest-models
+  "The model IDs that the endpoint lists. If it tells their dates, the newest is first."
+  [connection]
+  (->> (model-entries connection)
+       (filter (comp string? :id))
+       (sort-by #(str (or (:created %) (:created_at %))) (comp - compare))
+       (map :id)
+       distinct))
+
 ;; Each field counts prompt and output together. max_tokens limits only the
 ;; output, and max_input_tokens only the prompt, so neither is a context window.
 (def ^:private context-window-paths

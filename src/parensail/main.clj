@@ -11,7 +11,9 @@
             [parensail.release :as release]
             [parensail.repl.host :as repl]
             [parensail.security.sandbox :as sandbox]
+            [parensail.runtime :as runtime]
             [parensail.server :as server]
+            [parensail.setup :as setup]
             [parensail.session.core :as session]
             [parensail.session.sessions :as sessions]
             [parensail.ui.terminal :as term]
@@ -58,6 +60,7 @@ cell and host permissions apply before it runs, as for any other action.
   --repl                Open a sandboxed Clojure REPL without a model
   --eval FORM           Evaluate one cell and exit
   --acp                 Serve an Agent Client Protocol client over stdio
+  --version             Show the version
   --config FILE         Read trusted EDN settings (default ~/.config/parensail/config.edn)
 
 Starting in your home directory or above opens a private scratch folder instead.
@@ -82,7 +85,8 @@ Example config.edn:
  :providers {:local {:protocol :openai-chat :base-url \"http://localhost:8000/v1\"}}
  :web true :commands true :agents true}
 
-A profile can set :api-key-env to the name of a credential variable.
+A profile can set :api-key-env to the name of a credential variable, or :api-key-file
+to a file beside config.edn that has only the key.
 Set :context-windows {\"model-id\" 128000} globally or per provider for models whose
 catalog omits the window. The terminal shows reported input, not an estimate.
 Set :prices {\"model-id\" {:input 3 :output 15 :cache-read 0.3}} in the same places, for a
@@ -194,6 +198,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
     (case arg
       nil opts
       ("--help" "-h") {:action :help}
+      "--version" {:action :version}
       ("--models" "--repl" "--sessions" "--acp")
       (do (when (:action opts) (throw (ex-info "Select one mode." {})))
           (recur (next args) (assoc opts :action (keyword (subs arg 2)))))
@@ -281,6 +286,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
             (and (:inline opts) (:mouse opts))
             (and no-history (= action :sessions)))
     (throw (ex-info "Incompatible options. See parensail --help." {})))
+  (when (and (terminal?) (not eval) (contains? #{nil :models} action) (setup/needed? (:config opts) #(System/getenv %)))
+    (setup/run! #(System/getenv %)))
   (when-not (or eval (#{:models :sessions} action)) (image/prepare!))
   (let [env #(System/getenv %)
         cwd (System/getProperty "parensail.workspace" ".")
@@ -340,6 +347,8 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
       (release/remember!)
       (cond
         (= :help (:action opts)) (println usage)
+        (= :version (:action opts)) (let [{:keys [version revision]} (runtime/info)]
+                                      (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")")))))
         (= :reload (run (if (seq restart)
                           (merge (dissoc opts :model :effort) (select-keys (edn/read-string restart) [:resume :directory :switched?]))
                           opts)))

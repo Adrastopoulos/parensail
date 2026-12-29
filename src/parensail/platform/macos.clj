@@ -81,8 +81,22 @@
      data.writeToFileAtomically(argv[0], true);
    }")
 
+(defn- placeholder?
+  "macOS has a file for each developer tool. Without the tools, it opens a window."
+  [path]
+  (and (str/starts-with? path "/usr/bin/") (nil? (developer-tools))))
+
+(defn- java-home []
+  (let [proc (.start (doto (ProcessBuilder. ^java.util.List ["/usr/libexec/java_home"])
+                       (.redirectError ProcessBuilder$Redirect/DISCARD)))
+        path (str/trim (slurp (.getInputStream proc)))]
+    (when (zero? (.waitFor proc)) path)))
+
 (def functions
-  {:confined confined
+  {:check! (constantly nil)
+   :placeholder? placeholder?
+   :java-home java-home
+   :confined confined
    :program (fn [^Process proc] (.toHandle proc))
    :inner-id (fn [^ProcessHandle child] (.pid child))
    :developer-tools developer-tools

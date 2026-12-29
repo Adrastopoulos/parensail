@@ -35,6 +35,21 @@
   [limits]
   ((:confined system) limits))
 
+(defn check!
+  "Throws an error that says what to do if the sandbox cannot work on this computer."
+  []
+  ((:check! system)))
+
+(defn placeholder?
+  "Whether a program is only a stand-in that offers to install the real one."
+  [path]
+  ((:placeholder? system) (str path)))
+
+(defn java-home
+  "The Java installation that the system names, or nil."
+  []
+  ((:java-home system)))
+
 (defn program
   "The process that :argv of confined became, also when the system starts others
   around it. nil while it starts."
