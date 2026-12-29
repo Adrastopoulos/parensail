@@ -53,9 +53,10 @@
   ((:developer-tools system)))
 
 (defn program-directories
-  "Where installed programs are, in the order of a search path."
-  []
-  (:program-directories system))
+  "Where installed programs are, in the order of a search path. developer is the
+  directory of the developer tools, or nil."
+  [developer]
+  ((:program-directories system) developer))
 
 (defn language-server-directories
   "Where a language server can be when the search path does not name it. The
