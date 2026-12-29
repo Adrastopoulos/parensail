@@ -174,12 +174,11 @@
                        {:type :command :args ["python3" "price.py"]} {:type :exit :exit 1 :out traceback}
                        {:type :result :text "{:exit 1}"}]]
           (event! event))
-        (is (re-find #"✓ Check prices  python3 price.py" (shown)) "the cell itself did not fail")
-        (is (re-find #"✗ python3 price.py +exit 1\n.*deep stack\n.*assert price == 179\n.*AssertionError" (shown)))
+        (is (re-find #"✓ Check prices  python3 price.py\n  · python3 price.py +exit 1\n" (shown)) "the cell dealt with the failure")
         (doseq [event [{:type :cell :code "(sh! \"check\")" :title "Check again"} {:type :status :text "Evaluating"}
                        {:type :result :text "…" :failed {:cause traceback :exit 2}}]]
           (event! event))
-        (is (re-find #"✗ Check again  AssertionError +exit 2\n" (shown)))))))
+        (is (re-find #"✗ Check again +exit 2\n(?: +deep stack\n)+ +assert price == 179\n.*AssertionError\n" (shown)))))))
 
 (deftest a-command-label-starts-with-the-command-and-not-with-the-directory-it-is-in-anyway
   (with-console

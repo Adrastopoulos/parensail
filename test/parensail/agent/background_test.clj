@@ -69,6 +69,32 @@
       (session/prompt! s "How much?")
       (is (= "42" (sent requests 5))))))
 
+(deftest a-step-whose-command-failed-is-not-shown-as-done
+  (let [events (atom [])]
+    (with-session {:event! #(swap! events conj %)}
+      [(cells {:title "Run ls command" :code "(sh \"ls /does-not-exist\")"}) (reply "There is no such folder.")]
+      (fn [{:keys [s]}]
+        (session/prompt! s "Run the shell command: ls /does-not-exist")
+        (let [{:keys [failed]} (first (filter #(= :result (:type %)) @events))]
+          (is (pos? (:exit failed)))
+          (is (str/includes? (:cause failed) "does-not-exist")))))))
+
+(deftest a-step-says-that-it-runs-until-its-end-says-how-it-went
+  (let [events (atom [])]
+    (with-session {:event! #(swap! events conj %)}
+      [(cells {:title "Run make check" :wait 250 :code "(let [r (sh \"until [ -e go ]; do sleep 0.05; done; echo tests; echo broken >&2; exit 2\")] (println (:out r)))"})
+       (reply "Waiting.") (reply "It failed.")]
+      (fn [{:keys [s open!]}]
+        (session/prompt! s "Check")
+        (let [{:keys [running failed]} (first (filter #(= :result (:type %)) @events))]
+          (is (= running (:id (first (jobs/listing (:background s))))))
+          (is (nil? failed))
+          (is (not-any? #(contains? % :failed) (:messages @(:state s))) "a resumed chat does not show it as done")
+          (open! "go")
+          (is (eventually #(some (comp #{:job-ready} :type) @events)))
+          (is (= {:label "Run make check" :state :failed :exit 2 :cause "broken"}
+                 (dissoc (:ended (first (filter #(= :job-ready (:type %)) @events))) :nanos))))))))
+
 (deftest an-end-during-a-turn-reaches-the-model-with-the-next-result
   (with-session {}
     [(cells {:wait 250 :code (str (until "go") " (println \"from the background\")")})

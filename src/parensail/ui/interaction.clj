@@ -54,18 +54,21 @@
 
 (defn- commit!
   "Moves a cell that ran, with what it did, into the conversation."
-  [{:keys [ui] :as events} {:keys [id title code blocks command commands started]} result failed stopped?]
+  [{:keys [ui] :as events} {:keys [id title code blocks command commands started]} result {:keys [failed stopped? running]}]
   (close-cell! events id)
   (let [changes (filter #(= :change (first %)) blocks)
         ;; One change needs no heading of its own.
-        single (when (and (= 1 (count changes)) (not stopped?) (not failed)) (second (first changes)))]
+        single (when (and (= 1 (count changes)) (not stopped?) (not failed) (not running)) (second (first changes)))]
     (show-pending! events)
-    (term/work! ui :step (views/step {:title title :code code :result result :failed (or failed false) :stopped? stopped? :change single
+    (term/work! ui :step (views/step {:title title :code code :result result :failed (or failed false) :stopped? stopped? :running running :change single
                                       :command (when command
                                                  (str command (when (> commands 1) (str "  +" (dec commands) " more"))))
                                       :note (when started (term/brief (- (term/clock ui) started)))}))
-    (doseq [[kind body] blocks]
-      (term/work! ui kind (cond-> body (and single (= kind :change)) (assoc :bare? true))))))
+    ;; A failed step shows its cause itself. In another step, the cell dealt with it.
+    (doseq [[kind body] blocks :when (not (and failed (= kind :failure)))]
+      (term/work! ui kind (cond-> body
+                            (and single (= kind :change)) (assoc :bare? true)
+                            (= kind :failure) (assoc :handled? (not (or stopped? running))))))))
 
 (defn- command-text
   "A command as the person reads it: without a change to the directory where it
@@ -129,7 +132,7 @@
       :result (let [{:keys [code running?] :as cell} (running-cell events id)]
                 (when (and running? (not error?)) (swap! cells remember {:code code :result text}))
                 (cond
-                  (and compact? cell) (commit! events cell text failed (or error? (not running?)))
+                  (and compact? cell) (commit! events cell text {:failed failed :stopped? (or error? (not running?)) :running (:running event)})
                   (and full? (not error?)) (term/message! ui (str "→  " text)))
                 (close-cell! events id)
                 (when-not error? (term/images! ui {:images (:images event)})))
@@ -137,6 +140,8 @@
                                    (:search action) (str "Searching " (:provider action))
                                    (:mcp action) "MCP" (:login action) "Waiting for the sign-in" (:GET action) "Fetching" :else "Working"))
       :notice (term/note! ui text)
+      :job-ready (when-let [{:keys [nanos] :as ended} (:ended event)]
+                   (term/work! ui :step (views/ended (assoc ended :note (term/brief nanos)))))
       ;; The cut-off reply stays on the screen, so tell why it appears again.
       :retry (do (when (:shown? event) (term/note! ui text))
                  (term/status! ui text))
@@ -333,7 +338,7 @@
           (finish! app)
           ;; An image or a link that stops can lose the result of a cell.
           (doseq [cell @open]
-            (when (= "compact" @trace) (commit! app cell "Interrupted" nil true)))
+            (when (= "compact" @trace) (commit! app cell "Interrupted" {:stopped? true})))
           (vreset! open [])
           (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
           ;; Esc after the work is done only skips the summary.

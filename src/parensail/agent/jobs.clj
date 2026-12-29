@@ -189,7 +189,7 @@
 
 (defn end!
   "Ends an entry once, with :state :finished, :failed or :stopped and what else
-  there is: :exit, :out or :errors. The model hears of it unless quiet?."
+  there is: :exit, :out, :errors, or the :cause of a failure. The model hears of it unless quiet?."
   ([jobs id result] (end! jobs id result false))
   ([jobs id result quiet?]
    (when-let [entry (locking jobs
@@ -201,8 +201,11 @@
                             (signal! jobs)
                             final))))]
      (when-let [event! (:event! @jobs)]
-       (event! {:type :job-ready :id id :wake? (not quiet?)
-                :text (str (headline entry) " · (jobs \"" id "\")")}))
+       (event! (cond-> {:type :job-ready :id id :wake? (not quiet?)}
+                 ;; An agent tells of its end itself.
+                 (not= :agent (:kind entry))
+                 (assoc :ended (assoc (select-keys entry [:label :state :exit]) :nanos (- (:ended entry) (:started entry))
+                                      :cause (or (:cause entry) (:errors entry)))))))
      entry)))
 
 (defn wait!
@@ -229,6 +232,7 @@
                              (reset! outcome (try {:value (work)} (catch Throwable e {:error e})))
                              (signal! jobs)))
         stop! (fn [] (.interrupt thread) (.join thread))
+        started (System/nanoTime)
         left (when ms (timer ms))
         remaining (fn [] (when left (when-let [held (paused)] (+ (left) held))))]
     (.start thread)
@@ -236,7 +240,7 @@
       (wait-for! jobs #(or @outcome (pressing? jobs)) remaining)
       (catch InterruptedException e (stop!) (throw e)))
     (or @outcome
-        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :away! :ending) (assoc :stop! stop!))))]
+        (let [id (:id (add! jobs (-> entry (dissoc :ms :paused :away! :ending) (assoc :stop! stop! :started started))))]
           (away!)
           (Thread/startVirtualThread (fn [] (.join thread) (end! jobs id (ending @outcome))))
           nil))))
