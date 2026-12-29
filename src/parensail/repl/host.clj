@@ -119,7 +119,7 @@
         right (str "Usage: " usage (when example (str "\nExample: " example)))]
     (try
       (when-not (and invoke (vector? args))
-        (throw (ex-info "Unavailable host operation." {})))
+        (throw (ex-info (str (pr-str op) " does not exist here, or not any more. (help) lists the functions.") {})))
       ["ok" (apply invoke args)]
       (catch clojure.lang.ExceptionInfo e ["error" (cond-> (ex-message e) (:argument (ex-data e)) (str "\n" right))])
       (catch clojure.lang.ArityException _ ["error" right])
