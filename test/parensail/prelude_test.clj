@@ -19,10 +19,14 @@
           (let [opts {:init "(spit \"loads\" \"x\" :append true) (defn zoom [v] (* 2 v))"
                       :model "a" :connection connection :workspace project :state-dir (io/file root "state")
                       :event! identity :save? true :interactive? true}
-                s (session/open-session opts)]
+                s (session/open-session opts)
+                _ (session/warm! s)
+                early @(:process @(:spare s))]
             (try
+              (Thread/sleep 1000)
               (is (not (.exists mark)))
               (session/prompt! s "Use the configured functions.")
+              (is (identical? early @(:worker s)))
               (is (str/includes? (get-in @requests [0 :body :messages 0 :content]) "zoom"))
               (is (= "42" (session/evaluate! s "(zoom 21)")))
               (session/prompt! s "Another question")
@@ -35,6 +39,18 @@
                 (is (= "xx" (slurp mark)))
                 (finally ((:close! resume))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest a-path-that-is-allowed-after-the-repl-started-can-be-read-in-the-first-cell
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "early" (make-array FileAttribute 0))))
+        file (io/file root "notes")
+        s (session/open-session {:workspace (doto (io/file root "workspace") .mkdir) :event! identity})]
+    (try
+      (spit file "seen")
+      (session/warm! s)
+      (session/add-read! s (str file))
+      (is (= "\"seen\"" (session/evaluate! s (str "(slurp " (pr-str (str file)) ")"))))
+      (finally ((:close! s))
+               (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest a-cold-script-can-use-its-helpers-in-the-first-cell
   (let [answer (http/sse {:choices [{:delta {:content "OK"} :finish_reason "stop"}]} "[DONE]")

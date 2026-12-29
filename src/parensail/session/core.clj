@@ -86,15 +86,53 @@
   (when-let [^Closeable process (first (reset-vals! worker nil))]
     (.close process)))
 
-(defn- worker! [{:keys [settings worker operations state paths dirs attach!]}]
+(defn- start-worker
+  "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
+  [{:keys [settings operations attach!]} {:keys [paths dirs]}]
+  (let [{:keys [workspace read-only? executables git home]} settings]
+    (repl/start workspace {:operations operations :read-paths paths :event! (:event! settings)
+                           :read-only? read-only? :executables executables :git git :home home :dirs dirs
+                           :image! #(attach! (media/prepare %))})))
+
+(defn- mounts [{:keys [paths dirs]}]
+  {:paths @paths :dirs @dirs})
+
+(defn warm!
+  "Starts the REPL process now, so that the first cell does not wait for it. The
+  prelude does not run before that cell."
+  [{:keys [worker spare] :as session}]
+  (locking worker
+    (when-not (or @worker @spare)
+      (let [mounts (mounts session)]
+        (reset! spare {:mounts mounts :process (future (start-worker session mounts))})))))
+
+(defn- started!
+  "Takes what warm! started, or nil if there is nothing or its start failed."
+  [spare]
+  (when-let [{:keys [process] :as started} @spare]
+    ;; An interrupt of this wait leaves the process for the next call.
+    (let [process (try @process (catch java.util.concurrent.ExecutionException _))]
+      (reset! spare nil)
+      (when process (assoc started :process process)))))
+
+(defn- drop-spare! [spare]
+  (when-let [{:keys [^Closeable process]} (started! spare)]
+    (.close process)))
+
+(defn- take-spare!
+  "The process that warm! started, unless its sandbox is out of date."
+  [{:keys [spare] :as session}]
+  (if (= (mounts session) (:mounts @spare))
+    (:process (started! spare))
+    (drop-spare! spare)))
+
+(defn- worker! [{:keys [settings worker state] :as session}]
   (or @worker
       ;; The agent and the person can both be the first to need it.
       (locking worker
         (or @worker
-            (let [{:keys [workspace read-only? init executables git home]} settings
-                  process (repl/start workspace {:operations operations :read-paths @paths :event! (:event! settings)
-                                                 :read-only? read-only? :executables executables :git git :home home :dirs @dirs
-                                                 :image! #(attach! (media/prepare %))})]
+            (let [{:keys [read-only? init]} settings
+                  process (or (take-spare! session) (start-worker session (mounts session)))]
               (try
                 (when (and (not read-only?) init)
                   (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
@@ -249,18 +287,11 @@
 
 (declare functions)
 
-(defn- run-turn! [{:keys [settings worker] :as session} params messages prompt]
+(defn- run-turn! [{:keys [settings] :as session} params messages prompt]
   ;; The same loop runs in the live image, or in this process for a client
   ;; that has none.
-  (let [live (:image settings)
-        ;; In a one-shot client neither JVM is warm. Load the trusted prelude
-        ;; on its usual serial lane while the independent live image boots.
-        startup (when (and live (:prompt settings) (:init settings) (not (:read-only? settings)) (not @worker))
-                  (future (image/start! live)))
-        params (assoc params :helpers (helpers! session))]
-    (when startup
-      (try @startup (catch java.util.concurrent.ExecutionException e (throw (ex-cause e)))))
-    (if live
+  (let [params (assoc params :helpers (helpers! session))]
+    (if-let [live (:image settings)]
       (image/run-turn! live params messages prompt)
       (agent/run params messages prompt))))
 
@@ -532,6 +563,9 @@
         clients (or (:clients kept) (mcp/open-session (web/servers (:web settings) mcp) {:settings settings :event! event!}))
         sources (or (:web-results kept) (atom []))
         worker (or (:worker kept) (atom nil))
+        ;; The operations of a process that has not run anything are those of the old session.
+        _ (some-> (:spare kept) drop-spare!)
+        spare (atom nil)
         ;; A finished report remains when the session moves to another directory.
         jobs (or (:jobs kept) (atom (into {} (filter #(realized? (:job (val %)))) (some-> (:jobs previous) deref))))
         background (if kept (:background kept) (when (and (:background? settings) (not read-only?)) (jobs/open)))
@@ -565,6 +599,7 @@
                  (each! #(delegate/cancel! jobs)
                         #(when background (jobs/cancel! background true))
                         #(stop-worker! worker)
+                        #(drop-spare! spare)
                         #(delegate/settle! (:workspace settings) jobs event!)
                         #(when navigation (code/close! navigation))
                         #(when memory
@@ -647,7 +682,7 @@
             session {:id id :ledger ledger :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom nil))
                      :owns-store? owns-store?
-                     :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker
+                     :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
                      :jobs jobs :background background :cancel-work! cancel-work! :navigation navigation
                      :aside (when connection (partial delegate/aside (assoc broker :operations-in inspect-in)))
                      :operations operations :event! event! :authorize! authorize! :denied? denied?

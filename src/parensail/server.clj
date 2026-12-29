@@ -151,6 +151,7 @@
 (defn- open! [{:keys [settings] :as server} options]
   (let [opened (session/open-session (merge settings options))]
     (watch! server opened)
+    (session/warm! opened)
     opened))
 
 (defn- pasted-images [readings]
@@ -206,6 +207,7 @@
     (confirm! server (str "Change the working directory to " (pr-str (:workspace options)) "?"))
     (let [moved (session/move! @current (assoc options :shown-workspace (:workspace options)))]
       (watch! server moved)
+      (session/warm! moved)
       (reset! current moved)
       (when-let [post (:post (:settings server))] (a2a/address! post moved))
       (:workspace options))))
