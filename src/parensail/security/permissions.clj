@@ -13,19 +13,25 @@
     "make" "just" "task" "npm" "pnpm" "yarn" "cargo" "go" "gradle" "mvn" "docker" "podman" "uv" "pip" "pip3" "poetry" "tox"
     "curl" "wget" "rm" "mv" "cp" "dd" "chmod" "chown" "kill" "launchctl" "security" "open"})
 
+(def ^:private far-reaching
+  "Subcommands that reach further than their name says, whatever the program is: they
+  take any request or command, or change who may do what."
+  #{"api" "auth" "login" "token" "secret" "secrets" "config" "configure" "alias" "extension" "plugin" "exec" "eval" "shell" "ssh"})
+
 (defn command-prefix
-  "The program and subcommand that a person can allow with any later arguments,
-  such as [\"gh\" \"pr\" \"create\"]. Nil when no prefix would be a limit."
+  "The program with its subcommand that a person can allow with other options and
+  values, such as [\"git\" \"commit\"]. Nobody knows here whether the second word of a
+  program is a value or a part of the subcommand, so it counts when there is one.
+  Nil when no prefix would be a limit."
   [[program & args]]
-  (let [words (take-while #(re-matches #"[a-z][a-z0-9-]*" %) args)
-        size (if (#{"gh" "gcloud" "aws" "kubectl" "linear"} program) 2 1)]
+  (let [words (take 2 (take-while #(re-matches #"[a-z][a-z0-9-]*" %) args))]
     (when (and (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" program)
                (not (open-ended program))
-               (= size (count (take size words)))
-               ;; These reach further than their name says. git/push asks about what matters in a push.
-               (not (and (= "git" program) (#{"push" "config" "remote" "submodule" "filter-branch"} (first words))))
-               (not (and (= "gh" program) (#{"api" "auth" "alias" "extension" "secret"} (first words)))))
-      (into [program] (take size words)))))
+               (seq words)
+               (not-any? far-reaching words)
+               ;; git/push asks about what matters in a push.
+               (not (and (= "git" program) (#{"push" "remote" "submodule" "filter-branch"} (first words)))))
+      (into [program] words))))
 
 (defn- address [url]
   (second (re-find #"^(https?://[^/?#]+)" url)))
@@ -58,7 +64,8 @@
   "Grants hold for one session's directory, which starts again with none when it moves."
   [{:keys [prefix] :as grant} {:keys [outside-sandbox GET] :as action}]
   (cond
-    prefix (and outside-sandbox (= prefix (take (count prefix) outside-sandbox)))
+    ;; Not only the same start: ["tool" "image"] does not allow "tool image delete".
+    prefix (and outside-sandbox (= prefix (command-prefix outside-sandbox)))
     (:address grant) (and GET (= (:address grant) (address GET)))
     (:agents grant) (contains? action :agent)
     (:searches grant) (contains? action :search)
