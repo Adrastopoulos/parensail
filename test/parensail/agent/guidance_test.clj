@@ -134,6 +134,54 @@
         (link! workspace ".agents/skills" outside)
         (is (= {} (:skills (discover workspace config))))))))
 
+(deftest project-guidance-and-rules-can-link-to-a-markdown-file-of-the-project
+  (with-dirs
+    (fn [workspace config]
+      (let [outside (io/file (.getParentFile workspace) "outside")]
+        (write! outside "private.md" "private text")
+        (write! workspace "docs/guide.md" "guide convention")
+        (write! workspace "docs/principles.md" "---\nalwaysApply: true\n---\nprinciple convention")
+        (write! workspace "secret.env" "private text")
+        (link! workspace "AGENTS.md" "docs/guide.md")
+        (link! workspace "src/AGENTS.md" "../docs/guide.md")
+        (link! workspace ".agents/rules/main.md" "../../docs/principles.md")
+        (link! workspace "linked-dir" outside)
+        (doseq [[id target] {"climbs" "../../../outside/private.md"
+                             "absolute" (.getCanonicalPath (io/file outside "private.md"))
+                             "through-dir" "../../linked-dir/private.md"
+                             "through-link" "climbs.md"
+                             "other-type" "../../secret.env"
+                             "itself" "itself.md"
+                             "missing" "../../docs/none.md"}]
+          (link! workspace (str ".agents/rules/" id ".md") target))
+        (let [{:keys [instructions rules sources] :as found} (discover workspace config)]
+          (is (re-find #"(?s)guide convention.*principle convention" instructions))
+          (is (= ["main"] (keys rules)))
+          (is (= 7 (count (filter #(str/includes? % "not a regular file") sources))))
+          (is (str/includes? (invoke found "project/instructions" "src") "guide convention"))
+          (is (not (str/includes? (pr-str found) "private text"))))))))
+
+(deftest a-link-that-changes-during-a-read-never-leads-out-of-the-project
+  (with-dirs
+    (fn [workspace config]
+      (let [outside (io/file (.getParentFile workspace) "outside")
+            docs (io/file workspace "docs")
+            parked (io/file workspace "parked")
+            done? (atom false)]
+        (write! outside "guide.md" "private text")
+        (write! workspace "docs/guide.md" "guide convention")
+        (link! workspace "AGENTS.md" "docs/guide.md")
+        (let [swapping (future
+                         (while (not @done?)
+                           (.renameTo docs parked)
+                           (link! workspace "docs" outside)
+                           (io/delete-file docs)
+                           (.renameTo parked docs)))]
+          (try
+            (dotimes [_ 500]
+              (is (not (str/includes? (:instructions (discover workspace config)) "private text"))))
+            (finally (reset! done? true) @swapping)))))))
+
 (deftest oversize-guidance-is-reported-instead-of-loaded
   (with-dirs
     (fn [workspace config]

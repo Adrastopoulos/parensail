@@ -2,8 +2,9 @@
   "Reads guidance files. The worker can rename any workspace subdirectory between
   a check and an open. So descend relative to open descriptors, and never
   re-resolve a checked path."
-  (:require [clojure.java.io :as io])
-  (:import [java.io IOException]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str])
+  (:import [java.io File IOException]
            [java.nio.channels Channels]
            [java.nio.charset StandardCharsets]
            [java.nio.file Files InvalidPathException LinkOption SecureDirectoryStream]
@@ -52,6 +53,29 @@
                     (if (> (alength bytes) file-limit)
                       {:skipped "over 64 KiB"}
                       {:text (String. bytes StandardCharsets/UTF_8)})))))
+
+(defn- link-target
+  "Where a link to a Markdown file leads, as the directories and the name below root.
+  Nil for any other file, and for a target outside root."
+  [root dirs filename]
+  (try
+    (let [root (.normalize (.toAbsolutePath (.toPath (io/file root))))
+          link (.toPath ^File (apply io/file (str root) (concat dirs [filename])))
+          target (.normalize (.resolveSibling link (Files/readSymbolicLink link)))]
+      (when (and (.startsWith target root) (str/ends-with? (str target) ".md"))
+        (let [parts (mapv str (.relativize root target))]
+          [(pop parts) (peek parts)])))
+    (catch IOException _ nil)
+    (catch InvalidPathException _ nil)))
+
+(defn read-linked
+  "Like read-file, but a link to a Markdown file below root gives the text of its target.
+  The worker can change the link meanwhile. So the target only names a new descent
+  from root, which follows no links and cannot leave root."
+  [root dirs filename]
+  (or (when-let [[dirs filename] (link-target root dirs filename)]
+        (read-file root dirs filename))
+      (read-file root dirs filename)))
 
 (defn text-prefix
   "A bounded UTF-8 preview. Reject malformed files and NULs; a multibyte

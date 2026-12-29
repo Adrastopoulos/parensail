@@ -28,12 +28,14 @@
       patterns (assoc :patterns patterns))))
 
 (defn scan
-  "The rules in one directory by ID. Only trusted rules can hold a cell."
+  "The rules in one directory by ID. Only trusted rules can hold a cell. Only the
+  rules of a project can be links, to files of that project."
   [trusted? root dirs names]
-  (let [[names more] (split-at rule-limit (sort names))
+  (let [read! (if trusted? files/read-file files/read-linked)
+        [names more] (split-at rule-limit (sort names))
         found (for [file names
                     :let [id (second (re-matches filename file))
-                          {:keys [text skipped]} (files/read-file root dirs file)]
+                          {:keys [text skipped]} (read! root dirs file)]
                     :when (or text skipped)]
                 [id (if skipped
                       {:skipped skipped}
