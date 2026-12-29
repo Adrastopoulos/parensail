@@ -3,8 +3,9 @@
 ; objects, refs and the index. But Git on the host also runs commands that its
 ; metadata names: hooks, configuration, and the files that point to another
 ; repository's configuration. Protect those in every repository, and .git
-; itself, so that no other directory can take its place. The file system
-; ignores case.
+; itself, so that no other directory can take its place. The same holds for the
+; repositories of submodules and worktrees in it. The file system ignores case.
 (deny file-write* (regex #"/\.[gG][iI][tT]$"))
+(deny file-write* (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])(/[^/]*)?$"))
 (deny file-write*
       (regex #"/\.[gG][iI][tT]/([mM][oO][dD][uU][lL][eE][sS]/.*/|[wW][oO][rR][kK][tT][rR][eE][eE][sS]/[^/]*/)?([cC][oO][nN][fF][iI][gG][^/]*|[hH][oO][oO][kK][sS]|[cC][oO][mM][mM][oO][nN][dD][iI][rR]|[gG][iI][tT][dD][iI][rR]|[rR][eE][mM][oO][tT][eE][sS]|[bB][rR][aA][nN][cC][hH][eE][sS])(/|$)"))
