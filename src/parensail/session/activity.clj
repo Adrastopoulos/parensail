@@ -6,8 +6,9 @@
 (def ^:private fields
   (concat (keys counters) (vals counters) [:reports :input :output :cache-read :cache-write :cache-write-long :cost :priced]))
 
-(defn totals [activity]
-  (into {} (for [k fields, :let [n (get activity k)] :when (nat-int? n)] [k n])))
+(defn totals [{:keys [helpers] :as activity}]
+  (cond-> (into {} (for [k fields, :let [n (get activity k)] :when (nat-int? n)] [k n]))
+    (map? helpers) (assoc :helpers (totals helpers))))
 
 (defn- settle [{:keys [since phase usage] :as activity} now]
   ;; Streaming counters are cumulative snapshots within one request, not
@@ -21,10 +22,19 @@
 (defn snapshot [meter]
   (totals (settle @meter (System/nanoTime))))
 
-(defn add!
-  "Counts a request that ran beside the work of the session. Nobody waited for it."
-  [meter usage]
-  (swap! meter (partial merge-with +) (assoc usage :requests 1 :reports 1)))
+(defn beside
+  "A :complete function for requests that run beside the work of the session, so their
+  time does not count. complete-with makes it from an :observe function. path tells
+  where in the meter their tokens go: [:helpers] for the agents that helped."
+  [meter path complete-with]
+  (let [usage (volatile! nil)
+        complete (complete-with #(when (= :usage (:type %)) (vreset! usage (dissoc % :type))))
+        add (fn [totals] (merge-with + totals (assoc @usage :requests 1 :reports 1)))]
+    (fn [tool messages]
+      (vreset! usage nil)
+      (try (complete tool messages)
+           (finally (when (and meter @usage)
+                      (swap! meter #(if (seq path) (update-in % path add) (add %)))))))))
 
 (defn- switch
   "Applies f to the operations that run, of which the last one gets the time."

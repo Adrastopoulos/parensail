@@ -412,9 +412,9 @@
   (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
        ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
 
-(defn- shortened [{:keys [through summary]}]
+(defn- shortened [{:keys [through summary refused?]}]
   {:type :notice
-   :text (str "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
+   :text (str (when refused? "The provider refused the request as too long, so I sent a shorter one. ") "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
 
 (defn- keep-facts!
   "Keeps how the requests of this chat start, together with the messages that followed.
@@ -450,7 +450,6 @@
         heard? (volatile! false)
         request {:connection (:connection settings) :model model :effort effort
                  :long-cache? (not (:prompt settings)) :emit (constantly nil)}
-        spent (volatile! nil)
         params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))
@@ -477,11 +476,7 @@
                                                            :emit (fn [text]
                                                                    (some-> @(:request session) ^StringBuilder (:text) (.append ^String text))
                                                                    (event! {:type :delta :text text})))))
-                      :summarize (let [write (complete (assoc request :observe #(when (= :usage (:type %)) (vreset! spent (dissoc % :type)))))]
-                                   (fn [tool messages]
-                                     (let [notes (write tool messages)]
-                                       (some->> @spent (activity/add! (:meter session)))
-                                       notes)))
+                      :summarize (activity/beside (:meter session) [] #(complete (assoc request :observe %)))
                       :checkpoint! (fn [all]
                                      (keep-facts! session @facts)
                                      ;; The first save has the prompt that told of a fresh REPL, and comes
@@ -793,7 +788,7 @@
                                 (:push action) (policy/command! command-policy (:workspace settings)
                                                                 (cond-> ["git" "push" (:remote action) (:push action)]
                                                                   (:rewrite? action) (conj "--force-with-lease"))))))
-            broker (assoc settings :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
+            broker (assoc settings :meter meter :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
                           :background background :wakes? wakes? :wake? #(some? (:running-effort @state))
                           :open-log! (fn [] (let [log (output/open (jobs/new-id))]
                                               (some-> *cell* :command (reset! log))
