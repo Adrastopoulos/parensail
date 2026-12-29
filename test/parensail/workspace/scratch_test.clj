@@ -31,6 +31,10 @@
       (.destroyForcibly proc)
       (.waitFor proc)
       (sweep!)
-      (is (not (.exists (.getParentFile (io/file dir)))))
+      ;; Another process that is deleting the same directory can need a moment more.
+      (is (loop [tries 250]
+            (cond (not (.exists (.getParentFile (io/file dir)))) true
+                  (zero? tries) false
+                  :else (do (Thread/sleep 20) (recur (dec tries))))))
       (is (Files/exists outside (make-array java.nio.file.LinkOption 0)))
       (finally (.destroyForcibly proc) (Files/deleteIfExists outside)))))
