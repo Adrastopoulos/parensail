@@ -1,8 +1,8 @@
 (ns parensail.commands.models.effort
   (:require [clojure.string :as str]
-            [parensail.client :as client]
+            [parensail.ui.client :as client]
             [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (defn- levels
   "The levels that a model accepts, or the usual ones if its endpoint does not say."

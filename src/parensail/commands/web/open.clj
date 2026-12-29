@@ -1,5 +1,5 @@
 (ns parensail.commands.web.open
-  (:require [parensail.terminal :as term]))
+  (:require [parensail.ui.terminal :as term]))
 
 (def command
   {:args "n|\"url\" [offset]" :required? true :help "Read a search result or a URL with approval, or continue a saved page"

@@ -1,11 +1,11 @@
 (ns parensail.repl.host
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment]
-            [parensail.home :as home]
-            [parensail.process :as process]
+            [parensail.session.attachment :as attachment]
+            [parensail.workspace.home :as home]
+            [parensail.workspace.process :as process]
             [parensail.repl.wire :as wire]
-            [parensail.sandbox :as sandbox])
+            [parensail.security.sandbox :as sandbox])
   (:import [java.io ByteArrayOutputStream Closeable DataInputStream DataOutputStream IOException]
            [java.util Base64]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]))

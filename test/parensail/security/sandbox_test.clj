@@ -1,0 +1,147 @@
+(ns parensail.security.sandbox-test
+  (:require [clojure.java.io :as io]
+            [clojure.java.shell :refer [sh]]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is]]
+            [parensail.repl.host :as repl]
+            [parensail.security.sandbox :as sandbox])
+  (:import [java.nio.file Files LinkOption Path]
+           [java.nio.file.attribute FileAttribute]))
+
+(defn- link! [link target]
+  (Files/createSymbolicLink (.toPath (io/file link)) (.toPath (io/file target)) (make-array FileAttribute 0)))
+
+(defn- with-directory [f]
+  (let [root (.toRealPath (Files/createTempDirectory "sandbox" (make-array FileAttribute 0))
+                          (make-array LinkOption 0))]
+    (try (f (.toFile root))
+         (finally
+           (with-open [paths (Files/walk root (make-array java.nio.file.FileVisitOption 0))]
+             (run! #(Files/delete ^Path %) (reverse (iterator-seq (.iterator paths)))))))))
+
+(defn- git! [dir & args]
+  (let [{:keys [exit out err]}
+        (apply sh (concat ["git" "-c" "user.name=Test" "-c" "user.email=test@example.org"
+                           "-c" "commit.gpgsign=false" "-c" "core.hooksPath=/dev/null"]
+                          args [:dir dir]))]
+    (when-not (zero? exit) (throw (ex-info err {})))
+    out))
+
+(defn- repository! [dir]
+  (.mkdirs dir)
+  (git! dir "init" "-q" "-b" "main")
+  (spit (io/file dir "file") "one\n")
+  (git! dir "add" "file")
+  (git! dir "commit" "-q" "-m" "First change")
+  dir)
+
+(defn- denied? [result] (some? (:failed result)))
+
+(deftest chosen-external-paths-are-readable-but-not-writable-or-a-way-to-other-files
+  (with-directory
+    (fn [root]
+      (let [workspace (io/file root "project")
+            docs (io/file root "docs")
+            note (io/file root "note")
+            private (io/file root "private")]
+        (.mkdirs workspace)
+        (.mkdirs docs)
+        (spit (io/file docs "guide") "guide")
+        (spit note "note")
+        (spit private "private")
+        (link! (io/file docs "escape") private)
+        (link! (io/file workspace "docs") docs)
+        (with-open [worker (repl/start workspace {:read-paths [(sandbox/read-path workspace "docs")
+                                                               (sandbox/read-path workspace "../note")]})]
+          (let [cell #(repl/evaluate worker %)]
+            (is (= "[\"guide\" \"guide\" \"note\"]"
+                   (cell "(mapv slurp [\"docs/guide\" \"../docs/guide\" \"../note\"])")))
+            (is (denied? (cell "(slurp \"docs/escape\")")))
+            (is (denied? (cell "(slurp \"../private\")")))
+            (is (denied? (cell "(spit \"docs/guide\" \"changed\")")))
+            (is (denied? (cell "(spit \"../note\" \"changed\")")))
+            (is (not= "0" (cell "(:exit (sh \"ln\" \"../note\" \"hard-link\"))")))))
+        (is (= ["guide" "note"] (map slurp [(io/file docs "guide") note])))))))
+
+(deftest a-read-path-cannot-expose-the-home-directory-or-a-parent-of-the-workspace
+  (with-directory
+    (fn [root]
+      (let [workspace (io/file root "project")
+            home (System/getProperty "user.home")]
+        (.mkdirs workspace)
+        (link! (io/file workspace "home") home)
+        (doseq [path ["/" "~" "~/" "~/.." home "/Users" "/System/Volumes/Data/Users" "/usr" "home" "." ".."]]
+          (is (thrown-with-msg? Exception #"too broad" (sandbox/read-path workspace path)) path))
+        (is (thrown-with-msg? Exception #"does not exist" (sandbox/read-path workspace "missing")))
+        (is (thrown-with-msg? Exception #"not a regular file" (sandbox/read-path workspace "/dev/null")))))))
+
+(deftest git-reads-a-linked-worktree-without-access-to-its-siblings-or-main-checkout
+  (with-directory
+    (fn [root]
+      (let [main (repository! (io/file root "main"))
+            linked (io/file root "linked")
+            sibling (io/file root "sibling")]
+        (git! main "worktree" "add" "-q" "-b" "topic" (str linked))
+        (git! main "worktree" "add" "-q" "-b" "other" (str sibling))
+        (git! main "pack-refs" "--all")
+        (spit (io/file main ".git" "hooks" "local") "hook")
+        (with-open [worker (repl/start linked {})]
+          (let [cell #(repl/evaluate worker %)
+                git #(cell (str "(let [{:keys [exit out err]} (sh \"git\" " % ")] (println err) (print exit out))"))]
+            (cell "(spit \"file\" \"two\\n\")")
+            (is (str/includes? (git "\"status\" \"--short\" \"--branch\"") "0 ## topic\n M file"))
+            (is (str/includes? (git "\"diff\"") "-one\n+two"))
+            (is (str/includes? (git "\"show\" \"HEAD\"") "First change"))
+            (is (str/includes? (git "\"log\" \"--oneline\" \"main\"") "First change"))
+            (doseq [path ["../main/file" "../main/.git/HEAD" "../main/.git/worktrees/sibling/HEAD" "../sibling/file"]]
+              (is (denied? (cell (str "(slurp " (pr-str path) ")"))) path))
+            (doseq [path [".git" "../main/.git/config" "../main/.git/hooks/local"
+                          "../main/.git/worktrees/linked/gitdir" "../main/.git/HEAD"
+                          "../main/.git/worktrees/sibling/HEAD"]]
+              (is (denied? (cell (str "(spit " (pr-str path) " \"changed\")"))) path))))))))
+
+(deftest a-git-file-cannot-grant-a-repository-that-does-not-name-the-workspace
+  (with-directory
+    (fn [root]
+      (let [main (repository! (io/file root "main"))
+            workspace (io/file root "project")
+            metadata (io/file main ".git" "worktrees" "linked")
+            unreadable? (fn [gitdir]
+                          (spit (io/file workspace ".git") (str "gitdir: " gitdir "\n"))
+                          (with-open [worker (repl/start workspace {})]
+                            (and (denied? (repl/evaluate worker "(slurp \"../main/.git/config\")"))
+                                 (not= "0" (repl/evaluate worker "(:exit (sh \"git\" \"log\"))")))))]
+        (git! main "worktree" "add" "-q" (str (io/file root "linked")))
+        (.mkdirs workspace)
+        (is (unreadable? metadata))
+        (is (unreadable? (io/file main ".git")))
+        ;; The workspace can forge both of Git's records, but only inside itself.
+        (let [forged (io/file workspace "worktrees" "forged")]
+          (.mkdirs forged)
+          (spit (io/file forged "gitdir") (str (io/file workspace ".git")))
+          (spit (io/file forged "commondir") (str (io/file main ".git")))
+          (is (unreadable? forged)))))))
+
+(deftest a-cell-cannot-change-or-create-a-repository-s-commands-anywhere-in-the-workspace
+  (with-directory
+    (fn [workspace]
+      (repository! (io/file workspace "nested"))
+      (.mkdirs (io/file workspace "bare" "hooks"))
+      (.mkdirs (io/file workspace "bare" "worktrees" "project"))
+      (.mkdirs (io/file workspace "plain"))
+      (spit (io/file workspace ".git") "gitdir: ./bare/worktrees/project\n")
+      (with-open [worker (repl/start workspace {})]
+        (let [cell #(repl/evaluate worker %)]
+          (is (denied? (cell "(spit \"nested/.git/config\" \"changed\")")))
+          (is (denied? (cell "(spit \"bare/hooks/pre-commit\" \"changed\")")))
+          (doseq [command ["\"mkdir\" \"plain/.GIT\"" "\"mv\" \"plain\" \"nested/.git/modules/config\""
+                           "\"ln\" \"nested/.git/config\" \"config\"" "\"mv\" \"nested/.git\" \"moved\""]]
+            (is (not= "0" (cell (str "(:exit (sh " command "))"))) command))
+          (is (= "nil" (cell "(spit \"nested/.gitignore\" \"target\")"))))))))
+
+(deftest java-can-list-its-open-descriptors-so-that-a-command-starts-fast
+  ;; Without the list it closes a million possible ones before each command.
+  (with-directory
+    (fn [root]
+      (with-open [worker (repl/start root {})]
+        (is (= "true" (repl/evaluate worker "(pos? (count (.list (io/file \"/dev/fd\"))))")))))))

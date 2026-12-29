@@ -1,7 +1,7 @@
 (ns parensail.history-scale-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
-            [parensail.history :as history])
+            [parensail.session.history :as history])
   (:import [java.io File RandomAccessFile]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))

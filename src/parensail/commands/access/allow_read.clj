@@ -1,6 +1,6 @@
 (ns parensail.commands.access.allow-read
-  (:require [parensail.client :as client]
-            [parensail.terminal :as term]))
+  (:require [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:repl? true :args "path" :required? true :lane :idle :help "Grant read access and restart the REPL"

@@ -3,10 +3,10 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.history :as history]
+            [parensail.session.history :as history]
             [parensail.image :as image]
             [parensail.provider.http :as http]
-            [parensail.session :as session])
+            [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 

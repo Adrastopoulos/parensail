@@ -2,14 +2,14 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.introspection :as introspection]
+            [parensail.agent.introspection :as introspection]
             [parensail.release :as release]
             [parensail.repl.host :as repl]
-            [parensail.ribbon :as ribbon])
+            [parensail.ui.ribbon :as ribbon])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
-(def ^:private path "src/parensail/ribbon.clj")
+(def ^:private path "src/parensail/ui/ribbon.clj")
 
 (defn- build [revision change]
   {:build {:revision revision} :launch ["same"] :loader (.getContextClassLoader (Thread/currentThread))

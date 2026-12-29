@@ -1,7 +1,7 @@
 (ns parensail.commands.work.diff
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[\"path\"]" :help "Show tracked edits and new files, or inspect one file"

@@ -2,8 +2,8 @@
   "Text changes inside the worker. Only bounded previews cross the process boundary."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.guidance.files :as files]
-            [parensail.mention :as mention]
+            [parensail.agent.guidance.files :as files]
+            [parensail.ui.mention :as mention]
             [parensail.repl.changes :as review])
   (:import [java.nio.file Files LinkOption OpenOption Path StandardCopyOption]
            [java.nio.file.attribute FileAttribute]))

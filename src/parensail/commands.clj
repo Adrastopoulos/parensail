@@ -5,7 +5,7 @@
   value, injected per console, with no global registration or project loading."
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
-            [parensail.mention :as mention])
+            [parensail.ui.mention :as mention])
   (:import [java.io PushbackReader Reader StringReader]))
 
 (defn registry [definitions direct?]

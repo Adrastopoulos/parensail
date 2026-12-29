@@ -3,9 +3,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.acp :as acp]
-            [parensail.history :as history]
-            [parensail.session :as session])
+            [parensail.protocol.acp :as acp]
+            [parensail.session.history :as history]
+            [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.time Instant]))

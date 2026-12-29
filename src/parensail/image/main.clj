@@ -4,11 +4,11 @@
   vars. The core sends new definitions, and the next call uses them."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.agent :as agent]
-            [parensail.client :as client]
-            [parensail.console :as console]
-            [parensail.link :as link]
-            [parensail.transfer :as transfer])
+            [parensail.agent.loop :as agent]
+            [parensail.ui.client :as client]
+            [parensail.ui.console :as console]
+            [parensail.protocol.link :as link]
+            [parensail.protocol.transfer :as transfer])
   (:import [java.io OutputStream PrintStream]
            [java.lang.management ManagementFactory ThreadMXBean]
            [java.util.concurrent LinkedBlockingQueue]))

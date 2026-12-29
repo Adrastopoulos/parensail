@@ -1,9 +1,9 @@
 (ns parensail.commands.changes-test
   (:require [clojure.test :refer [deftest is]]
             [parensail.commands.work.changes :as changes]
-            [parensail.interaction :as interaction]
-            [parensail.pager :as pager]
-            [parensail.terminal :as term])
+            [parensail.ui.interaction :as interaction]
+            [parensail.ui.pager :as pager]
+            [parensail.ui.terminal :as term])
   (:import [java.io ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
            [org.jline.terminal Size]

@@ -3,7 +3,7 @@
             [clojure.java.shell :refer [sh]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.history :as history])
+            [parensail.session.history :as history])
   (:import [java.io Closeable File]
            [java.nio.file Files FileVisitOption LinkOption Path]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
@@ -178,7 +178,7 @@
       (with-open [^Closeable session (history/open-session old nil)]
         (let [{:keys [id path]} session
               read-it #(history/read-snapshot new (subs id 0 8))
-              attempt (pr-str `(do (require 'parensail.history)
+              attempt (pr-str `(do (require 'parensail.session.history)
                                    (try (.close (history/open-session ~(update (anywhere new) :state-dir str) ~id))
                                         (catch Exception e# (print (ex-message e#))))))]
           (is (not-found? read-it))

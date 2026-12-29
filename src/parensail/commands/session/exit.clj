@@ -1,5 +1,5 @@
 (ns parensail.commands.session.exit
-  (:require [parensail.client :as client]))
+  (:require [parensail.ui.client :as client]))
 
 (def command
   {:repl? true :help "Close this session and return to the shell"

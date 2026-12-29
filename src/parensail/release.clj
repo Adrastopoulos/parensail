@@ -5,7 +5,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.introspection :as introspection]
+            [parensail.agent.introspection :as introspection]
             [parensail.runtime :as runtime])
   (:import [java.io File StringReader]
            [java.net URL URLClassLoader]

@@ -1,10 +1,10 @@
 (ns parensail.commands.chat.history
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.recall :as recall]
-            [parensail.sessions :as sessions]
-            [parensail.terminal :as term]
-            [parensail.transcript :as transcript]))
+            [parensail.ui.client :as client]
+            [parensail.agent.recall :as recall]
+            [parensail.session.sessions :as sessions]
+            [parensail.ui.terminal :as term]
+            [parensail.session.transcript :as transcript]))
 
 (defn- select-messages [messages what]
   (cond (nil? what) (transcript/latest messages 20)

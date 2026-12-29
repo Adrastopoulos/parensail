@@ -1,8 +1,8 @@
 (ns parensail.commands.repl.live
   (:require [clojure.string :as str]
-            [parensail.client :as client]
+            [parensail.ui.client :as client]
             [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (defn- summary [{:keys [definitions saved? undo evaluated? skipped note problem]}]
   (str/join "\n" (remove nil? [(if (seq definitions)

@@ -1,6 +1,6 @@
 (ns parensail.commands.context.recall
-  (:require [parensail.recall :as recall]
-            [parensail.terminal :as term]))
+  (:require [parensail.agent.recall :as recall]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "n|\"text\" [before]" :required? true

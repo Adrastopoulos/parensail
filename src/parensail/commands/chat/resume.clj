@@ -1,7 +1,7 @@
 (ns parensail.commands.chat.resume
-  (:require [parensail.client :as client]
-            [parensail.sessions :as sessions]
-            [parensail.terminal :as term]))
+  (:require [parensail.ui.client :as client]
+            [parensail.session.sessions :as sessions]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[\"id or title\"]"

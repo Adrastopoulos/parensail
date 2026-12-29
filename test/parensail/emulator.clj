@@ -2,9 +2,9 @@
   "The core's terminal and the live interface together. Real key and mouse bytes
   go in, and a terminal emulator's cells and clipboard come out."
   (:require [clojure.string :as str]
-            [parensail.glass :as glass]
-            [parensail.screen :as screen]
-            [parensail.terminal :as terminal])
+            [parensail.ui.glass :as glass]
+            [parensail.ui.screen :as screen]
+            [parensail.ui.terminal :as terminal])
   (:import [java.io ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
            [java.util Base64]

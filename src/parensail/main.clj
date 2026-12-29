@@ -4,17 +4,17 @@
             [parensail.commands :as commands]
             [parensail.config :as config]
             [parensail.duration :as duration]
-            [parensail.history :as history]
+            [parensail.session.history :as history]
             [parensail.image :as image]
-            [parensail.media :as media]
+            [parensail.session.media :as media]
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
-            [parensail.sandbox :as sandbox]
+            [parensail.security.sandbox :as sandbox]
             [parensail.server :as server]
-            [parensail.session :as session]
-            [parensail.sessions :as sessions]
-            [parensail.terminal :as term]
-            [parensail.workspace :as workspace])
+            [parensail.session.core :as session]
+            [parensail.session.sessions :as sessions]
+            [parensail.ui.terminal :as term]
+            [parensail.workspace.directory :as workspace])
   (:import [org.jline.terminal TerminalBuilder]))
 
 (def ^:private usage
@@ -277,7 +277,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
             settings (assoc settings :connection connection)]
         (cond
           (= action :models) (doseq [model (provider/models connection)] (println (term/display model)))
-          (= action :acp) ((requiring-resolve 'parensail.acp/serve!)
+          (= action :acp) ((requiring-resolve 'parensail.protocol.acp/serve!)
                            (fn [options]
                              (let [live (image/open settings)
                                    options (merge settings {:interactive? true :save? (not no-history) :image live} options)

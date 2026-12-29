@@ -1,8 +1,8 @@
 (ns parensail.continuity-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [parensail.attachment :as attachment]
-            [parensail.context :as context]))
+            [parensail.session.attachment :as attachment]
+            [parensail.agent.context :as context]))
 
 (def ^:private milestone
   "Shard 50 confirmed duplicate billing on retry. Preserve trace T92 for the report.")

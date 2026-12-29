@@ -2,7 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.capabilities :as capabilities]
-            [parensail.mcp :as mcp]
+            [parensail.protocol.mcp :as mcp]
             [parensail.repl.host :as repl]))
 
 (deftest a-command-approval-does-not-grant-later-commands-in-the-same-cell

@@ -1,7 +1,7 @@
 (ns parensail.commands.context.skills
   (:require [clojure.string :as str]
             [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[name]" :help "List the skills in this workspace or read one"

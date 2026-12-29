@@ -1,7 +1,7 @@
 (ns parensail.commands.work.queue
-  (:require [parensail.client :as client]
-            [parensail.interaction :as interaction]
-            [parensail.terminal :as term]))
+  (:require [parensail.ui.client :as client]
+            [parensail.ui.interaction :as interaction]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[\"message\"]" :help "Queue a follow-up · Ctrl+Q to queue, Alt+Up to edit" :echo-on-run? true

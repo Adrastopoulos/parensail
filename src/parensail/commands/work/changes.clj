@@ -1,6 +1,6 @@
 (ns parensail.commands.work.changes
-  (:require [parensail.terminal :as term]
-            [parensail.views :as views]))
+  (:require [parensail.ui.terminal :as term]
+            [parensail.ui.views :as views]))
 
 (def command
   {:help "Inspect observed file edits and command exits in this conversation since opening it"

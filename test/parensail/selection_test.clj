@@ -2,8 +2,8 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.emulator :refer [at await! copied drag highlighted right sgr shown with-screen]]
-            [parensail.screen :as screen]
-            [parensail.terminal :as terminal])
+            [parensail.ui.screen :as screen]
+            [parensail.ui.terminal :as terminal])
   (:import [org.jline.terminal Size Terminal]))
 
 (deftest fullscreen-leaves-the-mouse-to-the-terminal-unless-asked

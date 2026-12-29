@@ -1,7 +1,7 @@
 (ns parensail.commands.web.web
-  (:require [parensail.client :as client]
+  (:require [parensail.ui.client :as client]
             [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[:on|:ask|:off]" :help "Allow agent search queries, ask per query, or switch search off"

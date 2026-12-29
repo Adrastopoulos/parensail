@@ -1,8 +1,8 @@
 (ns parensail.executable-test
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
-            [parensail.sandbox :as sandbox]
-            [parensail.session :as session])
+            [parensail.security.sandbox :as sandbox]
+            [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 

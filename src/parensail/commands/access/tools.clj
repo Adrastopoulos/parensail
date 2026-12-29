@@ -1,7 +1,7 @@
 (ns parensail.commands.access.tools
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:repl? true :help "List the functions that the agent can use in the REPL"

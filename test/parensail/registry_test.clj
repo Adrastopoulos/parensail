@@ -3,7 +3,7 @@
             [clojure.test :refer [deftest is]]
             [parensail.builtins :as builtins]
             [parensail.commands :as commands]
-            [parensail.console :as console]))
+            [parensail.ui.console :as console]))
 
 (deftest injected-functions-are-isolated-and-control-their-own-validation-and-completion
   (let [suffix {:section "Inspection" :name "suffix" :help "Find by extension" :args "ext"
