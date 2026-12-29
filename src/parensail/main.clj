@@ -141,6 +141,7 @@ setting :guidance-dir explicitly replaces both user locations. Workspace guidanc
 lives in AGENTS.md and .agents/skills/NAME/SKILL.md. In a subdirectory of a
 repository, AGENTS.md of the directories above also applies. Subdirectory guidance and
 skill bodies load on demand. Only descriptions enter the initial skill catalog.
+Project guidance and rules can link to a Markdown file of the same project.
 Rules live in rules/NAME.md alongside skills. (rules) lists them. YAML front matter:
 alwaysApply: true adds instructions, description lists a rule for (rule/load name),
 and condition (a regular expression or list, personal files only) holds a matching

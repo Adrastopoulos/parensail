@@ -24,7 +24,7 @@
     parts))
 
 (defn- nested [root parts]
-  (keep #(section (str (str/join "/" %) "/AGENTS.md") (files/read-file root % "AGENTS.md"))
+  (keep #(section (str (str/join "/" %) "/AGENTS.md") (files/read-linked root % "AGENTS.md"))
         (rest (reductions conj [] parts))))
 
 (defn- above
@@ -52,7 +52,7 @@
   "What the start of a session shows for its workspace, for another open directory."
   [root]
   (let [{:keys [rules]} (rules-in false root [".agents" "rules"])]
-    (concat [(section "AGENTS.md" (files/read-file root [] "AGENTS.md"))]
+    (concat [(section "AGENTS.md" (files/read-linked root [] "AGENTS.md"))]
             (rules/instructions rules)
             (when-let [listed (seq (remove (comp :always? val) rules))]
               [(str "Read these files when they match the task:\n"
@@ -144,7 +144,7 @@
   "AGENTS.md of the directories above a workspace, from the top of its repository."
   [workspace]
   (let [[top above] (above workspace)
-        found (for [dirs above] {:dir (str (apply io/file top dirs)) :file (files/read-file top dirs "AGENTS.md")})
+        found (for [dirs above] {:dir (str (apply io/file top dirs)) :file (files/read-linked top dirs "AGENTS.md")})
         too-long? (> (reduce + (map (comp count :text :file) found)) nested-limit)]
     (for [{:keys [dir file]} found :when file]
       {:label (str dir "/AGENTS.md") :dir dir
@@ -154,7 +154,7 @@
   "The AGENTS.md files that apply from the start, from broad to specific."
   [workspace guidance-dir]
   (let [project (conj (vec (files-above workspace))
-                      {:label "Workspace AGENTS.md" :dir workspace :file (files/read-file workspace [] "AGENTS.md")})
+                      {:label "Workspace AGENTS.md" :dir workspace :file (files/read-linked workspace [] "AGENTS.md")})
         global (when-not (or (nil? guidance-dir) (some #(same-file? guidance-dir (:dir %)) project))
                  {:label "Global AGENTS.md" :dir guidance-dir :file (files/read-file guidance-dir [] "AGENTS.md")})]
     (for [{:keys [label dir file]} (cons global project)
