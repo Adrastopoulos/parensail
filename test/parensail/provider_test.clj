@@ -98,6 +98,17 @@
         (is (= "GET /v1/models?client_version=" (:target (first @requests))))
         (is (thrown-with-msg? Exception #":responses-url" (provider/catalog connection)))))))
 
+;; The fields of GET /v1/models at platform.claude.com/docs/en/api/models/list.
+(deftest the-input-limit-of-an-anthropic-model-is-its-window
+  (let [entry (fn [id input] {:id id :type "model" :display_name id :created_at "2026-09-21T00:00:00Z" :lifecycle "active" :line "opus"
+                              :max_input_tokens input :max_tokens 128000 :deprecated_at nil :retires_at nil
+                              :capabilities {:batch {:supported true} :thinking {:supported true :types {:adaptive {:supported true}}}}})]
+    (with-provider :anthropic-messages
+      [(respond 200 {} (json/write-str {:data [(entry "claude-opus-5-5" 1000000) (entry "claude-unknown" nil)]
+                                        :first_id "claude-opus-5-5" :has_more false :last_id "claude-unknown"}))]
+      (fn [connection _]
+        (is (= [{:id "claude-opus-5-5" :context-window 1000000} {:id "claude-unknown"}] (provider/catalog connection)))))))
+
 (deftest the-catalog-reports-only-context-windows-that-the-endpoint-states
   (let [entries [{:id "window" :context_window 200000 :max_tokens 8192}
                  {:id "length" :context_length 131072}
@@ -114,7 +125,7 @@
     (with-provider :openai-chat (repeat (respond 200 {} (json/write-str {:data entries})))
       (fn [connection _]
         (is (= [{:id "bare"}
-                {:id "input-only"}
+                {:id "input-only" :context-window 200000}
                 {:id "length" :context-window 131072}
                 {:id "malformed"}
                 {:id "max-length" :context-window 32768}
