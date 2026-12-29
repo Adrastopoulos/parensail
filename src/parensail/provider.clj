@@ -256,11 +256,11 @@
   [connection path body]
   (with-open [stream (open connection path body)] (read-json stream)))
 
-;; Each field counts prompt and output together. max_tokens limits only the
-;; output, and max_input_tokens only the prompt, so neither is a context window.
+;; What limits a request. Anthropic lists only max_input_tokens, which counts the
+;; prompt alone. max_tokens limits the output, so it says nothing about a request.
 (def ^:private context-window-paths
   [[:context_window] [:context_length] [:max_context_length] [:max_model_len]
-   [:top_provider :context_length]])
+   [:top_provider :context_length] [:max_input_tokens]])
 
 (defn window
   "The context window that an entry of a model list reports, in tokens, or nil."
