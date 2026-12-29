@@ -362,6 +362,7 @@
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [id] (lasting! server nil #(session/wake! (session) id)))
       :receive (fn [id] (session/receive! (session) id) nil)
+      :aside (fn [question] (session/aside! (session) question))
       :update (fn []
                 (try (update! server)
                      ;; Nothing was replaced, so no later interface may go on because of it.
@@ -418,7 +419,7 @@
                              :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                              :memories :forget-memory :logins :login :logout
                              :candidates :git-status :directories :catalog :reloadable :cancel-work
-                             :jobs :job-result :stop-job :wake :receive :update :updated :live :copy :finish]]
+                             :jobs :job-result :stop-job :wake :receive :aside :update :updated :live :copy :finish]]
                      [op (fn [& args] (apply (get (:operations @self) op) args))]))
    :tells (tells base)
    :start! (fn [link] (start-interface! @self @self link))

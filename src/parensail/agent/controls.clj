@@ -40,8 +40,8 @@
   those while they run, and this namespace is part of the core."
   [name [arg]]
   (case name
-    ("cells" "changes" "context" "diff" "effort" "help" "jobs" "memory" "model" "models" "open" "recall" "recent"
-             "rules" "skills" "sources" "status" "stop" "stop-job" "tools" "trace") true
+    ("btw" "cells" "changes" "context" "diff" "effort" "help" "jobs" "memory" "model" "models" "open" "recall" "recent"
+           "rules" "skills" "sources" "status" "stop" "stop-job" "tools" "trace") true
     ("live" "login" "queue") (nil? arg)
     "permissions" (contains? #{nil "ask" "reset" "forget"} arg)
     "web" (contains? #{nil "off"} arg)

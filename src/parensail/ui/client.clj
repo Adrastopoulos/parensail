@@ -60,6 +60,7 @@
 (defn wake! [id] (try (call! :wake id) (finally (link/settle! @core))))
 (defn updated! [] (try (call! :updated) (finally (link/settle! @core))))
 (defn receive! [id] (try (call! :receive id) (finally (link/settle! @core))))
+(defn aside! [question] (call! :aside question))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))
 (defn helpers! [] (call! :helpers))
 (defn functions [session] (:operations session))

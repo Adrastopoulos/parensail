@@ -147,7 +147,7 @@
   (let [context (context app)]
     (if (waits? context name args)
       (do (later! app name args) (term/note! ui "Applies after this turn."))
-      (show! context name (call! context name args)))))
+      (show! (assoc context :args args) name (call! context name args)))))
 
 (defn usages
   "The help of each function that controls the application, by name."
@@ -201,6 +201,7 @@
         command (when name ((registry direct?) name))]
     (when-not (and (seq args) (:echo-on-run? command)) (term/echo! ui input))
     (cond
+      (:beside? command) (interaction/beside! app #(typed! app name args))
       ;; A whole call is the person's own request, so it needs neither the REPL,
       ;; which can be busy or still starting, nor another key.
       command (let [done (interaction/form! app #(typed! app name args))]

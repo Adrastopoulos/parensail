@@ -32,23 +32,32 @@
   its sandbox is available. Its loop runs in the core as released, so a live
   change to the main agent's loop cannot influence its reviewers."
   [{:keys [connection guidance progress! rules] :as settings}
-   {:keys [model effort task workspace operations read-only? note requests] :as options}]
+   {:keys [model effort task workspace operations read-only? note requests history prepare]
+    :or {history [] prepare identity} :as options}]
   (with-open [worker (repl/start workspace (select-keys options [:read-only? :operations :git :home :executables]))]
     (let [due (rules/watcher rules)
           measured (atom nil)
+          complete (provider/completer {:connection connection :model model :effort effort :measured measured
+                                        :emit (constantly nil)})
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    :on-request (fn [_] (progress! nil))
                    :capacity (capacity/of settings model measured)
-                   :complete (provider/completer {:connection connection :model model :effort effort :measured measured
-                                                  :emit (constantly nil)})
+                   :complete (fn [tool messages] (complete tool (prepare messages)))
                    :evaluate (fn [code title]
                                (when title (progress! title))
                                (or (:text (due code)) (repl/evaluate worker code)))}]
-      (:content (peek (agent/run session [] task))))))
+      (:content (peek (agent/run session history task))))))
 
 (defn- read-task [{:keys [workspace operations-in] :as settings} request]
   (answer settings (assoc request :workspace workspace :read-only? true :operations (operations-in workspace) :requests reader-requests)))
+
+(defn aside
+  "Answers a :task from the :history of a conversation, which does not change.
+  :prepare makes its messages ready for the model. It can look things up in the
+  workspace as a reader does."
+  [settings request]
+  (read-task (assoc settings :progress! (constantly nil)) request))
 
 (def ^:private save-rest
   "Takes the agent's branch. On another branch, which can be the person's, the
