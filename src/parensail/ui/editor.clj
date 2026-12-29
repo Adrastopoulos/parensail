@@ -5,20 +5,19 @@
             [parensail.commands :as commands]
             [parensail.ui.draft :as draft]
             [parensail.ui.mention :as mention]
-            [parensail.ui.theme :as theme])
+            [parensail.ui.picker :as picker])
   (:import [org.jline.keymap KeyMap]
            [org.jline.reader LineReader LineReader$Option Reference Widget]
            [org.jline.reader.impl LineReaderImpl]
            [org.jline.reader.impl.history DefaultHistory]
            [org.jline.terminal MouseEvent$Button Terminal Terminal$Signal]
-           [org.jline.terminal.impl MouseSupport]
-           [org.jline.utils AttributedString]))
+           [org.jline.terminal.impl MouseSupport]))
 
 (defn- choices [suggest line]
-  (when (or (commands/form? line) (str/includes? line "@"))
-    (->> (suggest line)
-         (filter (fn [[value]] (and (string? value) (not (re-find #"[\p{C}]" value)))))
-         vec)))
+  (let [options (suggest line)]
+    ;; Without a line, these are for a person who is new here.
+    (when (or (= "" line) (commands/form? line) (str/includes? line "@"))
+      (filterv (fn [[value]] (and (string? value) (not (re-find #"[\p{C}]" value)))) options))))
 
 (defn- selection [selected line options]
   (let [{:keys [value index] :as choice} @selected]
@@ -30,27 +29,19 @@
 (defn- label [[value _ options]]
   (or (:label options) value))
 
-(defn- row ^AttributedString [theme width column marked? [_ desc :as option]]
-  (let [value (theme/clip (label option) width)
-        gap (max 2 (- (+ 2 column) (theme/columns value)))
-        room (- width (theme/columns value) gap)
-        desc (when (and (seq desc) (>= room 6)) (theme/clip (str/replace desc #"[\p{C}\t]" " ") room))]
-    (theme/line theme [(if marked? "❯ " "  ") :accent] [value (when marked? :strong)]
-                [(when desc (.repeat " " (int gap)))] [desc :muted])))
-
 (defn- menu [^Terminal terminal theme suggest selected ^LineReader reader]
   (let [buf (.getBuffer reader)]
-    (when (and (= (.cursor buf) (.length buf)) (pos? (.length buf)))
+    (when (= (.cursor buf) (.length buf))
       (let [line (str buf)
             options (choices suggest line)]
         (when (seq options)
           (let [limit (max 1 (min 6 (- (.getHeight terminal) 6)))
                 width (max 2 (- (.getWidth terminal) 6))
                 index (mod (or (selection selected line options) 0) (count options))
-                start (max 0 (min (- index 2) (- (count options) limit)))
-                shown (range start (min (count options) (+ start limit)))
-                column (transduce (map #(theme/columns (label (nth options %)))) max 0 shown)]
-            (mapv #(row theme width (min column 40) (= index %) (nth options %)) shown)))))))
+                shown (picker/window index (count options) limit)
+                column (picker/column (map #(label (nth options %)) shown))]
+            (mapv #(let [[_ description :as option] (nth options %)]
+                     (picker/option-row theme width column (= index %) (label option) description)) shown)))))))
 
 (defn- bind! [^KeyMap keys sequences f]
   (.bind keys (reify Widget (apply [_] (f) true)) ^Iterable sequences))
@@ -133,7 +124,7 @@
            #(let [line (str buf)
                   form? (commands/form? line)
                   arrow? (= line (:line @selected))
-                  [_ _ {:keys [closed needs? exact? pick?]} :as item] (when (or form? arrow?) (choice line))]
+                  [_ _ {:keys [closed needs? exact? pick?]} :as item] (when (or form? arrow? (= "" line)) (choice line))]
               (cond
                 (true? (shortcut! :accept)) nil
 

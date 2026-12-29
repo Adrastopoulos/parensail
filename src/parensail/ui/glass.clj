@@ -6,6 +6,8 @@
             [parensail.ui.approval :as approval]
             [parensail.ui.lines :as lines]
             [parensail.ui.links :as links]
+            [parensail.ui.picker :as picker]
+            [parensail.ui.theme :as theme]
             [parensail.session.media :as media])
   (:import [java.io Closeable]
            [java.nio.charset StandardCharsets]
@@ -41,8 +43,25 @@
 
 (def ^:private ^AttributedStyle yellow (.foreground AttributedStyle/DEFAULT AttributedStyle/YELLOW))
 
-(defn- panel-rows [glass {:keys [request choices]} {:keys [cols rows]}]
+(defn colors
+  "The text color and background of the terminal, nil while unknown, or false
+  when the person wants no color."
+  [{:keys [state color?]}]
+  (if color?
+    (let [{:keys [colors]} @state] (when (= 2 (count colors)) colors))
+    false))
+
+(defn- form-rows [{:keys [inline?] :as glass} form {:keys [cols rows]}]
+  (let [colors (colors glass)
+        shown (picker/rows form (when-not (false? colors) (theme/theme colors)) {:cols cols :height (max 3 (min 16 (- rows 5)))})]
+    ;; Above it is the conversation.
+    (if (or inline? (< rows 12))
+      shown
+      (-> shown (update :rows #(into [AttributedString/EMPTY] %)) (update-in [:cursor 1] inc)))))
+
+(defn- panel-rows [glass {:keys [request choices form]} {:keys [cols rows] :as size}]
   (cond
+    form (:rows (form-rows glass form size))
     choices (mapv #(colored glass (.bold yellow) %) choices)
     request (let [{:keys [lines controls]} (approval/visible (approval/layout request cols rows) (- cols 2))]
               (-> (mapv #(colored glass yellow (str "  ┃ " (str/replace % #"[\p{Cc}]" " "))) lines)
@@ -91,7 +110,11 @@
                     (into blank) (into conversation)
                     (into fit panel)
                     (into (subvec lines head)))
-            cursor-row (max 0 (- (count all) 1 (min up (max 0 (dec (count lines))))))]
+            cursor-row (max 0 (- (count all) 1 (min up (max 0 (dec (count lines))))))
+            [x cursor-row] (if-let [form (:form open)]
+                             (let [{[x y] :cursor} (form-rows glass form {:cols cols :rows rows})]
+                               [x (+ (- (count all) dock (count panel)) y)])
+                             [x cursor-row])]
         ;; A click needs what was on screen, not what a later frame brings.
         (swap! state assoc :links {:top (+ (count top) (count blank)) :rows lines :found found})
         ;; Terminals disagree on the width of some characters, so a live row can
@@ -207,6 +230,43 @@
         (on-pause false)
         (.unlock asking)))))
 
+(defn end-form!
+  "Ends the form in front as the person would with Ctrl+C. For a terminal that is gone."
+  [{:keys [state]}]
+  (some-> @state :panel :decision (deliver :stop)))
+
+(defn- form! [{:keys [state] :as glass} panel form]
+  (let [decision (promise)]
+    (swap! state assoc :panel (assoc panel :form form :decision decision))
+    (resized! glass)
+    decision))
+
+(defn converse!
+  "Calls f with the functions of a conversation in a panel, which takes all keys until
+  f ends: :form! shows a form of `picker` and returns its outcome, and :during! shows a
+  text and runs a function meanwhile, which gets a function to change the text. It
+  returns the value in a vector, or :back or :stop if the person ends the wait."
+  [{:keys [^ReentrantLock asking state] :as glass} f]
+  (.lockInterruptibly asking)
+  (let [panel {:conversation (Object.)}]
+    (try
+      (f {:form! (fn [form] @(form! glass panel form))
+          :during! (fn [text run!]
+                     (let [decision (form! glass panel {:title text :busy "…"})
+                           change! (fn [change]
+                                     (swap! state update :panel #(cond-> % (= decision (:decision %)) (update :form merge change)))
+                                     (resized! glass))
+                           work (Thread/startVirtualThread
+                                 (bound-fn [] (deliver decision (try [(run! change!)] (catch Throwable e {:error e})))))
+                           outcome (try @decision (finally (when-not (realized? decision) (.interrupt work))))]
+                       (when (keyword? outcome) (.interrupt work))
+                       (if-let [error (:error outcome)] (throw error) outcome)))})
+      (finally
+        (swap! state #(if (identical? (:conversation panel) (get-in % [:panel :conversation])) (dissoc % :panel) %))
+        (release-held! glass)
+        (resized! glass)
+        (.unlock asking)))))
+
 (defn withdraw!
   "Ends the pending request without consent. The live image can call this."
   [{:keys [waiting]} answer]
@@ -287,14 +347,6 @@
         {:keys [colors]} (swap! state assoc-in [:colors (if (= "10" code) :fg :bg)] rgb)]
     (when (and on-colors (= 2 (count colors))) (on-colors colors))))
 
-(defn colors
-  "The text color and background of the terminal, nil while unknown, or false
-  when the person wants no color."
-  [{:keys [state color?]}]
-  (if color?
-    (let [{:keys [colors]} @state] (when (= 2 (count colors)) colors))
-    false))
-
 (defn- handle! [{:keys [state on-reset] :as glass} token]
   (let [{:keys [request choices decision since action]} (front @state)
         settled? (and since (> (- (System/nanoTime) since) settle-nanos))]
@@ -320,6 +372,22 @@
       :else (do (click! glass token)
                 (or (relative glass token) token)))))
 
+(defn- answer-form!
+  "Gives keys to the form in front. The rest of the terminal gets none of them."
+  [{:keys [state on-reset] :as glass} text]
+  (let [text (str/replace text color-reply (fn [reply] (color! glass reply) ""))]
+    (when (seq text) (swap! state assoc :typed (System/nanoTime)))
+    (when-let [address (when (= "c" text) (get-in @state [:panel :form :copy]))]
+      (let [answer (copy! glass address)] (swap! state update :panel assoc-in [:form :hint] answer)))
+    (if (str/includes? text "\u001c")
+      (on-reset)
+      (let [change #(if (:form (front %)) (update-in % [:panel :form] picker/type-text text) %)
+            {:keys [panel]} (swap! state change)
+            {:keys [outcome]} (:form panel)]
+        (if outcome
+          (deliver (:decision panel) outcome)
+          (paint! glass))))))
+
 (def ^:private paste-start "\u001b[200~")
 (def ^:private paste-end "\u001b[201~")
 (def ^:private path-limit 4096)
@@ -329,7 +397,7 @@
   [^String text]
   (or (some #(when (.endsWith text (subs paste-end 0 %)) %) (range (dec (count paste-end)) 0 -1)) 0))
 
-(defn typed!
+(defn- typed-elsewhere!
   "Takes the core's own keys out of terminal input. Sends the rest to the image.
   Pasted text is never a key. With :on-attach, Ctrl+V and a paste that is only
   file paths go there instead. Nothing else in the core can name such a file."
@@ -382,6 +450,13 @@
             (.append rest kept)))))
     (send!)))
 
+(defn typed!
+  "Handles input of the terminal. A form in front gets all of it."
+  [{:keys [state] :as glass} text]
+  (if (:form (front @state))
+    (answer-form! glass text)
+    (typed-elsewhere! glass text)))
+
 (defn- read-keys! [{:keys [^Terminal terminal left?] :as glass} on-end]
   (let [^NonBlockingReader reader (.reader terminal)
         text (StringBuilder.)]
@@ -421,6 +496,11 @@
    :on-reset on-reset :on-colors on-colors :on-open on-open
    ;; Without mouse reports no click arrives, so nothing may look like a link.
    :find-file (when (and mouse? (not inline?)) find-file)})
+
+(defn able?
+  "Whether the terminal can show a chat or a form. The type dumb cannot move its cursor."
+  []
+  (not (contains? #{nil "" "dumb" "unknown"} (System/getenv "TERM"))))
 
 (defn supported? [^Terminal terminal]
   (every? #(.getStringCapability terminal %)
