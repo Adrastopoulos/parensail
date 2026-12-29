@@ -138,7 +138,9 @@
   (str (str/capitalize (name (or kind :job))) " " id " (" label ") " (name (or outcome state))
        (when exit (str ", exit " exit)) (seconds entry)))
 
-(defn- report [{:keys [output report? errors] :as entry}]
+(defn report
+  "What the model hears of an entry that ended."
+  [{:keys [output report? errors] :as entry}]
   (let [text (when output (output/excerpt output (if report? report-news log-news)))]
     (str (headline entry) "."
          (when-not (str/blank? text) (str "\n" text))
