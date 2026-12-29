@@ -1,6 +1,7 @@
 (ns parensail.security.sandbox
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.once :refer [once]]
             [parensail.platform :as platform]
             [parensail.platform.program :as program])
   (:import [java.io File IOException]
@@ -139,12 +140,13 @@
 (def ^:private project-jdk
   "The Java of the person's own programs. The one that runs this application can be
   a part of a JDK that is only for it."
-  (delay (or (development-kit jdk)
-             (development-kit (System/getenv "JAVA_HOME"))
-             (some #(let [file (io/file % "javac")]
-                      (when (.isFile file) (development-kit (.getParentFile (.getParentFile (.getCanonicalFile file))))))
-                   (str/split (or (System/getenv "PATH") "") #":"))
-             (development-kit (platform/java-home)))))
+  (once (fn []
+          (or (development-kit jdk)
+              (development-kit (System/getenv "JAVA_HOME"))
+              (some #(let [file (io/file % "javac")]
+                       (when (.isFile file) (development-kit (.getParentFile (.getParentFile (.getCanonicalFile file))))))
+                    (str/split (or (System/getenv "PATH") "") #":"))
+              (development-kit (platform/java-home))))))
 
 (defn- with-libraries
   "Access to the files that Clojure programs need, for the worker and project commands."
