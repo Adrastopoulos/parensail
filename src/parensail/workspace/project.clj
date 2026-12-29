@@ -103,11 +103,11 @@
   ([workspace text] (search workspace text "."))
   ([workspace text path]
    (when-not (and (string? text) (<= 1 (count text) 4096) (not (re-find #"[\u0000\r\n]" text)))
-     (throw (ex-info "Search for one literal line of text, up to 4096 characters." {})))
+     (throw (ex-info "Search for one literal line of text, up to 4096 characters." {:argument true})))
    (when-not (and (string? path) (not (str/blank? path)) (<= (count path) 4096)
                   (not (str/starts-with? path "/")) (not (str/includes? path "\u0000"))
                   (not-any? #{".." ".git"} (str/split (str/lower-case path) #"/")))
-     (throw (ex-info "Search inside the workspace with a relative path." {})))
+     (throw (ex-info "Search inside the workspace with a relative path." {:argument true})))
    (let [run #(git workspace ["grep" % "--exclude-standard" "--no-textconv" "--no-ext-grep"
                               "--no-color" "--no-heading" "--no-break" "--column" "-I" "-H" "-n" "-z" "-F"
                               "-e" text "--" path] (fn [in] (search/read-matches in text)))

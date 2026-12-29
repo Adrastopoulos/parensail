@@ -698,13 +698,13 @@
 (defn operations [service {:keys [approve]}]
   (let [place "path line \"name\""]
     {"code/references"
-     {:usage (str "(code/references " place ") finds every use of a name by meaning, not text, with its declaration and imports. The name is"
-                  " text on that line; add 2 for its second occurrence there. Returns :total and :items of :path, :line and :text. Read"
-                  " :note: an answer can be incomplete.")
+     {:example "(code/references \"src/app/order.clj\" 12 \"total\")" :usage (str "(code/references " place ") finds every use of a name by meaning, not text, with its declaration and imports. The name is"
+                                                                                  " text on that line; add 2 for its second occurrence there. Returns :total and :items of :path, :line and :text. Read"
+                                                                                  " :note: an answer can be incomplete.")
       :invoke (fn [& args] (navigate service approve "textDocument/references" {:context {:includeDeclaration true}} args))}
-     "code/definition" {:usage (str "(code/definition " place ") finds where a name is declared")
+     "code/definition" {:example "(code/definition \"src/app/order.clj\" 12 \"total\")" :usage (str "(code/definition " place ") finds where a name is declared")
                         :invoke (fn [& args] (navigate service approve "textDocument/definition" {} args))}
-     "code/implementations" {:usage (str "(code/implementations " place ") finds what implements an interface, protocol or abstract method")
+     "code/implementations" {:example "(code/implementations \"src/app/order.clj\" 12 \"Store\")" :usage (str "(code/implementations " place ") finds what implements an interface, protocol or abstract method")
                              :invoke (fn [& args] (navigate service approve "textDocument/implementation" {} args))}
      "code/symbols" {:usage (str "(code/symbols \"Order\") finds declarations by name in the project's main language,"
                                  " (code/symbols \"Order\" path) in that of a file")

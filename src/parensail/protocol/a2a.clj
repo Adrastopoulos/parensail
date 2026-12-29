@@ -207,7 +207,7 @@
 ;; Functions of the agent
 
 (defn- text! [text]
-  (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {})))
+  (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {:argument true})))
   text)
 
 (defn- find-peer [{:keys [settings chat]} selector]

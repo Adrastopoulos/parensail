@@ -35,12 +35,12 @@
     (and (pos-int? selection) (or (nil? offset) (nat-int? offset)))
     (clip (recall/read-message messages selection) (or offset 0) 9000)
     (and (string? selection) (nil? offset)) (recall/search messages selection)
-    :else (throw (ex-info "Use an ID, optionally followed by search text or a message number and offset." {}))))
+    :else (throw (ex-info "Use an ID, optionally followed by search text or a message number and offset." {:argument true}))))
 
 (defn operations [{:keys [approve] :as settings}]
   (let [authorize! (fn [selector selection]
                      (when-not (and (string? selector) (re-matches #"(?i)[0-9a-f]{8}[0-9a-f-]{0,28}" selector))
-                       (throw (ex-info "Supply a session ID or at least its first eight characters." {})))
+                       (throw (ex-info "Supply a session ID or at least its first eight characters." {:argument true})))
                      ;; Don't even reveal existence, title or directory without consent.
                      (host/approve! approve {:read-session selector :selection selection}))
         share (fn [selector selection offset]
