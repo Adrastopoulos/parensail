@@ -26,6 +26,22 @@
               "The sandbox has another one.")
           (is (not (str/includes? (system 2) "Home of the user")) "Without a way out of the sandbox it is of no use."))))))
 
+(deftest what-every-request-starts-with-stays-below-3000-tokens
+  (let [root (.toFile (Files/createTempDirectory "size" (make-array FileAttribute 0)))]
+    (try
+      (http/with-provider :openai-chat [(apply http/sse (:openai-chat turns/text-turn))]
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace (doto (io/file root "work") .mkdir) :model "m"
+                                         :guidance-dir (io/file root "none") :state-dir (io/file root "state") :interactive? true :event! identity
+                                         :commands true :agents true :background? true
+                                         :web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}})]
+            (try (session/prompt! s "Hello") (finally ((:close! s))))
+            (let [{:keys [messages tools]} (:body (first @requests))
+                  size (+ (count (:content (first messages))) (count (json/write-str tools :escape-slash false)))]
+              ;; A token of such text has about four characters. Three leave room for other models.
+              (is (< size (* 3 3000)) (str size " characters"))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest the-model-knows-whether-a-test-in-the-sandbox-can-open-a-port
   (http/with-provider :openai-chat [(apply http/sse (:openai-chat turns/text-turn))]
     (fn [connection requests]
