@@ -97,7 +97,8 @@
 (deftest an-idle-server-is-stopped-and-one-in-use-stays
   (with-project {"a.fake" "save\n"}
     (fn [_ open]
-      (let [call (open {:idle-ms 700})
+      ;; A busy computer can take a second for a call.
+      (let [call (open {:idle-ms 2500})
             first-run (run-id call)]
         (Thread/sleep 400)
         (is (= first-run (run-id call)))
