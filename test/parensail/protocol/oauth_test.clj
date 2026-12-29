@@ -12,6 +12,7 @@
             [parensail.image :as image]
             [parensail.protocol.mcp :as mcp]
             [parensail.protocol.oauth.discovery :as discovery]
+            [parensail.protocol.oauth.store :as store]
             [support.oauth-server :as server]
             [parensail.repl.host :as repl]
             [parensail.server :as core]
@@ -108,6 +109,28 @@
           (is (.waitFor child 60 TimeUnit/SECONDS))
           (is (= "1" (str/trim (slurp (.getInputStream child))))))
         (is (= [1 1] [(:refreshes @state) (:pages @state)]))))))
+
+(deftest a-suspended-process-that-changes-a-sign-in-does-not-hold-up-the-others
+  (with-server {:lifetime 60}
+    (fn [{:keys [url state settings open]}]
+      (with-open [session (open)] (is (= 1 (echo session))))
+      (swap! state assoc :lifetime 3600 :refreshes 0)
+      ;; The end of the token is near, so each call tries to renew it.
+      (let [code (pr-str `(do (require 'parensail.protocol.oauth.store)
+                              (parensail.protocol.oauth.store/exclusively ~settings ~url
+                                                                          (fn [] (println "held") (flush) (Thread/sleep 600000)))))
+            holder (.start (ProcessBuilder. ^java.util.List [(str (System/getProperty "java.home") "/bin/java")
+                                                             "-cp" (System/getProperty "java.class.path") "clojure.main" "-e" code]))]
+        (try
+          (is (= "held" (.readLine (io/reader (.getInputStream holder)))))
+          (is (zero? (.waitFor (.start (ProcessBuilder. ["/bin/kill" "-STOP" (str (.pid holder))])))))
+          (with-redefs [store/lock-limit-ms 300]
+            (is (re-find #"can be suspended" (str (error-message #(store/exclusively settings url (constantly nil))))))
+            (with-open [session (open :browser no-browser)] (is (= 1 (echo session)) "The token still works.")))
+          (is (zero? (:refreshes @state)))
+          (finally (.destroyForcibly holder) (.waitFor holder)))
+        (with-open [session (open :browser no-browser)] (is (= 1 (echo session))))
+        (is (= 1 (:refreshes @state)))))))
 
 (deftest sessions-share-a-rotating-refresh-token-after-the-server-ends-the-access-token
   (with-server {}

@@ -11,7 +11,7 @@
            [java.nio.file CopyOption Files LinkOption OpenOption Path StandardCopyOption StandardOpenOption]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
            [java.util UUID]
-           [java.util.concurrent ConcurrentHashMap]
+           [java.util.concurrent ConcurrentHashMap TimeUnit]
            [java.util.concurrent.locks ReentrantLock]
            [java.util.function Function]))
 
@@ -81,18 +81,37 @@
     (Files/deleteIfExists (.toPath (io/file (directory settings) (file-name url ".edn")))))
   nil)
 
+(def ^:private lock-limit-ms
+  "How long to wait for others that change a sign-in. They make a few requests, each
+  of at most 20 seconds. Only one that hangs or is suspended takes longer."
+  60000)
+
+(defn- busy [url]
+  (ex-info (str "Another Parensail process has been changing the sign-in for " url " for " (quot lock-limit-ms 1000)
+                " seconds. It can be suspended. Go on with it or end it, and try again.")
+           {:temporary true}))
+
+(defn- lock-file! [^FileChannel channel url]
+  (let [end (+ (System/nanoTime) (* 1000000 (long lock-limit-ms)))]
+    (loop []
+      (when-not (.tryLock channel)
+        (when-not (neg? (- (System/nanoTime) end)) (throw (busy url)))
+        (Thread/sleep 50)
+        (recur)))))
+
 (defn exclusively
-  "Runs f while no other thread or Parensail process changes the sign-in for url."
+  "Runs f while no other thread or Parensail process changes the sign-in for url.
+  Throws if that takes too long."
   [settings url f]
   (let [^ReentrantLock lock (.computeIfAbsent locks url (reify Function (apply [_ _] (ReentrantLock.))))]
     ;; A file lock belongs to the whole process, so threads need their own.
-    (.lockInterruptibly lock)
+    (when-not (.tryLock lock (long lock-limit-ms) TimeUnit/MILLISECONDS) (throw (busy url)))
     (try
       (if (:no-history settings)
         (f)
         (let [^Path path (.toPath (io/file (directory! settings) (file-name url ".lock")))]
           (with-open [channel (FileChannel/open path #{StandardOpenOption/CREATE StandardOpenOption/WRITE LinkOption/NOFOLLOW_LINKS}
                                                 private-file)]
-            (.lock channel)
+            (lock-file! channel url)
             (f))))
       (finally (.unlock lock)))))
