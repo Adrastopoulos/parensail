@@ -100,7 +100,7 @@ PARENSAIL_API_KEY and PARENSAIL_PROTOCOL (openai-chat, openai-responses or anthr
 Example config.edn:
 {:provider :local :model \"model-id\"
  :providers {:local {:protocol :openai-chat :base-url \"http://localhost:8000/v1\"}}
- :web true :commands true :agents true}
+ :web {:search false} :commands true :agents true}
 
 A profile can set :api-key-env to the name of a credential variable, or :api-key-file
 to a file beside config.edn that has only the key. Without either, no key is sent.
@@ -116,11 +116,11 @@ million tokens in dollars, to see in (status) what a chat costs. :cache-write an
 Set :codex-url \"https://example.org/v1/codex\" in the profile of a gateway that also serves
 the Codex API. Parensail then reads the effort levels and context window of each model there,
 and --persist and (persist \"8h\" \"goal\") use persistent reasoning for a model that has it.
-:web true enables direct reads by approval and Exa search over MCP (keyless quota).
-Use (open \"url\") to read a page without searching. To use your own Exa quota, set
-:web {:api-key-env \"EXA_API_KEY\"}. Only the approved search provider receives that key.
-Use :web {:search false} for reads only, or :web {:search {:server :name :tool \"search\"}}
-for an existing MCP tool accepting {:query text}. (web/search \"words\") sends your query;
+:web {:search {:server :name :tool \"search\"}} enables direct reads by approval, and search
+with this tool of a server in :mcp. The tool gets {:query text}, and with
+:arguments {:max 8} beside :tool also these. Use :web {:search false} for reads only and
+(open \"url\") to read a page without searching. :web true still searches with Exa, but a
+later version will need the name of the server. (web/search \"words\") sends your query;
 (web :on) allows agent searches until reset. Never include confidential terms in queries.
 Use :mcp {:name {:command \"...\" :args [...]}} for stdio or
 :mcp {:name {:url \"https://example.org/mcp\" :token-env \"TOKEN\"}} for HTTP.

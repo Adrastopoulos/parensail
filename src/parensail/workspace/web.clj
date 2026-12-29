@@ -15,15 +15,23 @@
 
 (defn- provider [web mcp]
   (let [search (if (map? web) (get web :search true) web)
-        {:keys [server tool]} (when (map? search) search)]
+        {:keys [server tool arguments]} (when (map? search) search)]
     (cond
       (not search) nil
       (true? search) exa
-      (and (keyword? server) (contains? mcp server) (string? tool) (not (str/blank? tool)))
+      (and (keyword? server) (contains? mcp server) (string? tool) (not (str/blank? tool))
+           (or (nil? arguments) (and (map? arguments) (every? keyword? (keys arguments)))))
       {:server server :label (str (symbol server) "/" tool) :tool tool
-       :arguments (fn [query _] {:query query})}
+       ;; The model chooses only the query.
+       :arguments (fn [query _] (assoc arguments :query query))}
       :else (throw (ex-info (str "Expected :web to be true, false, {:search false} or"
-                                 " {:search {:server KEY :tool \"NAME\"}} with a KEY from :mcp.") {})))))
+                                 " {:search {:server KEY :tool \"NAME\"}} with a KEY from :mcp, and maybe"
+                                 " :arguments {:name value} that the tool needs beside the query.") {})))))
+
+(defn unnamed?
+  "Whether these settings search without the name of a server."
+  [web mcp]
+  (= ::exa (:server (provider web mcp))))
 
 (defn servers
   "Returns the servers for mcp/open-session: the configured ones, and Exa when
