@@ -93,6 +93,13 @@
       (pos? width) (str (.columnSubSequence row 0 (int (dec width))) "…")
       :else "")))
 
+(defn clip-row
+  "An attributed row cut to width columns with an ellipsis."
+  ^AttributedString [^AttributedString row width]
+  (if (<= (.columnLength row) width)
+    row
+    (line nil [(.columnSubSequence row 0 (int (max 0 (dec width))))] ["…"])))
+
 (defn fill
   "The row on a background that reaches width columns, below the row's own styles."
   ^AttributedString [theme key ^AttributedString row width]

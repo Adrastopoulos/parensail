@@ -152,22 +152,21 @@
 (defn- diff-line [theme line]
   (styled line (theme/style theme (case (first line) \+ :good \- :bad \@ :code nil))))
 
-(defn- code-line [theme render text width]
-  (let [text (str (styled text))
-        ^AttributedString line (render text)
-        indent (re-find #"^ *" text)
+(defn- code-line [theme ^AttributedString line width]
+  (let [indent (re-find #"^ *" (str line))
         indent (if (< (* 2 (count indent)) width) indent "")]
     (beside (styled (str "  " indent)) (join (styled "↳ " (theme/style theme :dim)) (styled indent)) width
             #(wrap (.subSequence line (count indent) (.length line)) %))))
 
 (defn- code [{:keys [theme slack]} literal language width]
-  (let [render (if (#{"diff" "patch"} language)
-                 #(diff-line theme %)
-                 (let [language (highlight/language language)] #(highlight/line theme language %)))
-        width (+ width slack)
+  (let [width (+ width slack)
         literal (str/replace literal #"\n\z" "")]
     (when (seq literal)
-      (into [] (mapcat #(code-line theme render % width)) (str/split literal #"\n" -1)))))
+      (let [texts (map (comp str styled) (str/split literal #"\n" -1))]
+        (into [] (mapcat #(code-line theme % width))
+              (if (#{"diff" "patch"} language)
+                (map #(diff-line theme %) texts)
+                (highlight/lines theme (highlight/language language) texts)))))))
 
 (defn- fenced [{:keys [theme] :as env} ^FencedCodeBlock node width]
   (let [info (str/trim (str (.getInfo node)))
