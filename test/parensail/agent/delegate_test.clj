@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.delegate :as delegate]
             [parensail.agent.jobs :as jobs]
+            [support.pictures :refer [base64 picture]]
             [parensail.agent.worktree :as worktree]
             [support.http :as http]
             [parensail.repl.host :as repl]
@@ -397,6 +398,29 @@
                      (is (= "[\"new.fake\"]" report))
                      (is (= 1 (count commits))))
                    (is (some #(= "[[\"given\"] 2]" (:content (peek (:messages (:body %))))) @requests))))))))
+
+(defn- image-count [{:keys [body]}] (count (re-seq #"data:image/png;base64" (pr-str (:messages body)))))
+
+(deftest an-agent-sees-images-of-files-and-servers-also-in-its-next-turn
+  (with-repository
+    (fn [_ repo]
+      (with-open [out (io/output-stream (io/file repo "red.png"))] (.write out (picture "png" 20 10 0xff0000)))
+      (let [drawn (base64 (picture "png" 4 4 0xff))]
+        (in-chat repo {"Look" (fn [n _]
+                                (case (int n)
+                                  0 (cell "(file/image \"red.png\")")
+                                  1 (cell (format "(mcp/call \"given\" \"picture\" {:png \"%s\"})" drawn))
+                                  (answer "Seen.")))}
+                 {:mcp {:given {:command (str (System/getProperty "java.home") "/bin/java")
+                                :args ["-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "support.mcp-server"]}}}
+                 (fn [s run requests _]
+                   (run "(def a (agent/spawn {:task \"Look\" :mcp [\"given\"]})) 1")
+                   (is (= "Seen." (run "(agent/await a)")))
+                   (is (= [0 1 2] (map image-count @requests)))
+                   (run "(agent/send a \"Look again\")")
+                   (run "(agent/await a)")
+                   (is (= 2 (image-count (peek @requests))) "Its saved transcript has the images.")
+                   (is (empty? @(:own (:images s))) "The main conversation does not get them.")))))))
 
 (deftest leaving-does-not-wait-for-a-hook-that-never-ends-and-the-work-stays
   (with-repository
