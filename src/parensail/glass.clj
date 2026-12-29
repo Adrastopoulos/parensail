@@ -131,6 +131,16 @@
   (locking lock (when-not inline? (.clear display)))
   (paint! glass))
 
+(defn title!
+  "Names the terminal's tab or window."
+  [{:keys [^Terminal terminal lock left? state]} text]
+  (let [text (str/replace (str text) #"[\p{C}]" "")]
+    (locking lock
+      (when-not (or @left? (= text (:title @state)))
+        (swap! state assoc :title text)
+        (.write (.writer terminal) (str "\033]2;" text "\033\\"))
+        (.flush terminal)))))
+
 (defn copy!
   "Asks the terminal to put text on the clipboard. Returns what to tell the user.
   This is a write request: nothing here can read the clipboard."
@@ -412,7 +422,8 @@
   ;; with them on. Terminals then send wheel turns as arrow keys here, which
   ;; would replace the draft with old prompts. Save that setting and stop it.
   (.trackMouse terminal (if (and mouse? (not inline?)) Terminal$MouseTracking/Button Terminal$MouseTracking/Off))
-  (.write (.writer terminal) "\033[?1007s\033[?1007l\033[?2004h")
+  ;; The terminal keeps the title of the shell until the end.
+  (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h")
   ;; Ask for the text color and background. The answer comes in as input, so
   ;; nothing waits for a terminal that has none.
   (when color? (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\"))
@@ -427,7 +438,7 @@
       (vreset! left? true)
       (.trackMouse terminal Terminal$MouseTracking/Off)
       ;; Without support for saved modes, "on" is the default in such terminals.
-      (.write (.writer terminal) "\033[?2004l\033[?1007h\033[?1007r")
+      (.write (.writer terminal) "\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
       (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))
       (when-not inline? (.puts terminal InfoCmp$Capability/exit_ca_mode (object-array 0)))
       (.flush terminal))))

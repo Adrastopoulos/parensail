@@ -75,6 +75,8 @@
                             " json/read-str uses string keys by default. (sh! \"python3\" \"-c\" script) runs Python with its standard library."))
                      (when (contains? functions "file/edit")
                        "\nUse (file/edit path old new) for one exact replacement or (file/edit {path [[old new] ...] ...}) for related edits. Previews are automatic. Only use file/write for a file you intend to create or fully replace.")
+                     (when (contains? functions "session/name")
+                       "\nIn your first cell, also name the chat after its task with (session/name \"2-5 words\"). Name it again when the task changes.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
                      (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
    :parameters {:type "object" :required ["title" "code" "final"] :additionalProperties false
