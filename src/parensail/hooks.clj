@@ -20,11 +20,25 @@
 (defn- check! [ok? & text]
   (when-not ok? (throw (ex-info (str "The hooks file is not valid. " (str/join text)) {}))))
 
-(defn- checked [{:keys [functions] :as hooks}]
+(def ^:private store-keys #{:find :list :save :correct :forget})
+
+(defn- check-stores! [stores]
+  (check! (or (nil? stores) (map? stores)) ":memory must be a map.")
+  (doseq [[scope store] stores]
+    (check! (and (string? scope) (re-matches #"[a-z][a-z0-9-]*" scope) (not (#{"project" "global"} scope)))
+            "Name a store in :memory with a word such as \"shared\", but not \"project\" or \"global\". See " (pr-str scope) ".")
+    (check! (and (map? store) (:find store)) "The store " (pr-str scope) " needs the function :find.")
+    (doseq [[k v] store]
+      (check! (or (store-keys k) (= :with-prompts k)) "Unknown key in the store " (pr-str scope) ": " (pr-str k) ".")
+      (check! (if (store-keys k) (fn? v) (boolean? v)) (pr-str k) " of the store " (pr-str scope) " must be "
+              (if (store-keys k) "a function." "true or false.")))))
+
+(defn- checked [{:keys [functions memory] :as hooks}]
   (check! (map? hooks) "Its last value must be a map.")
-  (doseq [[k v] (dissoc hooks :functions)]
+  (doseq [[k v] (dissoc hooks :functions :memory)]
     (check! (#{:beside :before-call :on-message} k) "Unknown key: " (pr-str k) ".")
     (check! (fn? v) (pr-str k) " must be a function."))
+  (check-stores! memory)
   (check! (or (nil? functions) (map? functions)) ":functions must be a map.")
   (doseq [[name {:keys [usage invoke]}] functions
           :let [[_ space] (when (string? name) (re-matches #"([a-z][a-z0-9-]*)/[a-z][a-z0-9-]*[!?]?" name))]]
@@ -41,22 +55,22 @@
 
 (defn listing
   "What is active, by name."
-  [{:keys [functions] :as hooks}]
-  (vec (concat (sort (map name (keys (dissoc hooks :functions)))) (sort (keys functions)))))
+  [{:keys [functions memory] :as hooks}]
+  (vec (concat (sort (map name (keys (dissoc hooks :functions :memory)))) (map #(str "memory " %) (sort (keys memory))) (sort (keys functions)))))
 
 ;; Running
 
-(defn- run-limited
-  "Calls f on a thread of its own for at most limit-ms. Returns its :value or the
-  :error. A function that goes on after its interrupt is left behind. A platform
+(defn run-limited
+  "Calls f on a thread of its own for at most ms. Returns its :value or the :error,
+  which has :late in its data if the time was over. A function that goes on after its interrupt is left behind. A platform
   thread, because a loop without a pause would take a carrier of all virtual ones."
-  [f]
+  [ms f]
   (let [outcome (promise)
         thread (doto (Thread. ^Runnable #(deliver outcome (try {:value (f)} (catch Throwable e {:error e}))) "hook") (.setDaemon true) .start)]
     (try
-      (or (deref outcome limit-ms nil)
+      (or (deref outcome ms nil)
           (do (.interrupt thread)
-              {:error (ex-info (str "It did not end in " (/ limit-ms 1000.0) " s.") {})}))
+              {:error (ex-info (str "It did not end in " (/ ms 1000.0) " s.") {:late true})}))
       (catch InterruptedException e (.interrupt thread) (throw e)))))
 
 (defn- explain [^Throwable e] (or (ex-message e) (.getSimpleName (class e))))
@@ -85,7 +99,7 @@
   "The text for the model if the person's check does not let a call run, or nil."
   [{{:keys [before-call]} :hooks :keys [context] :as run} function args]
   (when before-call
-    (let [{:keys [value error]} (run-limited #(before-call (assoc context :function function :args args)))]
+    (let [{:keys [value error]} (run-limited limit-ms #(before-call (assoc context :function function :args args)))]
       (report! run "before-call" error "It refuses every call until it works. Repair the hooks file, then use (reload).")
       (cond error "Not run. The user's hook that checks calls failed, and nothing runs without it. Tell the user, who can repair it."
             (string? value) (str "Not run. " (str/trim value))

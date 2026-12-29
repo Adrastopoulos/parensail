@@ -45,10 +45,10 @@
   ;; part of emoji and of some scripts.
   (str/replace text #"[\p{Cc}\p{Cf}\p{Cs}&&[^\n\t\u200c\u200d]]" ""))
 
-(defn- one-line [text]
+(defn one-line [text]
   (str/trim (str/replace (clean text) #"[\s\p{Z}]+" " ")))
 
-(defn- clip [^String text limit]
+(defn clip [^String text limit]
   ;; The worker prints results with pr, so count an escaped character twice.
   (loop [i 0, size 0]
     (if (= i (.length text))

@@ -468,7 +468,10 @@
                 (if-let [profile (account server name)]
                   (access/sign-out! (access/lasting (session)) (keyword name) profile)
                   (mcp/sign-out! (:clients (session)) (keyword name))))
-      :forget-memory (fn [id] (memory/forget! (:memory (session)) id))
+      :forget-memory (fn [id]
+                       ;; A store of other people. A hook can keep the agent from this.
+                       (when (str/includes? (str id) "/") (confirm! server (str "Remove the fact " (pr-str id) " from its store?")))
+                       (memory/forget! (:memory (session)) id))
       :diff (fn [path] (project/diff (workspace) path))
       :candidates (fn [] (project/candidates (workspace)))
       :git-status (fn [dir] (when (= dir (workspace)) (project/status dir)))
