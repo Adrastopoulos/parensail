@@ -18,7 +18,7 @@
    {:name "OpenAI" :id :openai :protocol :openai-responses :base-url "https://api.openai.com/v1" :key "OPENAI_API_KEY"}
    {:name "Ollama on this computer" :id :ollama :protocol :openai-chat :base-url "http://localhost:11434/v1" :port 11434}
    {:name "LM Studio on this computer" :id :lm-studio :protocol :openai-chat :base-url "http://localhost:1234/v1" :port 1234}
-   {:name "Another service, by its address" :id :other :protocol :openai-chat}])
+   {:name "Another service, by its address" :id :other}])
 
 (defn- answers? [port]
   (with-open [socket (Socket.)]
@@ -62,7 +62,7 @@
   (println "Which service has your model?\n")
   (let [{:keys [id] :as service} (choose! "Service: " (remove #(some-> (:port %) answers? not) services) :name)]
     (if (= :other id)
-      (assoc service :base-url (ask! "Address of its OpenAI-compatible API, such as https://example.org/v1: "))
+      (assoc service :base-url (ask! "Address of its API, such as https://example.org/v1: "))
       service)))
 
 (defn- key!
@@ -75,14 +75,24 @@
                 (println)
                 (if (and key (str/blank? typed)) (recur service env) (assoc service :api-key (not-empty typed))))))
 
+(defn- listed
+  "The service with its :models. A service without a known protocol gets the first
+  one in which it lists them."
+  [{:keys [protocol] :as service}]
+  (if protocol
+    (assoc service :models (provider/newest-models (provider/connect (assoc service :retry-waits []))))
+    (try (listed (assoc service :protocol :openai-chat))
+         (catch clojure.lang.ExceptionInfo e
+           (try (listed (assoc service :protocol :anthropic-messages))
+                (catch clojure.lang.ExceptionInfo _ (throw e)))))))
+
 (defn- connected!
   "Asks for a service until it lists its models. Returns it with :models."
   [env]
   (loop []
-    (let [[service problem] (try (let [service (key! (service!) env)
-                                       models (provider/newest-models (provider/connect (assoc service :retry-waits [])))]
-                                   (if (seq models)
-                                     [(assoc service :models models)]
+    (let [[service problem] (try (let [service (listed (key! (service!) env))]
+                                   (if (seq (:models service))
+                                     [service]
                                      [nil "This service has no model. Add one there first."]))
                                  (catch clojure.lang.ExceptionInfo e
                                    (if (= "Nothing was saved." (ex-message e)) (throw e) [nil (ex-message e)])))]
