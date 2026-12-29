@@ -82,7 +82,11 @@
   (some (fn [task] (when (some #(and (= :caller (:from %)) (= message-id (:id %))) (:messages task)) task))
         (owned inbox caller)))
 
-(defn- check-context! [inbox context]
+(defn- check-context!
+  "Refuses a context that is not this chat. The protocol demands an error then,
+  and forbids to go on with another context (section 3.4.1). The official kit has
+  no expected error for this case and counts the refusal as a failure."
+  [inbox context]
   (when-not (contains? #{nil "" (:context @inbox)} context) (fail! :invalid "This contextId is not the open chat.")))
 
 (defn- add-to! [inbox caller task-id message]
