@@ -38,8 +38,21 @@
     ;; The computer can have no room for one more process. They still have to end.
     (catch IOException _ nil)))
 
-(defn- freeze! [procs]
-  (signal! (into ["/bin/sh" "-c" "kill -STOP \"$@\"" "sh"] (map #(str (.pid ^ProcessHandle %))) procs)))
+(def ^:private pause
+  "A process that is just starting another one finishes that before it stands still, and
+  until then nobody can see the new one. So this waits until all of them do (T), or
+  have ended (Z, or no line)."
+  "kill -STOP \"$@\" 2> /dev/null
+all=$(IFS=,; echo \"$*\")
+for look in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  ps -o stat= -p \"$all\" | grep -qv '^[TZ]' || exit 0
+  sleep 0.02
+done")
+
+(defn- freeze!
+  "Pauses processes. After it, they have no children that nobody can see."
+  [procs]
+  (signal! (into ["/bin/sh" "-c" pause "sh"] (map #(str (.pid ^ProcessHandle %))) procs)))
 
 (def ^:private freeze-limit
   "How many times to look for new processes. Each level of a tree needs one or two."
