@@ -8,4 +8,4 @@ kit=target/a2a-tck
 commit=5e6f37c
 if [ ! -d $kit ]; then git clone --quiet https://github.com/a2aproject/a2a-tck $kit; fi
 git -C $kit checkout --quiet $commit
-exec clojure -Srepro -Scp "$(clojure -Srepro -Spath -A:test)" -M -m parensail.protocol.a2a-kit "$kit" "${1:-must}"
+exec clojure -Srepro -Scp "$(clojure -Srepro -Spath -A:test)" -M -m integration.a2a-kit "$kit" "${1:-must}"

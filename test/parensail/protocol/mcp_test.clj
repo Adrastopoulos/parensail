@@ -4,14 +4,14 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.capabilities :as capabilities]
             [parensail.protocol.mcp :as mcp]
-            [parensail.mcp.server :as server])
+            [support.mcp-server :as server])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.lang ProcessHandle]
            [java.net InetSocketAddress]))
 
 (def ^:private java-command
   [(str (System/getProperty "java.home") "/bin/java")
-   "-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "parensail.mcp.server"])
+   "-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "support.mcp-server"])
 
 (def ^:private stdio-server
   {:command (first java-command) :args (rest java-command) :env {"DEST" "HOME"}})

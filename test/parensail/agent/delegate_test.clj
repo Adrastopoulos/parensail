@@ -7,7 +7,7 @@
             [parensail.agent.delegate :as delegate]
             [parensail.agent.jobs :as jobs]
             [parensail.agent.worktree :as worktree]
-            [parensail.provider.http :as http]
+            [support.http :as http]
             [parensail.repl.host :as repl]
             [parensail.session.activity :as activity]
             [parensail.session.history :as history]
@@ -383,9 +383,9 @@
   (with-repository
     (fn [_ repo]
       (let [java (str (System/getProperty "java.home") "/bin/java")
-            servers {:given {:command java :args ["-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "parensail.mcp.server"]}
+            servers {:given {:command java :args ["-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "support.mcp-server"]}
                      :kept {:command java :args []}}
-            fake {:fake {:command [(.getCanonicalPath (io/file "test/parensail/code/server.py"))] :extensions ["fake"]}}]
+            fake {:fake {:command [(.getCanonicalPath (io/file "test/support/language_server.py"))] :extensions ["fake"]}}]
         (in-chat repo {"Look" (fn [n text]
                                 (case (int n)
                                   0 (cell "[(mcp/servers) (count (mcp/tools \"given\"))]")
