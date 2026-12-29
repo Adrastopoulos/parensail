@@ -121,9 +121,9 @@
 (defn- search [{:keys [clients approve]} {:keys [server label tool arguments]} redact query limit]
   (let [query (if (string? query) (one-line query) "")]
     (when-not (<= 1 (count query) 1000)
-      (throw (ex-info "Expected a search query of 1 to 1000 characters." {})))
+      (throw (ex-info "Expected a search query of 1 to 1000 characters." {:argument true})))
     (when-not (and (int? limit) (<= 1 limit 8))
-      (throw (ex-info "Expected a limit from 1 to 8." {})))
+      (throw (ex-info "Expected a limit from 1 to 8." {:argument true})))
     (host/approve! approve {:search query :provider label :limit limit})
     (let [response (try (mcp/call clients server tool (arguments query limit))
                         (catch clojure.lang.ExceptionInfo e
@@ -153,7 +153,7 @@
     (fn
       ([url]
        (when-not (and (string? url) (<= 1 (count url) 2048))
-         (throw (ex-info "Expected a page URL of up to 2048 characters." {})))
+         (throw (ex-info "Expected a page URL of up to 2048 characters." {:argument true})))
        (let [{:keys [status body location content-type headers]} (host/fetch approve url)
              address {:status status :url url :headers headers}]
          (reset! last-page nil)

@@ -160,6 +160,30 @@
           (is (thrown-with-msg? Exception #"declined" (tools "remote" "echo")))))
       (finally (stop)))))
 
+(deftest a-call-with-wrong-arguments-is-neither-asked-about-nor-sent
+  (let [find-tool {:name "find" :inputSchema {:type "object" :required ["text"] :properties {:text {:type "string"}}}}
+        {:keys [url requests stop]} (start-http (fn [{:keys [body] :as request}]
+                                                  (let [{:strs [id method]} (when (seq body) (json/read-str body))]
+                                                    (if (= "tools/list" method)
+                                                      [200 {"Content-Type" "application/json"} (json/write-str {:jsonrpc "2.0" :id id :result {:tools [find-tool]}})]
+                                                      (mcp-http request)))))
+        servers {:remote {:url url}}
+        asked (atom [])
+        sent #(count (filter (fn [{:keys [body]}] (str/includes? body "tools/call")) @requests))]
+    (try
+      (with-open [clients (mcp/open-session servers)]
+        (let [ops (capabilities/operations {:mcp servers :clients clients :approve #(swap! asked conj %)})
+              call (get-in ops ["mcp/call" :invoke])]
+          (dotimes [_ 2]
+            (is (thrown-with-msg? Exception #"(?s)required property 'text'.*Example: \(mcp/call \"remote\" \"find\" \{:text \"text\"\}\)"
+                                  (call "remote" "find" {"query" "sail"}))))
+          (is (= 1 (count @asked)) "The schema is known the second time.")
+          (is (zero? (sent)))
+          (testing "the check does not open the list of tools"
+            ((get-in ops ["mcp/tools" :invoke]) "remote")
+            (is (= :list-tools (:request (peek @asked)))))))
+      (finally (stop)))))
+
 (deftest a-failed-catalog-is-not-replayed-or-silently-retried
   (let [down? (atom true)
         {:keys [url stop]} (start-http (fn [r]

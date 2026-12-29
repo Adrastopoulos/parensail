@@ -84,7 +84,7 @@
 
 (defn- arguments [args]
   (when-not (and (seq args) (every? string? args) (not (str/blank? (first args))))
-    (throw (ex-info "Expected a command followed by string arguments." {})))
+    (throw (ex-info "Expected a command followed by string arguments." {:argument true})))
   (vec args))
 
 (defn directory
@@ -150,7 +150,7 @@
   (let [uri (when (string? url) (try (URI/create url) (catch IllegalArgumentException _ nil)))]
     (when-not (and uri (.getHost uri) (not (.getUserInfo uri))
                    (#{"https" "http"} (.getScheme uri)))
-      (throw (ex-info "Expected an HTTP(S) URL without credentials." {})))
+      (throw (ex-info "Expected an HTTP(S) URL without credentials." {:argument true})))
     (approve! approve {:GET (.toASCIIString uri)})
     ;; A redirect changes the authorized destination. Return it for a separate request.
     (try

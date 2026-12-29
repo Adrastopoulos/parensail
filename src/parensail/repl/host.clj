@@ -112,15 +112,20 @@
 
 (def ^:private call-limit "Requests that one form can have open. pmap needs about as many as there are cores." 64)
 
-(defn- outcome [{:keys [operations offered]} op args]
-  (let [{:keys [invoke usage]} (or (get operations op) (get @offered op))]
+(defn- outcome
+  "The answer to a request. For a wrong argument it has the usage, and a call that is right."
+  [{:keys [operations offered]} op args]
+  (let [{:keys [invoke usage example]} (or (get operations op) (get @offered op))
+        right (str "Usage: " usage (when example (str "\nExample: " example)))]
     (try
       (when-not (and invoke (vector? args))
         (throw (ex-info "Unavailable host operation." {})))
       ["ok" (apply invoke args)]
-      (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)])
-      (catch clojure.lang.ArityException _ ["error" (str "Usage: " usage)])
+      (catch clojure.lang.ExceptionInfo e ["error" (cond-> (ex-message e) (:argument (ex-data e)) (str "\n" right))])
+      (catch clojure.lang.ArityException _ ["error" right])
       (catch InterruptedException _ ["error" "Stopped."])
+      ;; A value of another type than the function expects.
+      (catch ClassCastException _ ["error" (str op " got a value of the wrong type.\n" right)])
       (catch Throwable e ["error" (str op " failed: " (or (ex-message e) (.getSimpleName (class e))))]))))
 
 (defn- reply!
