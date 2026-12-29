@@ -30,6 +30,7 @@
             [parensail.session.media :as media]
             [parensail.session.memory :as memory]
             [parensail.session.memory.outside :as outside]
+            [parensail.ui.approval :as approval]
             [parensail.ui.mention :as mention]
             [parensail.security.permissions :as permissions]
             [parensail.security.policy :as policy]
@@ -605,6 +606,20 @@
             (throw e)))
         (finally (.interrupt timer))))))
 
+(defn- rests!
+  "A turn is over. Without anything that goes on by itself, the chat waits for the
+  person. A turn for another agent has given its answer to that one."
+  [{:keys [state background hooks-run wakes?]} prompt error]
+  (when (and wakes? (not (a2a/notification? (str (:content (attachment/content prompt))))))
+    (let [{:keys [messages]} @state]
+      (hooks/waits! hooks-run
+                    (if error
+                      {:reason "failed" :text (or (ex-message error) (.getSimpleName (class error)))}
+                      {:reason "done" :text (:content (peek messages))})
+                    #(let [now @state]
+                       (and (nil? (:running-effort now)) (identical? messages (:messages now))
+                            (zero? (jobs/running background)) (not (jobs/news? background))))))))
+
 (defn prompt!
   "Runs one turn. The prompt is text or, with images, a map of :content and :images."
   ([session prompt] (prompt! session prompt nil))
@@ -614,7 +629,11 @@
        (throw (ex-info "A prompt is required." {})))
      (when-not (and (string? content) (attachment/valid? message) (every? #(media/known? (:images session) %) images))
        (throw (ex-info "An image in this prompt is not part of the conversation. Attach it again." {}))))
-   (within! budget #(turn! session prompt budget))))
+   (try (within! budget #(turn! session prompt budget))
+        (rests! session prompt nil)
+        ;; Who stops a turn is there.
+        (catch InterruptedException e (throw e))
+        (catch Exception e (rests! session prompt e) (throw e)))))
 
 (defn aside!
   "Answers a question beside the conversation, also during a turn. Neither the
@@ -843,7 +862,11 @@
       (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
             authorize! (partial permissions/authorize! policy
-                                (fn [action] (activity/during meter :approval #(approve action))))
+                                (fn [action]
+                                  (let [open? (atom true)]
+                                    (hooks/waits! hooks-run {:reason "question" :text (approval/question action)} #(deref open?))
+                                    (try (activity/during meter :approval #(approve action))
+                                         (finally (reset! open? false))))))
             state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
                                                  {:restarted? (boolean snapshot)}
                                                  (when (and model-override (not= model-override (:model snapshot)))
