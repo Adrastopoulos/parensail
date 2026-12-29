@@ -227,6 +227,7 @@
    :confined confined
    :program program
    :inner-id inner-id
+   :own-ports? true
    :started started
    :developer-tools (constantly nil)
    :program-directories (constantly ["/usr/local/bin" "/usr/bin" "/bin" "/usr/sbin" "/sbin"])

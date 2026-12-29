@@ -36,6 +36,11 @@
   [limits]
   ((:confined system) limits))
 
+(defn own-ports?
+  "Whether a confined program can open a port that only itself and its children reach."
+  []
+  (:own-ports? system))
+
 (defn check!
   "Throws an error that says what to do if the sandbox cannot work on this computer."
   []
