@@ -1,66 +1,62 @@
 (ns parensail.highlight
-  "Colors for one line of code. It knows comments, strings, numbers and common
-  keywords, not grammar, so a line inside a longer string or comment can be wrong."
+  "Colors for code. RSyntaxTextArea is a text area for Swing, but its tokenizers
+  work without a window. This gives their tokens the styles of the theme."
   (:require [clojure.string :as str]
             [parensail.theme :as theme])
-  (:import [org.jline.utils AttributedString AttributedStringBuilder]))
+  (:import [java.io File]
+           [javax.swing.text Segment]
+           [org.fife.ui.rsyntaxtextarea FileTypeUtil SyntaxConstants Token TokenMaker TokenMakerFactory TokenTypes]
+           [org.jline.utils AttributedString AttributedStringBuilder]))
 
-(def ^:private families
-  (into {} (for [[family names] {:hash "py python rb ruby sh bash zsh shell yaml yml toml tf hcl nix dockerfile make makefile r pl"
-                                 :slash "js jsx mjs ts tsx javascript typescript java kt kts kotlin go rs rust c h cc cpp hpp cs swift scala php proto groovy gradle json jsonc"
-                                 :dash "sql lua hs haskell"
-                                 :lisp "clj cljs cljc edn clojure lisp el scm"}
-                 name (str/split names #" ")]
-             [name family])))
-
-(def ^:private keywords
-  (into #{} (str/split (str "and as async await begin break case catch class const continue data def default defer del do elif else"
-                            " end enum except export extends false finally fn for from fun func function go if impl implements import"
-                            " in interface is lambda let local match mod module mut new nil none None not null object or override"
-                            " package pass private protected pub public raise return select self static struct super switch then this"
-                            " throw throws trait true True False try type union until use val var void when where while with yield"
-                            " SELECT FROM WHERE INSERT INTO UPDATE DELETE SET JOIN LEFT INNER ON GROUP ORDER BY LIMIT CREATE TABLE"
-                            " ALTER DROP AND OR NOT NULL AS IN WITH VALUES"
-                            " defn defn- defmacro defmulti defmethod defonce defprotocol defrecord deftest deftype ns cond condp"
-                            " if-let if-not when-let when-not loop recur doseq dotimes require quote -> ->> some-> some->> cond->")
-                       #" ")))
-
-(def ^:private lexers
-  (let [string "\"(?:\\\\.|[^\"\\\\])*\"?"
-        quoted "|'(?:\\\\.|[^'\\\\])*'|`[^`]*`"
-        number "(?<![\\w.])\\d[\\w.]*"
-        word "[\\p{L}_$][\\w$]*"
-        lexer (fn [comment string word] (re-pattern (str "(" comment ")|(" string ")|(" number ")|(" word ")")))]
-    {:hash (lexer "(?<!\\S)#.*" (str string quoted) word)
-     :slash (lexer "//.*|/\\*.*?(?:\\*/|$)" (str string quoted) word)
-     :dash (lexer "--.*" (str string quoted) word)
-     :lisp (lexer ";.*" string ":?[\\p{L}*!?<>=+_-][\\w*!?<>=+./'-]*")}))
+;; Names that the library does not know, by a file extension that it does.
+(def ^:private aliases
+  {"cljs" "clj" "cljc" "clj" "edn" "clj" "scm" "lisp" "mjs" "js" "cjs" "js" "mts" "ts" "cts" "ts"
+   "jsonc" "json" "bash" "sh" "shell" "sh" "c++" "cpp" "csharp" "cs"})
 
 (defn language
   "The language of a path or of the name in a code fence, or nil."
   [name]
-  (families (peek (str/split (str/lower-case (str name)) #"[./]"))))
+  (let [file (peek (str/split (str name) #"/"))
+        word (str/lower-case (or (peek (str/split (str file) #"\.")) ""))
+        known #(when-not (= SyntaxConstants/SYNTAX_STYLE_NONE %) %)
+        of-file #(known (.guessContentType (FileTypeUtil/get) (File. ^String %)))]
+    (when (seq word)
+      (or (of-file file)
+          (of-file (str "x." (aliases word word)))
+          (known ((set (.keySet (TokenMakerFactory/getDefaultInstance))) (str "text/" word)))))))
 
-(defn- kind [family ^String text end [_ comment string number word]]
-  (cond
-    comment :comment
-    string :string
-    number :number
-    (and (= :lisp family) (str/starts-with? word ":")) :number
-    (contains? keywords word) :keyword
-    (and (not= :lisp family) (< end (.length text)) (= \( (.charAt text end))) :call))
+(def ^:private kinds
+  (into {} (for [[kind types] {:comment [TokenTypes/COMMENT_EOL TokenTypes/COMMENT_MULTILINE TokenTypes/COMMENT_DOCUMENTATION
+                                         TokenTypes/COMMENT_KEYWORD TokenTypes/COMMENT_MARKUP TokenTypes/MARKUP_COMMENT]
+                               :keyword [TokenTypes/RESERVED_WORD TokenTypes/RESERVED_WORD_2 TokenTypes/LITERAL_BOOLEAN
+                                         TokenTypes/MARKUP_TAG_NAME]
+                               :call [TokenTypes/FUNCTION TokenTypes/DATA_TYPE TokenTypes/MARKUP_TAG_ATTRIBUTE]
+                               :string [TokenTypes/LITERAL_STRING_DOUBLE_QUOTE TokenTypes/LITERAL_CHAR TokenTypes/LITERAL_BACKQUOTE
+                                        TokenTypes/REGEX TokenTypes/MARKUP_TAG_ATTRIBUTE_VALUE
+                                        TokenTypes/ERROR_STRING_DOUBLE TokenTypes/ERROR_CHAR]
+                               :number [TokenTypes/LITERAL_NUMBER_DECIMAL_INT TokenTypes/LITERAL_NUMBER_FLOAT
+                                        TokenTypes/LITERAL_NUMBER_HEXADECIMAL TokenTypes/ANNOTATION TokenTypes/PREPROCESSOR]}
+                 type types]
+             [type kind])))
 
-(defn line
-  "The text of one line with styles. The text itself does not change."
-  ^AttributedString [theme language ^String text]
-  (if-let [lexer (when theme (lexers language))]
-    (let [matcher (re-matcher lexer text)
-          out (AttributedStringBuilder.)]
-      (loop [start 0]
-        (if (.find matcher)
-          (do (.append out (subs text start (.start matcher)))
-              (.append out (.group matcher) (theme/style theme (kind language text (.end matcher) (re-groups matcher))))
-              (recur (.end matcher)))
-          (.append out (subs text start))))
-      (.toAttributedString out))
-    (AttributedString. text)))
+(defn- segment [^String text]
+  (Segment. (.toCharArray text) 0 (.length text)))
+
+(defn- row [^TokenMaker maker theme text state]
+  (let [out (AttributedStringBuilder.)]
+    (loop [^Token token (.getTokenList maker (segment text) (int state) 0)]
+      (when (and token (.isPaintable token))
+        (.append out (.getLexeme token) (theme/style theme (kinds (.getType token))))
+        (recur (.getNextToken token))))
+    (.toAttributedString out)))
+
+(defn lines
+  "Consecutive lines of code with styles, so that a comment or string can go over
+  several of them. The text itself does not change."
+  [theme language texts]
+  (if-not (and theme language)
+    (mapv #(AttributedString. ^String %) texts)
+    (let [maker (.getTokenMaker (TokenMakerFactory/getDefaultInstance) language)]
+      (first (reduce (fn [[rows state] text]
+                       [(conj rows (row maker theme text state)) (.getLastTokenTypeOnLine maker (segment text) (int state))])
+                     [[] TokenTypes/NULL] texts)))))
