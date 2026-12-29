@@ -9,7 +9,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.session.attachment :as attachment]
-            [parensail.agent.context :as context]))
+            [parensail.agent.context :as context])
+  (:import [java.util Collection]
+           [java.util.concurrent ExecutionException Executors Future]))
 
 (def instructions (slurp (io/resource "parensail/system.md")))
 
@@ -79,10 +81,11 @@
                        "\nIn your first cell, also name the chat after its task with (session/name \"2-5 words\"). Name it again when the task changes.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
                      (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
-   :parameters {:type "object" :required ["title" "code" "final" "wait"] :additionalProperties false
+   :parameters {:type "object" :required ["title" "code" "final" "reads" "wait"] :additionalProperties false
                 :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
                              :final {:type "boolean" :description (str "True for an exact, checked result. Return the answer string, print nothing, throw on failure. "
                                                                        "False to inspect the result before answering.")}
+                             :reads {:type "boolean" :description "True if the cell only reads. Such cells of one answer run at the same time."}
                              :wait {:type ["integer" "null"]
                                     :description "Milliseconds to wait for the result, 250 to 30000. Null means 10000. After that the cell goes on in the background and its end is told to you."}
                              :code {:type "string"}}}})
@@ -117,10 +120,27 @@
 (defn- skip-calls [completed calls reason]
   (into completed (map (fn [{:keys [id]}] {:role "tool" :tool_call_id id :content reason :skipped? true})) calls))
 
+(defn- reads? [{:keys [function]}]
+  (try (true? (get (json/read-str (:arguments function)) "reads")) (catch Exception _ false)))
+
+(defn- together
+  "The calls that can run now: one, or several in a row that only read."
+  [calls]
+  (or (seq (take-while reads? calls)) (take 1 calls)))
+
+(defn- results
+  "Evaluates calls at the same time. A stop ends all of them."
+  [evaluate calls]
+  (if-not (next calls)
+    [(tool-result evaluate (first calls))]
+    (with-open [threads (Executors/newVirtualThreadPerTaskExecutor)]
+      (try (mapv #(.get ^Future %) (.invokeAll threads ^Collection (mapv (fn [call] (bound-fn [] (tool-result evaluate call))) calls)))
+           (catch ExecutionException e (throw (ex-cause e)))))))
+
 (defn tools [{:keys [evaluate checkpoint! steer!]} messages calls]
   ;; A new instruction can supersede an in-flight plan. Acknowledge all tool IDs
   ;; without executing superseded actions or leaving half a round on disk.
-  (loop [completed messages, [call & more :as pending] calls]
+  (loop [completed messages, pending calls]
     ;; A stop between two calls must not erase the result just returned.
     ;; The unstarted suffix still needs one acknowledgement per tool ID.
     (when (Thread/interrupted)
@@ -129,17 +149,18 @@
     (if-let [input (when steer! (steer!))]
       (conj (skip-calls completed pending "Not run. The user redirected this task.")
             (merge {:role "user"} (attachment/content input)))
-      (if-not call
+      (if (empty? pending)
         completed
-        (do
-            ;; Publish the last success before starting another write. Only the
-            ;; first pending call can be in flight if the process dies here.
+        (let [now (together pending)
+              more (drop (count now) pending)]
+          ;; Publish the last success before starting another write. Only these
+          ;; calls can be in flight if the process dies here.
           (when checkpoint!
             (checkpoint! (-> completed
-                             (skip-calls [call] "Interrupted. Inspect the workspace before retrying; effects may be partial.")
+                             (skip-calls now "Interrupted. Inspect the workspace before retrying; effects may be partial.")
                              (skip-calls more "Not run. Previous call interrupted."))))
           (when (Thread/interrupted) (throw (InterruptedException.)))
-          (recur (conj completed (tool-result evaluate call)) more))))))
+          (recur (into completed (results evaluate now)) more))))))
 
 (defn- send!
   "Sends the next request, with one more message behind the transcript if there is an

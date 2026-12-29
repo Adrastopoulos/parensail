@@ -27,28 +27,39 @@
   [{:keys [partial]}]
   (when-let [flush @partial] (vreset! partial nil) (flush nil)))
 
-(defn- show-pending!
-  "Changes and failures inside a running cell show at once, below what is final."
-  [{:keys [ui cell trace]}]
-  (when (= "compact" @trace)
-    (let [{:keys [title code blocks]} @cell]
-      (term/preview! ui (when (seq blocks)
-                          (cons [:step {:mark :open :title (or title (str "clj " code))}] blocks))))))
+(defn- running-cell
+  "The open cell with this ID. Several can run at the same time."
+  [{:keys [open]} id]
+  (some #(when (= id (:id %)) %) @open))
 
-(defn- record! [{:keys [cell ui] :as events} kind body]
-  (if @cell
-    (do (vswap! cell update :blocks (fnil conj []) [kind body])
+(defn- update-cell! [{:keys [open]} id f & args]
+  (vswap! open (partial mapv #(if (= id (:id %)) (apply f % args) %))))
+
+(defn- close-cell! [{:keys [open]} id]
+  (vswap! open (partial filterv #(not= id (:id %)))))
+
+(defn- show-pending!
+  "Changes and failures inside running cells show at once, below what is final."
+  [{:keys [ui open trace]}]
+  (when (= "compact" @trace)
+    (term/preview! ui (mapcat (fn [{:keys [title code blocks]}]
+                                (when (seq blocks) (cons [:step {:mark :open :title (or title (str "clj " code))}] blocks)))
+                              @open))))
+
+(defn- record! [{:keys [ui] :as events} id kind body]
+  (if (running-cell events id)
+    (do (update-cell! events id update :blocks (fnil conj []) [kind body])
         (show-pending! events))
     (term/work! ui kind body)))
 
 (defn- commit!
-  "Moves the cell that ran, with what it did, into the conversation."
-  [{:keys [ui cell]} result failed stopped?]
-  (let [{:keys [title code blocks command commands started]} @cell
-        changes (filter #(= :change (first %)) blocks)
+  "Moves a cell that ran, with what it did, into the conversation."
+  [{:keys [ui] :as events} {:keys [id title code blocks command commands started]} result failed stopped?]
+  (close-cell! events id)
+  (let [changes (filter #(= :change (first %)) blocks)
         ;; One change needs no heading of its own.
         single (when (and (= 1 (count changes)) (not stopped?) (not failed)) (second (first changes)))]
-    (term/preview! ui nil)
+    (show-pending! events)
     (term/work! ui :step (views/step {:title title :code code :result result :failed (or failed false) :stopped? stopped? :change single
                                       :command (when command
                                                  (str command (when (> commands 1) (str "  +" (dec commands) " more"))))
@@ -59,10 +70,11 @@
 (defn handle-event!
   "Shows one event of the running job. Called for each event by name, so a new
   definition applies to the next one."
-  [{:keys [ui trace partial cells cell receipt command] :as events}
-   {:keys [type code title text error? failed action args exit out] :as event}]
+  [{:keys [ui trace partial cells open receipt command] :as events}
+   {:keys [type id code title text error? failed action args exit out] cell-id :cell :as event}]
   (when-not (#{:delta :output :usage} type) (finish! events))
-  (let [compact? (= "compact" @trace)
+  (let [cell (running-cell events cell-id)
+        compact? (= "compact" @trace)
         full? (= "full" @trace)]
     (case type
       :delta (do (when-not @partial
@@ -73,7 +85,7 @@
       :usage (when (and (:input event) (not= (:input event) (:input @(:activity ui))))
                (swap! (:activity ui) #(when % (assoc % :input (:input event))))
                (term/refresh! ui))
-      :cell (do (vreset! cell {:code code :title title})
+      :cell (do (vswap! open conj {:id id :code code :title title})
                 (when full?
                   (when title (term/note! ui title))
                   (term/message! ui (str "clj  " code))))
@@ -81,31 +93,33 @@
                 (swap! (:activity ui) #(-> % (update :files (fnil conj #{}) (:path event))
                                            (update :added (fnil + 0) (:added event))
                                            (update :removed (fnil + 0) (:removed event))))
-                (let [change (dissoc event :type)]
+                (let [change (dissoc event :type :cell)]
                   (cond full? (term/work! ui :change change)
-                        compact? (record! events :change change))))
-      :command (let [label (str/join " " args)]
-                 (vreset! command (term/compact-label label 240))
-                 (when @cell (vswap! cell #(-> % (assoc :command @command) (update :commands (fnil inc 0)))))
+                        compact? (record! events cell-id :change change))))
+      :command (let [label (str/join " " args)
+                     short (term/compact-label label 240)]
+                 (if cell
+                   (update-cell! events cell-id #(-> % (assoc :command short) (update :commands (fnil inc 0))))
+                   (vreset! command short))
                  (term/status! ui (str "Running " (first args)))
-                 (when (and compact? (not @cell)) (term/trace! ui "  $  " label)))
+                 (when (and compact? (not cell)) (term/trace! ui "  $  " label)))
       :output (when-not (= "quiet" @trace) (term/progress! ui text))
-      :sources (when (or (nil? @cell) (not= "quiet" @trace))
-                 (term/sources! ui (:sources event) (nil? @cell)))
-      :exit (let [label @command]
+      :sources (when (or (nil? cell) (not= "quiet" @trace))
+                 (term/sources! ui (:sources event) (nil? cell)))
+      :exit (let [label (if cell (:command cell) @command)]
               (swap! receipt record-event {:exit exit :command label})
-              (vreset! command nil)
+              (when-not cell (vreset! command nil))
               (when (and compact? (not (zero? exit)))
                 ;; The tail usually has the cause; a traceback header alone rarely helps.
                 (let [out (if-let [workspace (:workspace event)] (str/replace out (str workspace "/") "") out)]
-                  (record! events :failure {:command (or label "Command") :exit exit
-                                            :lines (vec (take-last 3 (remove str/blank? (str/split-lines out))))}))))
-      :result (let [{:keys [code running?]} @cell]
+                  (record! events cell-id :failure {:command (or label "Command") :exit exit
+                                                    :lines (vec (take-last 3 (remove str/blank? (str/split-lines out))))}))))
+      :result (let [{:keys [code running?] :as cell} (running-cell events id)]
                 (when (and running? (not error?)) (swap! cells remember {:code code :result text}))
                 (cond
-                  (and compact? @cell) (commit! events text failed (or error? (not running?)))
+                  (and compact? cell) (commit! events cell text failed (or error? (not running?)))
                   (and full? (not error?)) (term/message! ui (str "→  " text)))
-                (vreset! cell nil)
+                (close-cell! events id)
                 (when-not error? (term/images! ui {:images (:images event)})))
       :host (term/status! ui (cond (:outside-sandbox action) "Host command"
                                    (:search action) (str "Searching " (:provider action))
@@ -116,18 +130,18 @@
                  (term/status! ui text))
       :status (do
                 ;; Only model evaluations have a preceding proposal.
-                (when (and (= text "Evaluating") @cell (not (:running? @cell)))
-                  (vswap! cell assoc :running? true :started (term/clock ui))
+                (when (and (= text "Evaluating") cell (not (:running? cell)))
+                  (update-cell! events cell-id assoc :running? true :started (term/clock ui))
                   (swap! (:activity ui) update :cells inc))
                 (term/status! ui (cond
                                    (and compact? title) (str "Preparing · " title)
-                                   (and compact? (= text "Evaluating") (:title @cell)) (:title @cell)
+                                   (and compact? (= text "Evaluating") (:title cell)) (:title cell)
                                    :else text)))
       nil)))
 
 (defn events [ui verbose]
   (let [state {:ui ui :trace (atom (if verbose "full" "compact")) :partial (volatile! nil) :cells (atom [])
-               :cell (volatile! nil) :receipt (atom {}) :command (volatile! nil)}]
+               :open (volatile! []) :receipt (atom {}) :command (volatile! nil)}]
     (assoc state :event! #(handle-event! state %))))
 
 (defonce ^:private ^AtomicLong numbers (AtomicLong.))
@@ -287,7 +301,7 @@
     (term/summary! ui (views/turn-summary {:elapsed (term/elapsed started) :cells cells :files (count files)
                                            :added (or added 0) :removed (or removed 0)}))))
 
-(defn- run-job! [{:keys [ui runner active trace cell] :as app} generation f]
+(defn- run-job! [{:keys [ui runner active trace open] :as app} generation f]
   (when (locking active
           (when (= generation (:generation @active))
             (swap! active assoc :thread (Thread/currentThread))))
@@ -306,9 +320,9 @@
         (try
           (finish! app)
           ;; An image or a link that stops can lose the result of a cell.
-          (when @cell
-            (when (= "compact" @trace) (commit! app "Interrupted" nil true))
-            (vreset! cell nil))
+          (doseq [cell @open]
+            (when (= "compact" @trace) (commit! app cell "Interrupted" nil true)))
+          (vreset! open [])
           (when-not (= "quiet" @trace) (report! @(:activity ui) ui))
           ;; Esc after the work is done only skips the summary.
           (catch InterruptedException _)
