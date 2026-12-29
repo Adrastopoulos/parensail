@@ -31,7 +31,7 @@ cd my-project
 parensail
 ```
 
-The first start asks for your model: Anthropic, OpenAI, Ollama or LM Studio on your computer, or any other address with an OpenAI-compatible API. It writes the answers to `~/.config/parensail/config.edn`, where you can add more services.
+The first start asks for your model: Anthropic, OpenAI, Ollama or LM Studio on your computer, or any other address that speaks the API of OpenAI or Anthropic. It writes the answers to `~/.config/parensail/config.edn`, where you can add more services.
 
 `parensail --help` explains every option and setting.
 
