@@ -105,6 +105,24 @@
           (testing "a caller that is slow to show the text"
             (is (= "It is 3." (:content (complete connection prompt :emit (fn [_] @pause)))))))))))
 
+(deftest an-answer-that-brings-only-signs-of-life-does-not-hold-the-turn-forever
+  (doseq [[protocol sign] {:openai-chat ": keep-alive\n\n"
+                           :openai-responses "data: {\"type\":\"keepalive\"}\n\n"
+                           :anthropic-messages "event: ping\ndata: {\"type\":\"ping\"}\n\n"}]
+    (testing protocol
+      (let [alive (fn [exchange]
+                    (start! exchange 200 0 {})
+                    (try (dotimes [_ 200] (write! exchange sign) (Thread/sleep 50))
+                         (catch IOException _)))]
+        (with-redefs [provider/ping-limit-ms 500]
+          (with-provider protocol [alive]
+            (fn [connection _]
+              (is (thrown-with-msg? Exception #"stopped responding" (complete connection prompt)))))
+          (testing "the request is sent again"
+            (with-provider protocol [alive (apply sse (text-turn protocol))]
+              (fn [connection _]
+                (is (= "It is 3." (:content (complete (assoc connection :retry-waits [0]) prompt))))))))))))
+
 (deftest an-interrupted-turn-does-not-show-text-that-already-arrived
   (doseq [protocol protocols]
     (testing protocol
