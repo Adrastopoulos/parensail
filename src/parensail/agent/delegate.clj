@@ -149,7 +149,7 @@
 (defn- ask [question]
   {"agent/ask" {:usage "(agent/ask \"question\") asks the main agent. Your turn ends, and the answer is your next message. Say what you know and what you would do."
                 :invoke (fn [text]
-                          (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the question as text." {})))
+                          (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the question as text." {:argument true})))
                           (reset! question text)
                           "Asked. Your turn ends now.")}})
 
@@ -358,9 +358,9 @@
         write? (true? write)
         generation (::generation (meta @roster))]
     (when-not (every? #(and (string? %) (not (str/blank? %))) [model task])
-      (throw (ex-info "Supply a :task and a :model ID as text." {})))
-    (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply :effort as text." {})))
-    (when-not (or (nil? requests) (pos-int? requests)) (throw (ex-info "Supply :requests as a positive number." {})))
+      (throw (ex-info "Supply a :task and a :model ID as text." {:argument true})))
+    (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply :effort as text." {:argument true})))
+    (when-not (or (nil? requests) (pos-int? requests)) (throw (ex-info "Supply :requests as a positive number." {:argument true})))
     (check-room @roster (:limit env))
     (host/approve! approve (cond-> {:agent task :model model :write? write? :workspace workspace} rights (assoc :rights rights)))
     (locking roster
@@ -381,7 +381,7 @@
         id))))
 
 (defn- send! [{:keys [roster] :as env} id text]
-  (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {})))
+  (when-not (and (string? text) (not (str/blank? text))) (throw (ex-info "Supply the message as text." {:argument true})))
   (known env id)
   (locking roster
     (let [entry (known env id)]

@@ -35,3 +35,12 @@
                                                      {:mcp servers :clients clients :approve (constantly true)})})]
       (is (= "\"[redacted]\""
              (repl/evaluate worker "(get-in (mcp/call :local \"environment\" {}) [:structured-content :env :DEST])"))))))
+
+(deftest a-wrong-argument-is-answered-with-the-usage-and-a-right-call
+  (with-open [worker (repl/start "." {:operations (capabilities/operations {:workspace "." :web true :approve (constantly true)})})]
+    (doseq [[code problem example] [["(project/run \"ls\" 5)" "string arguments" "(project/run \"git\" \"log\" \"-3\")"]
+                                    ["(web/page 5)" "Expected a page URL" "(web/page \"https://example.org\")"]
+                                    ["(web/read)" "Usage: (web/read url)" "(web/read \"https://example.org\")"]]
+            :let [text (repl/text (repl/evaluate worker code))]]
+      (is (str/includes? text problem))
+      (is (str/includes? text (str "\nExample: " example))))))

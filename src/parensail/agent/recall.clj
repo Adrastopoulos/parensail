@@ -22,7 +22,7 @@
   [messages index]
   (check-messages messages)
   (when-not (and (integer? index) (pos? index))
-    (throw (ex-info "Use a positive integer message number." {})))
+    (throw (ex-info "Use a positive integer message number." {:argument true})))
   (let [message (when (<= index (count messages)) (nth messages (dec index)))]
     (when-not (visible? message)
       (throw (ex-info "No visible message at that position." {:index index})))
@@ -72,14 +72,14 @@
        (when (and (not allow-role?) (not= :before key))
          (throw (ex-info "Recent accepts only the before filter." {})))
        (when-not key
-         (throw (ex-info "Use only before and role filters." {})))
+         (throw (ex-info "Use only before and role filters." {:argument true})))
        (when (contains? out key)
          (throw (ex-info "Duplicate search filter." {:filter key})))
        (case key
          :before (when-not (and (integer? v) (<= 1 v end))
-                   (throw (ex-info (str "Use a before position from 1 to " end ".") {})))
+                   (throw (ex-info (str "Use a before position from 1 to " end ".") {:argument true})))
          :role (when-not (contains? roles v)
-                 (throw (ex-info "Use role user, assistant or tool." {}))))
+                 (throw (ex-info "Use role user, assistant or tool." {:argument true}))))
        (assoc out key v)))
    {} opts))
 
@@ -91,7 +91,7 @@
   ([messages n opts]
    (check-messages messages)
    (when-not (and (integer? n) (<= 1 n 20))
-     (throw (ex-info "Use a result count from 1 to 20." {})))
+     (throw (ex-info "Use a result count from 1 to 20." {:argument true})))
    (let [end (inc (count messages))
          {:keys [before] :or {before end}} (filters opts end false)]
      (loop [index (dec before), calls nil, results ()]
@@ -141,5 +141,5 @@
    (cond
      (string? value) (search messages value)
      (integer? value) (read-message messages value)
-     :else (throw (ex-info "Use search text or a positive integer message number." {}))))
+     :else (throw (ex-info "Use search text or a positive integer message number." {:argument true}))))
   ([messages query opts] (search messages query opts)))

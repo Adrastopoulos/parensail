@@ -108,7 +108,7 @@
   (cond
     (symbol? name) (str name)
     (and (string? name) (<= 1 (count name) 256)) name
-    :else (throw (ex-info "Use an exact name as a string, such as \"parensail.ui.editor/create\"." {}))))
+    :else (throw (ex-info "Use an exact name as a string, such as \"parensail.ui.editor/create\"." {:argument true}))))
 
 (defn- find-definition [name]
   (let [{:keys [names definitions]} @application]
@@ -144,7 +144,7 @@
 
 (defn- entries-page [result key entries offset]
   (when-not (and (integer? offset) (<= 0 offset (count entries)))
-    (throw (ex-info "Use the :next value of the previous page as the offset." {})))
+    (throw (ex-info "Use the :next value of the previous page as the offset." {:argument true})))
   (let [fits (->> (subvec entries offset)
                   (reductions #(+ %1 1 (count (pr-str %2))) 0)
                   rest (take entry-limit) (take-while #(<= % output-limit)) count)

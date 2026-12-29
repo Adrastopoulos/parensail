@@ -342,8 +342,8 @@
     (catch clojure.lang.ExceptionInfo _ false)))
 
 (defn- result-operation [background]
-  {"job/result" {:usage (str "(job/result id) state, :exit, start and end of :out, and what went to :err."
-                             " (job/result id offset) a page of :out from there; pass :next for more")
+  {"job/result" {:example "(job/result \"1a2b3c4d\")" :usage (str "(job/result id) state, :exit, start and end of :out, and what went to :err."
+                                                                  " (job/result id offset) a page of :out from there; pass :next for more")
                  :invoke (fn ([id] (result background id nil true)) ([id offset] (result background id offset true)))}})
 
 (defn operations

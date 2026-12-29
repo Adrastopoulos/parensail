@@ -10,8 +10,8 @@
 (defn wanted
   "The rights in the options of agent/spawn, or nil."
   [{:keys [web mcp commands navigation]} {want-web "web" servers "mcp" want-code "code" host "host"}]
-  (when-not (every? #(or (nil? %) (boolean? %)) [want-web want-code host]) (throw (ex-info "Use true for :web, :code and :host." {})))
-  (when-not (or (nil? servers) (and (vector? servers) (every? string? servers))) (throw (ex-info "Name the servers, as in :mcp [\"linear\"]." {})))
+  (when-not (every? #(or (nil? %) (boolean? %)) [want-web want-code host]) (throw (ex-info "Use true for :web, :code and :host." {:argument true})))
+  (when-not (or (nil? servers) (and (vector? servers) (every? string? servers))) (throw (ex-info "Name the servers, as in :mcp [\"linear\"]." {:argument true})))
   (when (and want-web (not web)) (missing! "web access"))
   (when (and want-code (not navigation)) (missing! "code navigation"))
   (when (and host (not commands)) (missing! "host commands"))
