@@ -141,6 +141,14 @@
         (is (false? (deref answer 3000 :timeout)))
         (is (await! #(str/includes? (sent) "harmless")))))))
 
+(deftest a-line-is-drawn-with-unicode-and-not-with-letters-of-another-character-set
+  (with-screen {}
+    (fn [{:keys [ui sent]}]
+      (screen/append! (:screen ui) :styled "────")
+      (screen/draw! ui nil {})
+      (is (await! #(str/includes? (sent) "────")))
+      (is (not (re-find #"\033\(0|qqqq" (sent)))))))
+
 (deftest the-tab-has-the-name-of-the-chat-without-control-characters-until-the-end
   (with-screen {}
     (fn [{:keys [glass sent]}]
