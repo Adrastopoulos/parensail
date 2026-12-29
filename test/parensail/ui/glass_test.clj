@@ -8,7 +8,11 @@
             [parensail.protocol.link :as link]
             [parensail.ui.links :as links]
             [parensail.ui.screen :as screen]
-            [parensail.ui.terminal :as terminal]))
+            [parensail.ui.terminal :as terminal])
+  (:import [java.io OutputStream]
+           [java.nio.charset StandardCharsets]
+           [org.jline.terminal Size]
+           [org.jline.terminal.impl LineDisciplineTerminal]))
 
 (defn- asking
   "Starts a request and waits until it accepts keys."
@@ -112,6 +116,28 @@
           (is (false? (deref answer 3000 :timeout))))
         (send! "\r")
         (is (= "" (deref line 3000 :timeout)))))))
+
+(deftest a-pause-of-the-computer-does-not-make-escape-of-an-alt-key
+  (let [slow (fn [cols rows]
+               (doto (proxy [LineDisciplineTerminal] ["slow" "xterm-256color" (OutputStream/nullOutputStream) StandardCharsets/UTF_8]
+                       (doProcessInputByte [c]
+                         (let [this ^LineDisciplineTerminal this
+                               flush? (proxy-super doProcessInputByte c)]
+                           (when (= 27 c) (Thread/sleep 300))
+                           flush?)))
+                 (.setSize (Size. cols rows))))]
+    (with-redefs [terminal/virtual slow]
+      (with-screen {}
+        (fn [{:keys [ui send! unhandled] :as app}]
+          (screen/append! (:screen ui) :styled "entry")
+          (reset! (:reply (:screen ui)) "the answer")
+          (let [line (future (terminal/prompt! ui))]
+            (is (await! #(str/includes? (shown app) "entry")))
+            (send! "\033c")
+            (is (await! #(= ["the answer"] (copied app))))
+            (is (not-any? #{:escape} @unhandled))
+            (send! "\r")
+            (is (= "" (deref line 3000 :timeout)))))))))
 
 (deftest the-way-to-recover-stays-in-front-of-requests
   (with-screen {}
