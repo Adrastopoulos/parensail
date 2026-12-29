@@ -21,6 +21,24 @@
 #   WantedBy=default.target
 #
 # and run: systemctl --user enable --now lasting-chat; loginctl enable-linger
+#
+# On macOS, write ~/Library/LaunchAgents/lasting-chat.plist. The chat opens when you log
+# in. Without Interactive, macOS slows down everything that the chat runs.
+#
+#   <?xml version="1.0" encoding="UTF-8"?>
+#   <plist version="1.0"><dict>
+#     <key>Label</key><string>lasting-chat</string>
+#     <key>ProgramArguments</key><array>
+#       <string>/Users/me/bin/lasting-chat.sh</string>
+#       <string>/Users/me/my-project</string>
+#       <string>Begin with the open issues.</string>
+#     </array>
+#     <key>RunAtLoad</key><true/>
+#     <key>AbandonProcessGroup</key><true/>
+#     <key>ProcessType</key><string>Interactive</string>
+#   </dict></plist>
+#
+# and run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/lasting-chat.plist
 set -eu
 
 PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin
