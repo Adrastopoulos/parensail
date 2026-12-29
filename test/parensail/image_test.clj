@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is]]
             [parensail.image :as image]
             [parensail.introspection :as introspection]
+            [parensail.link :as link]
             [parensail.provider.http :as http]
             [parensail.session :as session])
   (:import [java.nio.file Files]
@@ -148,6 +149,20 @@
           (is (= "Fine." (:content (peek (:messages @(:state s))))))
           (is (= 1 (count (filter #(= "system" (:role %)) (sent requests 4)))))
           (is (not-any? #(some (comp #{"x"} :id) (:tool_calls %)) (sent requests 4))))))))
+
+(deftest a-busy-computer-does-not-count-as-a-stuck-terminal
+  (let [hung? (fn [answers]
+                (let [left (atom answers)]
+                  (with-redefs [image/hang-ms 50
+                                link/call! (fn [_ op] (when (= ::late (get (first (if (= :pulse op) (first (swap-vals! left rest)) @left)) op))
+                                                        (Thread/sleep 5000))
+                                             true)]
+                    (#'image/hung? nil))))]
+    (is (false? (hung? [{}])))
+    (is (false? (hung? [{:ping ::late :pulse ::late} {:ping ::late :pulse ::late} {}])))
+    (is (true? (hung? [{:ping ::late}])))
+    (with-redefs [image/starved-ms 100]
+      (is (true? (hung? (repeat {:ping ::late :pulse ::late})))))))
 
 (deftest an-interface-that-hangs-on-start-gives-way-to-the-release
   (let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))

@@ -66,6 +66,14 @@
   (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply an effort level." {})))
   (checkpoint! session {:effort effort}))
 
+(def ^:dynamic *fallen?*
+  "Tells whether the interface that started this turn has crashed. The person did
+  not stop anything then, so background work goes on."
+  (constantly false))
+
+(defn- cancel-work! [session]
+  (when-not (*fallen?*) ((:cancel-work! session))))
+
 (defn- name! [session name]
   (when-not (and (string? name) (history/title {:name name}))
     (throw (ex-info "Supply a short name for this chat." {})))
@@ -146,9 +154,9 @@
 (defn- stopped!
   "Ends the worker that an evaluation used. The end of one worker reaches both
   lanes, so only the first may act: the other could stop its replacement."
-  [{:keys [state worker event! cancel-work!]} process]
+  [{:keys [state worker event!] :as session} process]
   (when (or (nil? process) (compare-and-set! worker process nil))
-    (cancel-work!)
+    (cancel-work! session)
     (swap! state assoc :restarted? true)
     (when process (.close ^Closeable process))
     (event! {:type :notice :text "REPL restarted. Bindings were cleared; file changes may remain."})))
@@ -156,9 +164,9 @@
 (defn- interrupted!
   "Ends the work of an evaluation that the person stopped. Its worker stays, with
   every definition, if all of that work ends and the sandbox did not change."
-  [{:keys [cancel-work! dirs] :as session} process open]
+  [{:keys [dirs] :as session} process open]
   (if (and process (= open @dirs) (repl/stop! process *lane*))
-    (cancel-work!)
+    (cancel-work! session)
     (stopped! session process)))
 
 (defn- clipped [text]
@@ -270,7 +278,7 @@
   (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
        ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
 
-(defn- turn! [{:keys [event! state settings operations paths cancel-work! images measured] :as session} prompt time-budget]
+(defn- turn! [{:keys [event! state settings operations paths images measured] :as session} prompt time-budget]
   (let [complete (fn [request]
                    (let [complete (provider/completer request)]
                      (fn [tool messages] (complete tool (media/resolve-images images (mapv attachment/expand messages))))))
@@ -318,7 +326,7 @@
           give-again! #(when (and found (identical? messages (:messages @state))) ((:undo! found)))
           completed (try (run-turn! session params messages prompt)
                          (catch Exception e
-                           (cancel-work!)
+                           (cancel-work! session)
                            (give-again!)
                            ;; Persist the time spent on a failed or cancelled call. Never
                            ;; retry a journal write that was itself the source of failure.

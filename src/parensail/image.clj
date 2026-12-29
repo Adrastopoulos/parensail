@@ -17,6 +17,8 @@
 (def ^:private start-ms 20000)
 (def ^:private trial-ms 15000)
 (def ^:private hang-ms 10000)
+;; A computer that is too busy can delay every answer of a sound process this long.
+(def ^:private starved-ms 60000)
 (def ^:private crash-limit 3)
 ;; Requests that changed code can send without a sign of the person.
 (def ^:private attended-requests 200)
@@ -277,6 +279,23 @@
               error (throw error)
               :else value)))))
 
+(defn- hung?
+  "Whether the terminal of an image is stuck. An image that answers a call which
+  needs nothing has time to run, so then a late terminal is stuck. Without that
+  answer the computer can be busy, which takes longer to tell."
+  [link]
+  (let [answer (fn [op ms]
+                 (try (within ms "late" #(link/call! link op))
+                      (catch clojure.lang.ExceptionInfo e (when (= "late" (ex-message e)) ::late))))
+        end (+ (System/nanoTime) (* 1000000 starved-ms))]
+    (loop []
+      (let [alive? (answer :ping hang-ms)]
+        (cond
+          (not= ::late alive?) (false? alive?)
+          (not= ::late (answer :pulse 1000)) true
+          (> (System/nanoTime) end) true
+          :else (recur))))))
+
 (defn- watch-health!
   "A terminal that hangs cannot ask for help. Its image must answer regularly."
   [image {:keys [link] :as running}]
@@ -285,10 +304,9 @@
      (loop []
        (Thread/sleep 3000)
        (when-not (link/closed? link)
-         (if (try (not (false? (within hang-ms "late" #(link/call! link :ping))))
-                  (catch clojure.lang.ExceptionInfo e (not= "late" (ex-message e))))
-           (recur)
-           (fallen! image running "it stopped responding")))))))
+         (if (hung? link)
+           (fallen! image running "it stopped responding")
+           (recur)))))))
 
 (defn- running! [{:keys [state options start!] :as image}]
   (locking state
@@ -340,7 +358,7 @@
         (changed! image)
         note))))
 
-(defn- recover-from-fall! [{:keys [state start! on-fatal on-note active] :as image} running reason]
+(defn- recover-from-fall! [{:keys [state start! on-fatal on-note] :as image} running reason]
   (locking state
     (if-not (and (identical? (:link running) (get-in @state [:running :link])) (not (:closed? @state)))
       (:note @state)
@@ -351,8 +369,7 @@
         (stop-image! image)
         (swap! state assoc :falls falls)
         (let [note (or (drop-unproven! image reason)
-                       (str "Parensail's live code restarted: " reason))
-              note (cond-> note @active (str "\nUse (continue) to resume the task."))]
+                       (str "Parensail's live code restarted: " reason))]
           (swap! state assoc :note note)
           (when on-note (on-note note))
           (cond
@@ -403,15 +420,14 @@
 (defn- roll-back!
   "Restores the last proven definitions in a new process, because a thread of
   the broken change could still run in this one."
-  [{:keys [state active on-note] :as image} reason]
+  [{:keys [state on-note] :as image} reason]
   (completely
    #(locking state
       (let [{:keys [entries]} @state]
         (when-let [note (drop-unproven! image reason)]
-          (let [note (cond-> note @active (str "\nUse (continue) to resume the task."))]
-            (when on-note (on-note note))
-            (switch-to! image entries (:entries @state) true)
-            note))))))
+          (when on-note (on-note note))
+          (switch-to! image entries (:entries @state) true)
+          note)))))
 
 (defn recover!
   "The person asked for a restart: with the :last proven definitions, or :release."
