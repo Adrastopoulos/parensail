@@ -71,10 +71,8 @@
                    :evaluate (fn [code title _]
                                (when title (progress! title))
                                (or (:text (due code))
-                                   (let [[result notes] (hooks/cell hooks code #(repl/evaluate worker code))]
-                                     (cond (nil? notes) result
-                                           (string? result) (str result "\n\n" notes)
-                                           :else (update result :content str "\n\n" notes)))))}
+                                   (hooks/refusal hooks "repl" [code])
+                                   (repl/evaluate worker code)))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
                                              :job notes :capacity (capacity/of settings model measured)
                                              :complete (complete {:measured measured}) :summarize (complete nil)

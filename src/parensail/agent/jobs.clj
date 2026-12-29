@@ -126,11 +126,16 @@
 (defn- tell-event! [jobs id text]
   (when-let [event! (:event! @jobs)] (event! {:type :job-ready :id id :wake? true :text text})))
 
-(defn tell!
-  "One notice for the model, which code of the core made. The same id again
-  replaces a notice that the model has not got."
+(defn note!
+  "One notice for the model, which code of the core made. It waits for the next
+  result or prompt. The same id again replaces a notice that the model has not got."
   [jobs {:keys [id text]}]
-  (locking jobs (swap! jobs update :notes assoc id text) (signal! jobs))
+  (locking jobs (swap! jobs update :notes assoc id text) (signal! jobs)))
+
+(defn tell!
+  "The same, and wakes the chat if it rests."
+  [jobs {:keys [id] :as notice}]
+  (note! jobs notice)
   (tell-event! jobs id nil))
 
 (defn untell! [jobs id]
