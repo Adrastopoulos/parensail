@@ -378,3 +378,22 @@
                    (is (= "[false false 0]" (run "(agent/await (agent/spawn {:task \"Look\" :host true}))")))
                    (is (some (fn [[id action]] (and id (some #{:outside-sandbox} action))) @asked) "The person sees which agent asks.")
                    (is (re-find #"no MCP server linear" (repl/text (session/evaluate! s "(agent/spawn {:task \"Look\" :mcp [\"linear\"]})"))))))))))
+
+(deftest a-writer-can-use-the-servers-that-it-was-given-on-its-own-files
+  (with-repository
+    (fn [_ repo]
+      (let [java (str (System/getProperty "java.home") "/bin/java")
+            servers {:given {:command java :args ["-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "parensail.mcp.server"]}
+                     :kept {:command java :args []}}
+            fake {:fake {:command [(.getCanonicalPath (io/file "test/parensail/code/server.py"))] :extensions ["fake"]}}]
+        (in-chat repo {"Look" (fn [n text]
+                                (case (int n)
+                                  0 (cell "[(mcp/servers) (count (mcp/tools \"given\"))]")
+                                  1 (cell "(do (file/write \"new.fake\" \"save\\n\") (mapv :path (:items (code/references \"new.fake\" 1 \"save\"))))")
+                                  (answer text)))}
+                 {:mcp servers :language-servers fake}
+                 (fn [_ run requests _]
+                   (let [{:keys [report commits]} (run "(agent/await (agent/spawn {:task \"Look\" :write true :mcp [\"given\"] :code true}))")]
+                     (is (= "[\"new.fake\"]" report))
+                     (is (= 1 (count commits))))
+                   (is (some #(= "[[\"given\"] 2]" (:content (peek (:messages (:body %))))) @requests))))))))
