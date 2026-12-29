@@ -798,7 +798,6 @@
                             (when command-policy
                               (cond
                                 (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
-                                (:watch-pr action) (policy/command! command-policy (:cwd action) ["gh" "api" "graphql"])
                                 (:add-dir action) (policy/check! command-policy {:write (:add-dir action)})
                                 (:push action) (policy/command! command-policy (:workspace settings)
                                                                 (cond-> ["git" "push" (:remote action) (:push action)]
@@ -838,7 +837,7 @@
                                               (check-policy! action)
                                               (or (authorize-typed! action) (authorize! (with-meta action {:agent-id id}))))))
             agents? (and agents connection (not read-only?))
-            left (or (:left kept) (unfinished/open ledger background (partial jobs/watch-again! broker)))
+            left (or (:left kept) (unfinished/open ledger background))
             heard! (fn [] (unfinished/heard! left) (delegate/heard! agent-env))
             operations (cond-> inspect
                          connection

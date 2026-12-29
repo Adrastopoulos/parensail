@@ -107,7 +107,7 @@ stdio servers and !command headers on the host. Entries in :mcp take precedence.
 reconnection or a server change. (mcp/tools server {:refresh true}) reloads it.
 Alt+A on a discovery request allows listing that server, not calling its tools.
 Add :trust true to a server, or :trust [\"tool\" ...], to run its tools without asking.
-An approval can also cover a tool, a server or a command such as gh pr create.
+An approval can also cover a tool, a server or a command such as make install.
 (permissions) lists them, and (permissions :keep) saves them for this project.
 Commits, branches and pushes of new commits to a task branch need no approval.
 :home-paths [\"~/.cache/tool\" ...] lists parts of your home that commands and Git
@@ -130,7 +130,7 @@ loads clojure.data.json as json. Use (json/read-str text) for JSON strings.
 (file/edit {\"a\" [[\"old\" \"new\"]] \"b\" [[\"was\" \"now\"]]}) checks all matches before
 writing. Files are replaced individually. A concurrent edit can stop a later write.
 In the terminal, (job/start \"shell line\") runs in the background, in the sandbox
-unless you add {:host true}. (job/watch-pr \"owner/repo\" number) watches with gh.
+unless you add {:host true}.
 The agent resumes on completion. (jobs) lists jobs, (jobs \"id\") shows output and
 (stop-job \"id\") stops one. (stop), changing workspace and leaving the chat stop jobs.
 :init-file names a sandboxed prelude next to config.edn. The first model request,
