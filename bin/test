@@ -6,8 +6,8 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-rm -rf target/classes target/test
-mkdir -p target/classes target/test
+rm -rf target/classes target/test target/running
+mkdir -p target/classes target/test target/running
 # Processes that download the same library at the same time get in each other's way.
 clojure -Srepro -P -M:compiled:test
 clojure -Srepro -J-Dclojure.compile.path=target/classes -M:compiled -e \
@@ -22,7 +22,20 @@ status=0
 printf '%s\n' "$@" | xargs -P "${JOBS:-$(((cores + 1) / 2))}" -n 1 sh -c '
     start=$(date +%s)
     result=ok
-    clojure -Srepro -M:compiled:test -n "$1" > "target/test/$1" 2>&1 || result=FAILED
+    process=target/running/$1
+    # Shows where a file stands that takes longer than three minutes. It goes on.
+    (
+        sleep 180 > /dev/null 2>&1 &
+        trap "kill $! 2> /dev/null" TERM
+        wait $! || exit 0
+        pid=$(cat "$process")
+        echo "STANDS $(($(date +%s) - start))s $1, process $pid:"
+        jcmd "$pid" Thread.dump_to_file -overwrite "$PWD/$process.threads" > /dev/null && cat "$process.threads"
+    ) &
+    watcher=$!
+    # The CLI becomes the Java process. It stays in the foreground, so Ctrl+C reaches it.
+    sh -c "echo \$\$ > \"\$1\"; exec clojure -Srepro -M:compiled:test -n \"\$2\"" sh "$process" "$1" > "target/test/$1" 2>&1 || result=FAILED
+    kill $watcher 2> /dev/null
     echo "$result $(($(date +%s) - start))s $1"
     if [ $result != ok ]; then cat "target/test/$1"; exit 1; fi' sh || status=1
 cat target/test/* | awk '/^Ran / {tests += $2; checks += $5} END {print "Ran " tests " tests containing " checks " assertions."}'
