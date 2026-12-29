@@ -57,6 +57,10 @@
                   (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills))
                   "\nWorking directory: " (pr-str (str workspace)) " · " (System/getProperty "os.name")
                   (when (some? git?) (if git? " · Git checkout" " · no Git repository detected at launch"))
+                  (when (contains? operations "host/run")
+                    ;; The live image has a home of its own, too.
+                    (str "\nHome of the user: " (pr-str (or (System/getProperty "parensail.home") (System/getProperty "user.home")))
+                         ". In the sandbox, HOME and user.home are a temporary directory instead"))
                   (when scratch-origin
                     (str ", private scratch space where the user does not look. They started in " (pr-str (str scratch-origin))))
                   (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))

@@ -282,6 +282,8 @@
         ;; Without the second compiler, long calculations take three times as long.
         command (concat [(str jdk "/bin/java") "-XX:+UseSerialGC" "-Xmx256m" "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=warning:stderr" (str "-XX:AOTCache=" cache)])
+                        ;; On Linux, Java asks the user database for the home, not HOME.
+                        [(str "-Duser.home=" (or (:worker-scratch access) "/var/empty"))]
                         (when-let [dir (:worker-scratch access)] [(str "-Djava.io.tmpdir=" dir)])
                         (when (seq (:dirs access)) [(str "-Dparensail.dirs=" (str/join ":" (:dirs access)))])
                         ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.repl.worker"])]
