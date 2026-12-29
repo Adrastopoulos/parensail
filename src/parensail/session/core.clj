@@ -254,7 +254,7 @@
          (let [process (vreset! running (worker! session))]
            (when-let [controls (:controls settings)] (some->> (controls) (repl/offer! process)))
            (let [value (repl/evaluate process *lane* code log)]
-             (when-let [problem @(:denied? *cell*)] (throw (ex-info problem {:declined true})))
+             (when-let [problem @(:denied? *cell*)] (throw (ex-info problem {:declined true :value value})))
              (when (= "person" *lane*) (remember-typed! session code value))
              value))
          (catch clojure.lang.ExceptionInfo e
@@ -282,6 +282,15 @@
   [{:keys [background] :as session} found]
   (not-empty (str/join "\n\n" (remove nil? [(typed! session) (some->> found (recalled! session)) (jobs/news! background)]))))
 
+(defn- declined
+  "What the model gets for a cell in which the person refused something. Only this
+  cell ends. What it printed and what ran beside it stays."
+  [{:keys [value]} problem]
+  (let [text (if (string? value) value (:content value))]
+    {:content (str (when-not (str/blank? text) (str text "\n")) problem
+                   " The user does not want this. Do not try to reach the same in another way. Go on with what does not need it, or end your turn and say what you need.")
+     :failed {:cause "declined"}}))
+
 (defn- evaluation
   "Runs a cell of the agent and returns a map: the :content of its result, whether
   and how it :failed, and its :images."
@@ -289,9 +298,10 @@
   (let [result (try (evaluate! session code log)
                     ;; The turn goes on. Its next cell gets a new process.
                     (catch clojure.lang.ExceptionInfo e
-                      (if (:reset-worker (ex-data e))
-                        {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
-                        (throw e))))
+                      (cond
+                        (:reset-worker (ex-data e)) {:content (str (output/excerpt log 4000) "\n" (ex-message e)) :failed {:cause (ex-message e)}}
+                        (:declined (ex-data e)) (declined (ex-data e) (ex-message e))
+                        :else (throw e))))
         images (first (reset-vals! (:attached *cell*) []))
         unhandled @(:unhandled *cell*)]
     (cond-> (if (string? result) (cond-> {:content result} unhandled (assoc :failed unhandled)) (select-keys result [:content :failed]))
@@ -395,15 +405,15 @@
       (if-let [{:keys [names text]} (due-rules code)]
         (do (event! {:type :result :id id :text (str "Held for rules: " (str/join ", " names))})
             text)
-        (do
-          (when-not (authorize! {:cell code})
-            (throw (ex-info (if (get-in session [:settings :interactive?]) "Cell declined."
-                                "Cell requires approval. Use --yes to run sandboxed cells.")
-                            {:declined true})))
-          (event! {:type :status :text "Evaluating" :cell id})
-          (if-let [reason (hooks/refusal (:hooks-run session) "repl" [code])]
-            (do (event! {:type :result :id id :text reason :error? true})
-                reason)
+        (let [allowed? (authorize! {:cell code})]
+          (when-not (or allowed? (get-in session [:settings :interactive?]))
+            (throw (ex-info "Cell requires approval. Use --yes to run sandboxed cells." {:declined true})))
+          (when allowed? (event! {:type :status :text "Evaluating" :cell id}))
+          (if-let [{:keys [content] :as refused} (if allowed?
+                                                   (when-let [reason (hooks/refusal (:hooks-run session) "repl" [code])] {:content reason})
+                                                   (declined nil "Cell declined."))]
+            (do (event! {:type :result :id id :text content :error? true})
+                refused)
             (let [{:keys [content] :as result} (activity/during (:meter session) :tool #(run-cell! session id code title ms))]
               (event! (merge {:type :result :id id :text content} (select-keys result [:failed :images :running])))
               (let [context (background session nil)]
@@ -500,8 +510,12 @@
 (def ^:private background-news
   "Background notification, not a new instruction. Use what ended to continue only the requested work.")
 
-(defn- turn! [{:keys [event! state settings operations paths images measured compaction] :as session} prompt time-budget]
-  (let [complete (fn [request]
+(defn- turn! [{:keys [event! state settings operations paths images measured compaction refused] :as session} prompt time-budget]
+  (reset! refused #{})
+  (let [settings (cond-> settings
+                   ;; A message of the person can change what they want.
+                   (:steer! settings) (update :steer! (fn [steer!] #(when-let [input (steer!)] (reset! refused #{}) input))))
+        complete (fn [request]
                    (let [complete (provider/completer request)]
                      (fn [tool messages] (complete tool (media/for-model images messages)))))
         {:keys [messages model effort restarted? interrupted? pending]} @state
@@ -898,19 +912,24 @@
       (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
             asking (or (:asking kept) (atom nil))
-            authorize! (partial permissions/authorize! policy
-                                (fn [action]
-                                  (let [open? (atom true)
-                                        text (approval/question action)]
-                                    (reset! asking text)
-                                    (hooks/waits! hooks-run {:reason "question" :text text} #(deref open?))
-                                    (try (activity/during meter :approval #(approve action))
-                                         (finally (reset! open? false))))))
+            refused (or (:refused kept) (atom #{}))
             state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
                                                  {:restarted? (boolean snapshot)}
                                                  (when (and model-override (not= model-override (:model snapshot)))
                                                    {:model model-override :usage nil})
                                                  (when effort-override {:effort effort-override}))))
+            authorize! (partial permissions/authorize! policy
+                                (fn [action]
+                                  ;; Who has refused something is not asked the same again in this turn.
+                                  (when-not (and (= "agent" *lane*) (:running-effort @state) (contains? @refused action))
+                                    (let [open? (atom true)
+                                          text (approval/question action)]
+                                      (reset! asking text)
+                                      (hooks/waits! hooks-run {:reason "question" :text text} #(deref open?))
+                                      (try (let [answer (activity/during meter :approval #(approve action))]
+                                             (when-not answer (swap! refused conj action))
+                                             answer)
+                                           (finally (reset! open? false)))))))
             ;; A person who writes a URL wants it read.
             authorize-typed! (fn [{:keys [GET]}]
                                (and GET (not= :ask (:mode @policy))
@@ -1005,7 +1024,7 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :signs signs :condition #(condition state meter signs background asking) :asking asking :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :signs signs :condition #(condition state meter signs background asking) :asking asking :refused refused :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary

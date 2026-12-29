@@ -77,11 +77,34 @@
                 (is (= "finished" (:content (peek (:messages @(:state s))))))))))
 
 (deftest a-final-flag-never-authorizes-a-host-command
-  (run-task [(response (compute "(host/run \"touch denied\") \"done\""))]
+  (run-task [(response (compute "(host/run \"touch denied\") \"done\"")) (response)]
             {:commands true :approve (constantly false)}
-            (fn [s ws _]
-              (is (thrown-with-msg? Exception #"declined" (session/prompt! s "Compute")))
+            (fn [s ws requests]
+              (session/prompt! s "Compute")
+              (is (= 2 (count @requests)) "A cell with a refusal is no answer.")
               (is (not (.exists (io/file ws "denied")))))))
+
+(deftest a-refusal-ends-only-its-own-cell-and-nobody-is-asked-the-same-again
+  (let [asked (atom [])
+        reading (fn [i code] (assoc-in (tool i code) [:function :arguments] (json/write-str {:title "Look" :code code :reads true})))
+        denied "(do (println \"before\") (host/run \"touch denied\"))"]
+    (run-task [(response (reading 0 denied) (reading 1 "(+ 40 2)") (reading 2 "(do (Thread/sleep 300) (+ 50 2))"))
+               (response (tool 0 denied))
+               (response)
+               (response (tool 0 denied))
+               (response)]
+              {:commands true :approve (fn [action] (swap! asked conj action) false)}
+              (fn [s ws requests]
+                (session/prompt! s "Look")
+                (let [[a b c] (map :content (take-last 3 (get-in @requests [1 :body :messages])))]
+                  (is (str/starts-with? a "before\n"))
+                  (is (str/includes? a "The user does not want this."))
+                  (is (= ["42" "52"] [b c])))
+                (is (str/includes? (:content (peek (get-in @requests [2 :body :messages]))) "The user does not want this."))
+                (is (= 1 (count @asked)))
+                (session/prompt! s "Try again")
+                (is (= 2 (count @asked)) "A new turn may ask again.")
+                (is (not (.exists (io/file ws "denied"))))))))
 
 (deftest tool-and-usage-events-never-publish-private-provider-reasoning
   (let [events (atom [])
@@ -146,13 +169,13 @@
                       (is (= [{:code write :result "42"}] (history/recent-cells messages))))))))))
 
 (deftest a-refused-cell-is-not-replayed-after-a-mid-turn-checkpoint
-  (run-task [(response (tool 0 "(spit \"file\" \"forbidden\")"))]
+  (run-task [(response (tool 0 "(spit \"file\" \"forbidden\")")) (response)]
             {:ask true :approve (constantly false)}
-            (fn [s ws _]
-              (is (thrown? clojure.lang.ExceptionInfo (session/prompt! s "Make a file")))
+            (fn [s ws requests]
+              (session/prompt! s "Make a file")
               (is (not (.exists (io/file ws "file"))))
               (is (nil? (:pending @(:state s))))
-              (is (= "op0" (:tool_call_id (last (:messages @(:state s)))))))))
+              (is (str/starts-with? (:content (peek (get-in @requests [1 :body :messages]))) "Cell declined.")))))
 
 (deftest a-side-question-knows-the-running-turn-but-never-becomes-part-of-it
   (run-task [(response (tool 0 "(do (println \"fact\" 4711) (spit \"step\" \"x\"))"))
