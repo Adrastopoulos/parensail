@@ -31,7 +31,6 @@
 (def default-limit "Agents that run at a time. Each has a JVM of its own." 8)
 (def ^:private default-requests "Model requests of one turn. Then the agent reports what it has." 200)
 (def ^:private kept-limit "Agents at rest that a chat still knows." 64)
-(def ^:private stop-limit-ms "How long a stop waits for Git. A hook or a signature can take long." 30000)
 
 (defn limit [{:keys [agents]}]
   (let [n (when (map? agents) (:limit agents))]
@@ -269,7 +268,7 @@
                                    (assoc :state :running :thread thread :ended ended)))]
     (jobs/untell! background id)
     (jobs/add! background (assoc (row entry) :progress #(get-in @roster [id :doing])
-                                 :stop! (fn [] (stop! roster id) (deref ended stop-limit-ms nil))))
+                                 :stop! (fn [] (stop! roster id) @ended)))
     (.start thread)))
 
 ;; What the session does with its agents
@@ -298,16 +297,18 @@
     (change! env id update :branches #(into #{} (remove gone) %))))
 
 (defn settle!
-  "At the end of a session, waits until stopped agents have saved their work and
-  tells where work is that nobody has merged. A hook or a signature can take
-  long, so the wait has an end."
-  [{:keys [roster event!] :as env}]
+  "At the end of a session, waits until end, in milliseconds, for stopped agents to
+  save their work, and tells where work is that nobody has merged. A hook or a
+  signature can take longer. Then the worktree stays, and the next start names it."
+  [{:keys [roster event!] :as env} end]
   (swap! roster vary-meta assoc ::closing true)
   (cancel! roster)
-  (let [end (+ (System/currentTimeMillis) stop-limit-ms)]
-    (doseq [[id {:keys [ended state place]}] @roster]
-      (if (or (nil? ended) (deref ended (max 0 (- end (System/currentTimeMillis))) false))
-        (when (= :asking state) (save-work! env id))
+  (let [saves (vec (for [[id {:keys [state ended]}] @roster]
+                     [id (if (= :asking state) (future (save-work! env id)) ended)]))]
+    (doseq [[id save] saves
+            :when (and save (= ::late (deref save (max 0 (- end (System/currentTimeMillis))) ::late)))]
+      ;; The person left, so it must not go on by itself at the next start.
+      (let [{:keys [place]} (change! env id #(cond-> % (running? %) (assoc :state :stopped)))]
         (event! {:type :notice :text (str "Agent " id " did not finish saving. Its work is in " (:dir place))}))))
   (try (tidy! env) (catch clojure.lang.ExceptionInfo _ nil))
   (doseq [[id {:keys [branches result] :as entry}] @roster

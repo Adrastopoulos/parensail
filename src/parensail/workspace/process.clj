@@ -35,10 +35,23 @@
         ;; Parents first. A shell whose command ends would go on with its next one.
         (run! #(.destroyForcibly ^ProcessHandle %) (cons child (vec (iterator-seq (.iterator started)))))))))
 
-(defn- stop! [^Process proc]
+(defn bounded
+  "Runs f on a thread of its own and returns its value, or late after ms. Then f
+  still runs. An error of f is thrown here."
+  [ms f late]
+  (let [done (promise)]
+    (Thread/startVirtualThread (bound-fn [] (deliver done (try [(f)] (catch Throwable e [nil e])))))
+    (let [[value error :as ended] (deref done ms nil)]
+      (cond (nil? ended) late error (throw error) :else value))))
+
+(defn- kill! [^Process proc]
   (when (.isAlive proc)
     (end-descendants! (.toHandle proc))
-    (.destroyForcibly proc)
+    (.destroyForcibly proc)))
+
+(defn- stop! [^Process proc]
+  (when (.isAlive proc)
+    (kill! proc)
     (-> (.onExit proc) (.completeOnTimeout nil 3 TimeUnit/SECONDS) .join)))
 
 (defn- remove-empty!
@@ -67,16 +80,26 @@
   (or (remove-empty! path)
       (do (remove-contents! path) (remove-empty! path))))
 
+(def ^:private shutdown-limit-ms
+  "The next start removes the temporary files that a slow shutdown leaves."
+  5000)
+
 (defonce ^:private owned
   (delay
     (let [live (atom {:processes #{} :paths #{}})
           shutdown (fn []
                      (let [{:keys [processes paths]} (locking live (first (reset-vals! live nil)))]
+                       (run! kill! processes)
                        (run! stop! processes)
                        (run! remove-scratch! paths)
                        (scratch/release!)))]
-      (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable shutdown "parensail-cleanup"))
+      (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(bounded shutdown-limit-ms shutdown nil) "parensail-cleanup"))
       live)))
+
+(defn shutting-down?
+  "Whether this process ends by a signal or an exit, and its programs with it."
+  []
+  (and (realized? owned) (nil? @@owned)))
 
 (defn- acquire! [kind create!]
   (let [live @owned]

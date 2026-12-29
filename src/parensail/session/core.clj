@@ -30,6 +30,7 @@
             [parensail.ui.mention :as mention]
             [parensail.security.permissions :as permissions]
             [parensail.security.policy :as policy]
+            [parensail.workspace.process :as process]
             [parensail.workspace.project :as project]
             [parensail.provider :as provider]
             [parensail.agent.recall :as recall]
@@ -256,7 +257,8 @@
              (when reset-worker (lost! session @running))
              (when runs-on
                (event! {:type :notice :text "The cell does not react to the stop and still runs. Type (System/exit 0) to end it with the whole REPL."})
-               (throw (InterruptedException.))))
+               ;; The cause tells the table of jobs that it did not react.
+               (throw (doto (InterruptedException.) (.initCause e)))))
            (throw e))
          (finally
            ;; The sandbox of a worker is fixed.
@@ -671,10 +673,15 @@
                       :invoke #(info @current)}})]
     (vreset! current (update session :operations into more))))
 
+(def ^:private step-limit-ms (+ 1000 jobs/stop-limit-ms))
+
 (defn- each!
-  "Calls every step, also after one that fails. Then throws the first failure."
+  "Calls every step, also after one that fails or that does not end in time. Then
+  throws the first failure."
   [& steps]
-  (when-let [failure (reduce (fn [failure step] (try (step) failure (catch Throwable e (or failure e)))) nil steps)]
+  (when-let [failure (reduce (fn [failure step]
+                               (try (process/bounded step-limit-ms step nil) failure (catch Throwable e (or failure e))))
+                             nil steps)]
     (throw failure)))
 
 (defn- open-in
@@ -720,7 +727,6 @@
         jobs (or (:jobs kept) (atom (into {} (remove (comp delegate/running? val)) (some-> (:jobs previous) deref))))
         background (doto (or (:background kept) (jobs/open event!)) (jobs/connect! event!))
         wakes? (boolean (and (:background? settings) (not read-only?)))
-        cancel-work! (fn [] (delegate/cancel! jobs) (jobs/cancel! background false))
         hooks-ended (atom (constantly nil))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         ledger (ledger/open store)
@@ -752,10 +758,11 @@
                  (each! #(@hooks-ended)
                         #(delegate/cancel! jobs)
                         #(compaction/stop! compaction)
-                        #(jobs/cancel! background true)
+                        #(unfinished/cut! ledger (jobs/cancel! background true))
                         #(stop-worker! worker)
                         #(drop-spare! spare)
-                        #(delegate/settle! (assoc settings :roster jobs :ledger ledger :background background :event! event!))
+                        #(delegate/settle! (assoc settings :roster jobs :ledger ledger :background background :event! event!)
+                                           (+ (System/currentTimeMillis) jobs/stop-limit-ms))
                         #(when navigation (code/close! navigation))
                         #(when-let [signing (:git settings)] (when (realized? signing) ((:close! @signing))))
                         #(.close ^Closeable clients)
@@ -830,7 +837,12 @@
                                               (check-policy! action)
                                               (or (authorize-typed! action) (authorize! (with-meta action {:agent-id id}))))))
             agents? (and agents connection (not read-only?))
-            left (or (:left kept) (unfinished/open ledger background))
+            cancel-work! (fn []
+                           (delegate/cancel! jobs)
+                           ;; Only the end of its process ends a form that does not react.
+                           (when (some #(= :cell (:kind %)) (jobs/cancel! background false))
+                             (lost! {:state state :worker worker :event! event!} @worker)))
+            left (or (:left kept) (unfinished/open ledger background event!))
             heard! (fn [] (unfinished/heard! left) (delegate/heard! agent-env))
             operations (cond-> inspect
                          connection

@@ -15,7 +15,8 @@
     (try
       (with-open [store (history/open-session settings nil)]
         (let [disk (ledger/open store)
-              process (fn [] (let [table (jobs/open (constantly nil))] [table (unfinished/open disk table)]))
+              told (atom [])
+              process (fn [] (let [table (jobs/open (constantly nil))] [table (unfinished/open disk table #(swap! told conj (:text %)))]))
               run! (fn [table id label] (jobs/add! table {:id id :kind :command :label label}))
               [table left] (process)]
           (doseq [[id label] {"push" "git push" "test" "make test" "old" "make old" "gone" "sleep 9"}] (run! table id label))
@@ -37,5 +38,10 @@
               (is (re-find #"(?s)make late.*exit 3.*late failure" news))
               (is (zero? (jobs/running table)))
               (unfinished/heard! left)
-              (is (nil? (jobs/news! (first (process)))))))))
+              (is (= 1 (count @told)) "The person reads what was cut off.")
+              (is (nil? (jobs/news! (first (process)))))))
+          (testing "and what did not react when the person left"
+            (unfinished/cut! disk [{:id "deaf" :kind :command :label "make deaf"} {:id "helper" :kind :agent :label "Goes its own way"}])
+            (is (re-find #"command deaf \(make deaf\) did not react.*Check what it did" (jobs/news! (first (process)))))
+            (is (re-find #"make deaf" (peek @told))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))

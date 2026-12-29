@@ -5,18 +5,20 @@
   first. Nothing runs a second time by itself. Agents and messages to other chats
   have entries of their own in the ledger, and go on."
   (:require [parensail.agent.jobs :as jobs]
-            [parensail.session.ledger :as ledger]))
+            [parensail.session.ledger :as ledger]
+            [parensail.workspace.process :as process]))
 
 (defn- phase
   "What the ledger should have about an entry of the table, or nil."
-  [{:keys [kind state pending?]}]
+  [{:keys [kind state pending? stopping?]}]
   (when (#{:cell :command} kind)
-    (cond (= :running state) :running
+    (cond (or stopping? (= :running state)) :running
           pending? :ended)))
 
 (defn- save! [{:keys [ledger saved]} id {:keys [kind label] :as entry}]
   (let [now (phase entry)]
-    (when-not (= now (@saved id))
+    ;; What ends together with this process did not end by itself.
+    (when-not (or (= now (@saved id)) (process/shutting-down?))
       (case now
         :running (ledger/put! ledger :jobs id {:kind kind :label label})
         :ended (ledger/put! ledger :jobs id {:text (jobs/report entry)})
@@ -30,21 +32,28 @@
   (locking saved
     (doseq [[id entry] (:entries @background)] (save! env id entry))))
 
-(defn- left [id {:keys [kind label text]}]
-  (or text
-      (str "The " (name kind) " " id " (" label ") was running when Parensail ended. It is not known how far it came. "
-           "Check what it did before you repeat it.")))
+(defn- left [id {:keys [kind label cut?]}]
+  (str "The " (name kind) " " id " (" label ") "
+       (if cut? "did not react when Parensail closed, and was ended with its processes." "was running when Parensail ended.")
+       " It is not known how far it came."))
 
 (defn open
-  "Keeps the ledger in step with the table from now on, and tells what an earlier
-  process of the chat left."
-  [ledger background]
+  "Keeps the ledger in step with the table from now on, and tells the model and the
+  person what an earlier process of the chat left."
+  [ledger background event!]
   (let [env {:ledger ledger :background background :saved (atom {})}]
-    (doseq [[id entry] (ledger/entries ledger :jobs)]
+    (doseq [[id {:keys [text] :as entry}] (ledger/entries ledger :jobs)]
       (swap! (:saved env) assoc id :ended)
-      (jobs/tell! background {:id id :text (left id entry)}))
+      (when-not text (event! {:type :notice :text (left id entry)}))
+      (jobs/tell! background {:id id :text (or text (str (left id entry) " Check what it did before you repeat it."))}))
     (when ledger (add-watch background ::ledger (fn [& _] (save-all! env))))
     env))
+
+(defn cut!
+  "Notes what did not react to the end of the chat, for the next start."
+  [ledger entries]
+  (doseq [{:keys [id kind label]} entries :when (#{:cell :command} kind)]
+    (ledger/put! ledger :jobs id {:kind kind :label label :cut? true})))
 
 (defn heard!
   "Forgets what the model has heard. Call it when a save of the conversation

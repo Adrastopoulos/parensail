@@ -7,7 +7,8 @@
             [parensail.image :as image]
             [parensail.agent.jobs :as jobs]
             [support.http :as http]
-            [parensail.session.core :as session])
+            [parensail.session.core :as session]
+            [parensail.workspace.host :as host])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.time Duration]))
@@ -120,3 +121,55 @@
     (with-room options
       (fn [s _ _]
         (is (= ["job/result"] (filterv #(str/starts-with? % "job/") (keys (session/functions s)))))))))
+
+(defn- eventually [f]
+  (loop [n 200] (or (f) (when (pos? n) (Thread/sleep 20) (recur (dec n))))))
+
+(deftest a-job-that-does-not-react-is-ended-with-its-processes
+  (with-redefs [jobs/stop-limit-ms 300]
+    (let [events (atom [])
+          table (jobs/open #(swap! events conj %))
+          go (promise)
+          before (set (map #(.pid %) (iterator-seq (.iterator (.children (java.lang.ProcessHandle/current))))))
+          sleeping (fn [] (some #(when (and (not (before (.pid %))) (str/ends-with? (.orElse (.command (.info %)) "") "sleep")) %)
+                                (iterator-seq (.iterator (.children (java.lang.ProcessHandle/current))))))
+          deaf (fn [_]
+                 (doto (Thread. ^Runnable (bound-fn [] (try (host/execute (ProcessBuilder. ^java.util.List ["sleep" "300"]) {} nil) (catch Exception _ nil))))
+                   (.setDaemon true) .start)
+                 (while (not (realized? go)) (try (deref go) (catch InterruptedException _)))
+                 {:exit 0})
+          {:keys [id]} (jobs/start! {:background table :event! identity} {:label "deaf"} (constantly deaf))]
+      (try
+        (let [process (eventually sleeping)
+              stopped (deref (future (jobs/stop! table id)) 5000 nil)]
+          (is (some? process))
+          (is (= :stopped (:state stopped)))
+          (is (re-find #"did not react" (str (:note stopped))))
+          (is (some #(re-find #"did not react" (str (:text %))) @events))
+          (is (eventually #(not (.isAlive process)))))
+        (finally (deliver go true))))))
+
+(deftest a-form-that-does-not-react-keeps-neither-the-stop-nor-the-end-of-the-chat
+  (let [deaf "(do (def kept 1) (while true (try (Thread/sleep 50) (catch InterruptedException _))))"
+        state (.getCanonicalFile (.toFile (Files/createTempDirectory "deaf" (make-array FileAttribute 0))))
+        events (atom [])
+        start! (fn [s] (session/prompt! s "Run it") (is (= 1 (jobs/running (:background s)))))
+        cells (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "call" :function {:name "repl" :arguments (json/write-str {:code deaf :wait 250})}}]}
+                                    :finish_reason "tool_calls"}]} "[DONE]")]
+    (try
+      (http/with-provider :openai-chat [cells (reply "Started.") cells (reply "Started.")]
+        (fn [connection _]
+          (with-room {:connection connection :save? true :state-dir (str state) :event! #(swap! events conj %)}
+            (fn [s _ _]
+              (start! s)
+              (is (not= ::late (deref (future ((:cancel-work! s))) 10000 ::late)))
+              (is (= "2" (session/evaluate! s "(+ 1 1)")) "The next form gets a new REPL.")
+              (start! s)
+              (is (not= ::late (deref (future ((:close! s))) 15000 ::late)))
+              (reset! events [])
+              (let [again (session/open-session (assoc (:settings s) :resume (:id s)))]
+                (try
+                  (is (some #(re-find #"did not react when Parensail closed" (str (:text %))) @events))
+                  (is (re-find #"Check what it did" (jobs/news! (:background again))))
+                  (finally ((:close! again)))))))))
+      (finally (run! io/delete-file (reverse (file-seq state)))))))
