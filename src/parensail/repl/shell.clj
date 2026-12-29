@@ -9,6 +9,11 @@
   "Starts a process builder, so that a stop of the cell can end its commands."
   (fn [^ProcessBuilder builder] (.start builder)))
 
+(def ^:dynamic *ran!*
+  "Takes a command with the times of its start and end in milliseconds, because
+  nobody knows which files a program writes."
+  (constantly nil))
+
 (def ^:dynamic *go-on!*
   "Throws if the cell was stopped. A command that the stop ended has an exit code
   like any other, and code after it must not take that for a result."
@@ -38,6 +43,7 @@
         {:keys [in in-enc out-enc dir env] :or {in-enc "UTF-8" out-enc "UTF-8" dir shell/*sh-dir* env shell/*sh-env*}} options]
     (when *check!* (apply *check!* command))
     (let [command (if (= 1 (count command)) ["sh" "-c" (first command)] (vec command))
+          started (System/currentTimeMillis)
           ^Process process (*start!* (builder command dir env))
           output (future (drain (.getInputStream process) out-enc))
           errors (future (drain (.getErrorStream process) "UTF-8"))]
@@ -46,6 +52,7 @@
                      (when in (if (string? in) (io/copy in to :encoding in-enc) (io/copy in to))))
                    (catch java.io.IOException _)))
       (let [result {:exit (.waitFor process) :out @output :err @errors}]
+        (*ran!* command started (System/currentTimeMillis))
         (*go-on!*)
         result))))
 

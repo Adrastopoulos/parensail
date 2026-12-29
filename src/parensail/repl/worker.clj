@@ -208,6 +208,8 @@
      :cause (clipped (or output cause explained))
      :exit exit}))
 
+(def ^:private write-limit "The characters of both texts of a write that the host gets." 1000000)
+
 (defn- evaluate! [out operations {:keys [lane] :as run} [kind code]]
   (case kind
     "install" (do (offer! out code) ["result" nil])
@@ -217,9 +219,17 @@
                 *print-length* 100 *print-level* 12
                 shell/*start!* start-process!
                 shell/*go-on!* go-on!
+                shell/*ran!* (fn [command from to]
+                               (when (:open? @(:state run))
+                                 (let [line (str/join " " (if (= ["sh" "-c"] (take 2 command)) (drop 2 command) command))]
+                                   (send! out lane "ran" {:line (subs line 0 (min 200 (count line))) :from from :to to}))))
                 shell/*check!* (when (contains? operations "policy/check")
                                  (fn [& args] (apply (find-var 'policy/check) args)))
                 files/*changed!* (fn [change] (when (:open? @(:state run)) (send! out lane "edit" change)))
+                files/*wrote!* (fn [path before after]
+                                 ;; One message has a size limit. The host then does not know whose this is.
+                                 (when (and (:open? @(:state run)) (< (+ (count before) (count after)) write-limit))
+                                   (send! out lane "wrote" {:path path :before before :after after})))
                 files/*image!* (fn [file] (send-image! out file))]
         (let [value (load-string code)
               view (::view (meta value))]
@@ -293,6 +303,7 @@
     (System/setIn (InputStream/nullInputStream))
     (System/setOut sink)
     (System/setErr sink)
+    (files/watch-spit!)
     (binding [*ns* (the-ns 'user)]
       (alias 'file 'parensail.repl.files)
       (alias 'str 'clojure.string)

@@ -43,7 +43,7 @@
        (catch Throwable _ (end! ends))))))
 
 (defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output ends ^Thread router
-                   operations event! image! scratch offered state]
+                   operations event! image! wrote! ran! scratch offered state]
   Closeable
   (close [_]
     (try
@@ -66,7 +66,7 @@
         input (DataOutputStream. (.getOutputStream proc))
         output (DataInputStream. (.getInputStream proc))
         ends {:lanes (ConcurrentHashMap.) :ended (promise)}
-        worker (->Worker proc input output ends (route! output ends) operations (:event! options) (:image! options) scratch (atom nil)
+        worker (->Worker proc input output ends (route! output ends) operations (:event! options) (:image! options) (:wrote! options) (:ran! options) scratch (atom nil)
                          (atom {:idle (sorted-set) :lanes 0 :running 0}))]
     (try
       (wire/send! input (update-vals (or operations {}) :usage))
@@ -186,6 +186,16 @@
   (when (and event! (map? payload))
     (when-let [edit (edit-event payload)] (event! edit))))
 
+(defn- record-write! [{:keys [wrote!]} {:strs [path before after] :as payload}]
+  (when-not (and (map? payload) (string? path) (string? after) (or (nil? before) (string? before)))
+    (throw (ex-info "Malformed REPL message." {:reset-worker true})))
+  (when wrote! (wrote! path before after)))
+
+(defn- record-run! [{:keys [ran!]} {:strs [line from to] :as payload}]
+  (when-not (and (map? payload) (string? line) (int? from) (int? to))
+    (throw (ex-info "Malformed REPL message." {:reset-worker true})))
+  (when ran! (ran! line from to)))
+
 (def shown-limit "The bytes of output that the result of a form has." 16384)
 
 (defn- failure
@@ -228,6 +238,8 @@
             ;; Once more, for a command that the form was just starting.
             "stopped" (do (end-commands! payload) true)
             "edit" (do (show-edit! worker payload) (recur end))
+            "wrote" (do (record-write! worker payload) (recur end))
+            "ran" (do (record-run! worker payload) (recur end))
             ;; The rest belongs to the form that ended.
             (recur end)))))
     (catch clojure.lang.ExceptionInfo _ true)
@@ -249,6 +261,8 @@
                     (output/append-text! log (str "\n" problem))
                     (on-error failed))
           "edit" (do (show-edit! worker payload) (recur))
+          "wrote" (do (record-write! worker payload) (recur))
+          "ran" (do (record-run! worker payload) (recur))
           "image" (do (receive-image! worker lane images payload) (recur))
           "call" (do (respond! worker lane calls payload) (recur))
           (throw (ex-info "Malformed REPL message." {:reset-worker true})))))))

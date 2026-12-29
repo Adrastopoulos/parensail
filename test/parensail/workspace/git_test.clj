@@ -114,6 +114,19 @@
         (is (= "G Next" (git! linked "log" "-1" "--format=%G? %s")))
         (is (= "First change" (git! repo "log" "-1" "--format=%s")))))))
 
+(deftest a-commit-of-only-our-lines-is-signed-also-in-a-linked-worktree
+  (with-repository
+    (fn [repo]
+      (let [linked (io/file (.getParentFile (io/file repo)) "linked")]
+        (git! repo "worktree" "add" "-q" "-b" "topic" (str linked))
+        (with-session linked true
+          (fn [cell asked]
+            (cell "(file/write \"file\" \"one\\ntwo\\n\")")
+            (is (str/includes? (cell "(git/commit \"Add two\")") ":files [\"file\"]"))
+            (is (empty? @asked))))
+        (is (= "G Add two" (git! linked "log" "-1" "--format=%G? %s" "topic")))
+        (is (= "" (git! linked "status" "--short")))))))
+
 (deftest only-new-commits-on-a-task-branch-are-pushed-without-consent
   (with-repository
     (fn [repo]

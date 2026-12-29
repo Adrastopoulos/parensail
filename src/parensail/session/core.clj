@@ -11,6 +11,7 @@
             [parensail.agent.capacity :as capacity]
             [parensail.agent.compaction :as compaction]
             [parensail.workspace.code :as code]
+            [parensail.workspace.commit :as commit]
             [parensail.workspace.git :as git]
             [parensail.security.grants :as grants]
             [parensail.agent.guidance :as guidance]
@@ -111,11 +112,15 @@
 
 (defn- start-worker
   "Starts a REPL process. mounts are the paths that its fixed sandbox opens."
-  [{:keys [settings operations attach! event!]} {:keys [paths dirs]}]
+  [{:keys [settings operations attach! event! writes] open :dirs} {:keys [paths dirs]}]
   (let [{:keys [workspace read-only? executables git home]} settings]
     (repl/start workspace {:operations operations :read-paths paths :event! #(event! (tagged %))
                            :read-only? read-only? :executables executables :git git :home home :dirs dirs
-                           :image! #(attach! (media/prepare %))})))
+                           :image! #(attach! (media/prepare %))
+                           ;; What the person types is the person's own work.
+                           :wrote! (fn [path before after]
+                                     (when (= "agent" *lane*) (commit/record! writes {:workspace workspace :dirs open} path before after)))
+                           :ran! (fn [line from to] (when (= "agent" *lane*) (commit/ran! writes line from to)))})))
 
 (defn- mounts [{:keys [paths dirs]}]
   {:paths @paths :dirs @dirs})
@@ -244,7 +249,11 @@
        (try
          (let [process (vreset! running (worker! session))]
            (when-let [controls (:controls settings)] (some->> (controls) (repl/offer! process)))
-           (let [value (repl/evaluate process *lane* code log)]
+           (let [run #(repl/evaluate process *lane* code log)
+                 ;; Java's own functions write files that the REPL does not record.
+                 value (if (and (= "agent" *lane*) (re-find #"\bio/|\bjava\.|\bFiles/|\(\.\w" code))
+                         (commit/during (:writes session) (first (str/split-lines (clipped (str/trim code)))) run)
+                         (run))]
              (when-let [problem @(:denied? *cell*)] (throw (ex-info problem {:declined true})))
              (when (= "person" *lane*) (remember-typed! session code value))
              value))
@@ -722,6 +731,7 @@
         hooks-ended (atom (constantly nil))
         store (or (:store previous) (when (or save? resume) (history/open-session settings resume)))
         ledger (ledger/open store)
+        writes (or (:writes previous) (commit/open ledger))
         id (or (:id previous) (:id store) (str (random-uuid)))
         hooks-run (hooks/open (:hooks settings)
                               {:session id :workspace (:workspace settings) :agent? false
@@ -804,7 +814,7 @@
                                 (:push action) (policy/command! command-policy (:workspace settings)
                                                                 (cond-> ["git" "push" (:remote action) (:push action)]
                                                                   (:rewrite? action) (conj "--force-with-lease"))))))
-            broker (assoc settings :meter meter :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
+            broker (assoc settings :writes writes :meter meter :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
                           :background background :wakes? wakes? :wake? #(some? (:running-effort @state))
                           :open-log! (fn [] (let [log (output/open (jobs/new-id))]
                                               (some-> *cell* :command (reset! log))
@@ -869,7 +879,7 @@
             operations (cond-> operations memory (into (memory/operations memory)))
             operations (merge (when-not read-only? (hooks/functions (:hooks settings))) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :ledger ledger :writes writes :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
