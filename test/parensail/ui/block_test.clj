@@ -51,13 +51,16 @@
                            [{:title "Run" :result "…" :failed {:cause "Divide by zero"} :note "1.2s"}
                             {:mark :bad :title "Run" :detail "Divide by zero" :note "1.2s"}]
                            [{:title "Read a log" :result "Error: Command exited 1: an old line\nnil" :failed false :note "1.2s"}
-                            {:mark :good :title "Read a log" :detail "→ Error: Command exited 1: an old line\nnil" :note "1.2s"}]
+                            {:mark :good :title "Read a log" :detail "→ Error: Command exited 1: an old line" :note "1.2s"}]
                            [{:title "Saved before failures were" :result "Error: it could have failed"}
                             {:mark :open :title "Saved before failures were" :detail "→ Error: it could have failed" :note ""}]
                            [{:title "Run" :result "Interrupted" :stopped? true}
                             {:mark :stopped :title "Run" :detail "Interrupted" :note ""}]
                            [{:title "Edit" :result "nil" :failed false :change {:path "a.py" :line 2 :added 1 :removed 1}}
                             {:mark :good :title "Edit" :detail "a.py:2" :note "+1 −1"}]
+                           [{:title "Name" :result "\"rate.py\"" :failed false} {:mark :good :title "Name" :detail "→ rate.py" :note ""}]
+                           [{:title "Data" :result "{:exit 0, :out \"\"}\nnil" :failed false} {:mark :good :title "Data" :detail nil :note ""}]
+                           [{:title "List" :result "\"a\\nb\"" :failed false} {:mark :good :title "List" :detail nil :note ""}]
                            [{:title "Count" :result "42" :failed false} {:mark :good :title "Count" :detail "→ 42" :note ""}]
                            [{:title "Read" :result (.repeat "x" 500) :failed false} {:mark :good :title "Read" :detail nil :note ""}]
                            [{:code "(inc 1)" :result "2" :failed false} {:mark :good :title "clj (inc 1)" :detail "→ 2" :note ""}]]]
