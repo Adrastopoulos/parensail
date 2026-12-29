@@ -373,6 +373,33 @@
       (assoc (attachment/content prompt) :file-preview previews)
       prompt)))
 
+(defn- cuttable
+  "Wraps the function that asks the model, so that cut-reply! can end one request.
+  That then throws :redirected, with the :partial text of the reply."
+  [{:keys [request]} complete]
+  (fn [tool messages]
+    (let [current {:thread (Thread/currentThread) :text (StringBuilder.) :cut? (volatile! false)}
+          leave! (fn [] (locking request (reset! request nil) (when @(:cut? current) (Thread/interrupted))))]
+      (reset! request current)
+      (try
+        (let [reply (complete tool messages)]
+          (leave!)
+          reply)
+        (catch Exception e
+          (leave!)
+          (throw (if @(:cut? current)
+                   (ex-info "The user sent a message." {:redirected true :partial (str (:text current))})
+                   e)))))))
+
+(defn cut-reply!
+  "Ends the reply that the model writes, so that the turn takes a message now."
+  [{:keys [request]}]
+  (locking request
+    (when-let [{:keys [cut? ^Thread thread]} @request]
+      (when-not @cut?
+        (vreset! cut? true)
+        (.interrupt thread)))))
+
 (defn- time-limit [limit end]
   (str "Nobody watches this task. Its time limit is " limit ": all work is cut off at " end
        ", finished or not. Work until the goal is met and checked, and leave the files in a usable state before then."))
@@ -404,6 +431,8 @@
         end (when time-budget (.truncatedTo (.plus (Instant/now) ^Duration time-budget) ChronoUnit/SECONDS))
         persistent? (boolean (when time-budget (provider/persistent? (:connection settings) model)))
         observe (fn [event]
+                  ;; The next try writes the reply from its beginning.
+                  (when (= :retry (:type event)) (some-> @(:request session) ^StringBuilder (:text) (.setLength 0)))
                   (when (= :usage (:type event))
                     (let [usage (dissoc event :type)]
                       (swap! (:meter session) assoc :usage usage)
@@ -434,9 +463,12 @@
                       :context #(:context @state) :update! #(swap! state update :context %) :job compaction
                       :capacity (capacity/of settings model measured) :images #(media/room-used images %) :recall? true
                       :on-cut #(event! (shortened %))
-                      :complete (complete (assoc request :until end :deadline (when persistent? end)
-                                                 :meter (:meter session) :measured measured :observe observe
-                                                 :emit #(event! {:type :delta :text %})))
+                      :complete (cuttable session
+                                          (complete (assoc request :until end :deadline (when persistent? end)
+                                                           :meter (:meter session) :measured measured :observe observe
+                                                           :emit (fn [text]
+                                                                   (some-> @(:request session) ^StringBuilder (:text) (.append ^String text))
+                                                                   (event! {:type :delta :text text})))))
                       :summarize (let [write (complete (assoc request :observe #(when (= :usage (:type %)) (vreset! spent (dissoc % :type)))))]
                                    (fn [tool messages]
                                      (let [notes (write tool messages)]
@@ -806,7 +838,7 @@
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare
-                     :jobs jobs :background background :wakes? wakes? :cancel-work! cancel-work! :navigation navigation
+                     :jobs jobs :background background :wakes? wakes? :request (atom nil) :cancel-work! cancel-work! :navigation navigation
                      :aside (when connection (partial delegate/aside (assoc broker :operations-in inspect-in)))
                      :operations operations :event! event! :authorize! authorize!
                      :images images :attach! attach!

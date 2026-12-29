@@ -19,12 +19,13 @@
                 "Mouse drag      Select and copy with your terminal · --mouse adds wheel scrolling and in-app selection")))
        (when-not direct?
          (str "\nCtrl+V          Attach the image on the clipboard · a pasted or dragged image file path also attaches it\n"
-              "Esc             Dismiss a view or stop work · empty draft restores the last pending message\n"
+              "Esc             Dismiss a view or stop the turn · empty draft restores the last pending message\n"
               "Ctrl+O          Inspect recent cells; arrows select, PgUp/PgDn scroll\n"
               "Ctrl+T          Cycle trace detail\n"
               "Shift+Tab       Cycle reasoning effort\n"
               "Alt+Y / N / A   Allow once, deny, allow exact request for session · or Ctrl+Y / Ctrl+N\n"
-              "Enter           Steer active work\n"
+              "Enter           Send. A turn that runs gets it with its next step\n"
+              "Ctrl+Enter      Send now, also what is queued, and cut off the reply that is being written · or Enter on an empty line\n"
               "Ctrl+Q          Queue a separate turn · Alt+Up takes it back"))))
 
 (def command

@@ -423,7 +423,8 @@
   ;; would replace the draft with old prompts. Save that setting and stop it.
   (.trackMouse terminal (if (and mouse? (not inline?)) Terminal$MouseTracking/Button Terminal$MouseTracking/Off))
   ;; The terminal keeps the title of the shell until the end.
-  (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h")
+  ;; The last mode tells Ctrl+Enter from Enter, where the terminal knows it.
+  (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h\033[>4;1m")
   ;; Ask for the text color and background. The answer comes in as input, so
   ;; nothing waits for a terminal that has none.
   (when color? (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\"))
@@ -438,7 +439,7 @@
       (vreset! left? true)
       (.trackMouse terminal Terminal$MouseTracking/Off)
       ;; Without support for saved modes, "on" is the default in such terminals.
-      (.write (.writer terminal) "\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
+      (.write (.writer terminal) "\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
       (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))
       (when-not inline? (.puts terminal InfoCmp$Capability/exit_ca_mode (object-array 0)))
       (.flush terminal))))

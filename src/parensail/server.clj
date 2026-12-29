@@ -383,6 +383,7 @@
 
 (defn- tells [{:keys [glass draft current]}]
   {:waiting (fn [on?] (some-> @current :background (jobs/press! on?)))
+   :now (fn [] (some-> @current session/cut-reply!))
    :frame (fn [frame]
             (when-let [text (:draft frame)] (when (and (string? text) (< (count text) 200000)) (reset! draft text)))
             (glass/frame! glass frame))

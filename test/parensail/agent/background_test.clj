@@ -154,3 +154,26 @@
                        (iterate #(when (:next %) (jobs/result (:background s) id (:next %) false)))
                        (take-while some?))]
         (is (str/includes? (str/join (map :out pages)) "\n49999\n50000\n50001\n"))))))
+
+(deftest a-message-sent-now-cuts-off-the-reply-and-both-stay-in-the-chat
+  (let [message (atom nil)
+        written (promise)
+        never (promise)]
+    (with-session {:steer! #(first (reset-vals! message nil))
+                   :event! #(when (= :delta (:type %)) (deliver written true))}
+      [(fn [exchange]
+         (http/start! exchange 200 0 {"Content-Type" "text/event-stream"})
+         (http/write! exchange (http/frame {:choices [{:delta {:content "I will delete"}}]}))
+         (deref never 20000 nil))
+       (reply "Not deleting.")]
+      (fn [{:keys [s requests]}]
+        (let [turn (future (session/prompt! s "Tidy up"))]
+          (is (true? (deref written 20000 false)))
+          (reset! message "Delete nothing")
+          (session/cut-reply! s)
+          (is (not= :late (deref turn 15000 :late)))
+          (deliver never true)
+          (is (= [["user" "Tidy up"] ["assistant" "I will delete"] ["user" "Delete nothing"]]
+                 (mapv (juxt :role :content) (rest (get-in @requests [1 :body :messages])))))
+          (session/cut-reply! s)
+          (is (= "Not deleting." (:content (peek (:messages @(:state s)))))))))))
