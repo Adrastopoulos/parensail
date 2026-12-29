@@ -180,6 +180,34 @@
       (dissoc entries (:id old))
       entries)))
 
+(def ^:private silent-ms
+  "How long a job can bring nothing before the model hears of that. The next time is
+  after twice as long, so that a long job does not start one turn after the other."
+  (* 10 60 1000))
+
+(defn- watch-silence!
+  "Tells the model when a job that prints brings nothing for a long time. It can hang,
+  or wait for something that nobody noticed."
+  [jobs id]
+  (let [signs #(let [{:keys [state output] :as entry} (get-in @jobs [:entries id])]
+                 (when (and (= :running state) (not (closed? jobs))) [(output/total output) (progress-text entry)]))]
+    (Thread/startVirtualThread
+     (fn []
+       (loop [seen (signs), since (System/nanoTime), limit (long silent-ms)]
+         (when seen
+           (Thread/sleep (long (min 5000 (quot silent-ms 10))))
+           (let [now (signs), silent (quot (- (System/nanoTime) since) 1000000)]
+             (cond
+               (nil? now) nil
+               (not= now seen) (recur now (System/nanoTime) (long silent-ms))
+               (< silent limit) (recur seen since limit)
+               :else (let [{:keys [kind label]} (get-in @jobs [:entries id])]
+                       (tell! jobs {:id (str "silent-" id)
+                                    :text (str (str/capitalize (name kind)) " " id " (" label ") has had no output for " (quot silent 60000)
+                                               " minutes and still runs. Find out whether it works or waits for something, such as its place in a queue."
+                                               " tail, grep and a file hide what a command says before its end.")})
+                       (recur seen since (* 2 limit)))))))))))
+
 (defn add!
   "Registers something that runs. :kind is :cell, :command, :message or :agent.
   :stop! ends it, waits for that, and returns false if it does not react. :kill!
@@ -189,6 +217,7 @@
   (let [entry (merge {:id (or id (new-id)) :state :running :started (System/nanoTime)} entry
                      {:label (subs label 0 (min 200 (count label)))})]
     (swap! jobs update :entries #(assoc (room %) (:id entry) entry))
+    (when (and (= :running (:state entry)) (:output entry)) (watch-silence! jobs (:id entry)))
     entry))
 
 (defn end!
@@ -201,7 +230,7 @@
                         (when (= :running (:state entry))
                           (let [final (-> entry (dissoc :progress :stop! :kill!) (merge (with-text result id))
                                           (assoc :pending? (not quiet?) :ended (System/nanoTime)))]
-                            (swap! jobs assoc-in [:entries id] final)
+                            (swap! jobs #(-> % (assoc-in [:entries id] final) (update :notes dissoc (str "silent-" id))))
                             (signal! jobs)
                             final))))]
      (when-let [event! (:event! @jobs)]
@@ -309,7 +338,8 @@
   [jobs entries]
   (let [ended (System/nanoTime)
         quiet #(-> % (cond-> (= :running (:state %)) (assoc :state :stopped :ended ended :stopping? true)) (dissoc :pending? :progress :stop! :kill!))
-        stops (do (swap! jobs update :entries #(reduce (fn [found {:keys [id]}] (update found id quiet)) % entries))
+        stops (do (swap! jobs (fn [now]
+                                (reduce (fn [now {:keys [id]}] (-> now (update-in [:entries id] quiet) (update :notes dissoc (str "silent-" id)))) now entries)))
                   (signal! jobs)
                   ;; At the same time, because each can take a moment to end.
                   (mapv (fn [{:keys [stop!] :as entry}] [entry (future (when stop! (stop!)))]) entries))
