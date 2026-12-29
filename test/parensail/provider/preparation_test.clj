@@ -3,7 +3,7 @@
             [parensail.provider.http :refer [complete error-of sse with-provider]]
             [parensail.provider.turns :refer [prompt protocols]]))
 
-(def ^:private preparing {:type :status :text "Preparing cell"})
+(def ^:private preparing {:type :status :text "Writing code"})
 
 (defn- call
   "The events that start a call and stream its arguments, but do not finish it."
