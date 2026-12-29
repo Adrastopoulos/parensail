@@ -423,8 +423,9 @@
           (is (str/includes? @shown (:id s)))
           (finally ((:close! s))))))))
 
-(deftest resuming-after-a-host-refusal-never-replays-a-completed-write
-  (let [root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))
+(deftest resuming-after-a-stop-at-a-question-never-replays-a-completed-write
+  (let [turn (Thread/currentThread)
+        root (.toFile (Files/createTempDirectory "resume" (make-array FileAttribute 0)))
         project (io/file root "project")
         file (io/file project "work")
         tool (calls (cell "a" "(spit \"work\" \"done\" :append true)")
@@ -434,12 +435,12 @@
       (http/with-provider :openai-chat [tool (answer "recovered") (answer "next")]
         (fn [connection requests]
           (let [settings {:connection connection :workspace project :model "initial-model" :commands true
-                          :interactive? true :event! identity :approve (constantly false)
+                          :interactive? true :event! identity :approve (fn [_] (.interrupt ^Thread turn) @(promise))
                           :save? true :state-dir (io/file root "sessions")}
                 first-session (session/open-session settings)]
             (try
               (session/set-model! first-session "switched-model")
-              (is (thrown-with-msg? Exception #"declined" (session/prompt! first-session "write once")))
+              (is (thrown? InterruptedException (session/prompt! first-session "write once")))
               (finally ((:close! first-session))))
             (let [next-session (session/open-session (assoc settings :resume :latest))]
               (try
