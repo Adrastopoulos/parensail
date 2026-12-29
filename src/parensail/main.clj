@@ -224,7 +224,9 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
     (try
       (session/warm! session)
       (cond
-        eval (println (term/display (session/evaluate! session eval true)))
+        eval (let [result (session/evaluate! session eval)]
+               (when-not (string? result) (throw (ex-info (repl/text result) {})))
+               (println (term/display result)))
         prompt (do (session/prompt! session
                                     (if (seq images)
                                       {:content prompt :images (mapv #(media/add! (:own (:images session)) %) images)}

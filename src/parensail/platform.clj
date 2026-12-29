@@ -27,6 +27,11 @@
   ^ProcessHandle [^Process proc]
   ((:program system) proc))
 
+(defn inner-id
+  "The ID that a confined program sees for a process that it started."
+  [^ProcessHandle child]
+  ((:inner-id system) child))
+
 (defn developer-tools
   "Git and other tools that are not in a directory for installed programs:
   :bin, a directory for the search path, and :readable paths."

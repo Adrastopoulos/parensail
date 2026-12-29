@@ -8,7 +8,8 @@
             [parensail.commands :as commands]
             [parensail.ui.terminal :as term]
             [parensail.ui.views :as views])
-  (:import [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor TimeUnit]))
+  (:import [java.util.concurrent BlockingQueue LinkedBlockingQueue PriorityBlockingQueue ThreadPoolExecutor TimeUnit]
+           [java.util.concurrent.atomic AtomicLong]))
 
 (defn- remember [recent cell]
   (let [cells (conj recent cell)]
@@ -129,30 +130,42 @@
                :cell (volatile! nil) :receipt (atom {}) :command (volatile! nil)}]
     (assoc state :event! #(handle-event! state %))))
 
-(defrecord Task [label kind f]
-  Runnable
-  (run [_] (f)))
+(defonce ^:private ^AtomicLong numbers (AtomicLong.))
 
-(defn queue [{:keys [^ThreadPoolExecutor runner]}]
-  (.getQueue runner))
+;; What the person sent comes before what the background has to tell.
+(defrecord Task [label kind f number]
+  Runnable
+  (run [_] (f))
+  Comparable
+  (compareTo [_ other]
+    (compare [(= :background kind) number] [(= :background (:kind other)) (:number other)])))
+
+(defn queue
+  "What waits for the current work, in its order."
+  [{:keys [^ThreadPoolExecutor runner]}]
+  (sort (.toArray (.getQueue runner))))
+
+(defn- tell-waiting!
+  "Tells the core whether a message waits for the turn. A cell that runs then goes
+  on in the background, and the turn takes the message."
+  [app]
+  (client/tell! :waiting (boolean (some #(= :steer (:kind %)) (take-while #(not= :command (:kind %)) (queue app))))))
 
 (defn steer!
   "Takes the corrections that the person sent since the agent's last action."
-  [app]
-  ;; Only consume ordinary prompts before the next explicitly queued task.
-  ;; If the model is already finishing, the executor runs them as new turns.
-  (let [^LinkedBlockingQueue items (queue app)]
-    (loop [parts []]
-      (let [item (.peek items)]
-        (if (and (= :steer (:kind item)) (.remove items item))
-          (recur (conj parts (:label item)))
-          (when (seq parts) (attachment/prompt (str/join "\n\n" parts) @client/attachments)))))))
+  [{:keys [^ThreadPoolExecutor runner] :as app}]
+  ;; A command that waits, such as (cd), changes what a later message is about. If
+  ;; the model is already finishing, the executor runs the messages as new turns.
+  (let [items (filter #(= :steer (:kind %)) (take-while #(not= :command (:kind %)) (queue app)))
+        parts (vec (for [item items :when (.remove (.getQueue runner) item)] (:label item)))]
+    (tell-waiting! app)
+    (when (seq parts) (attachment/prompt (str/join "\n\n" parts) @client/attachments))))
 
-(defn- one-at-a-time ^ThreadPoolExecutor []
-  (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS (LinkedBlockingQueue.) (.factory (Thread/ofVirtual))))
+(defn- one-at-a-time ^ThreadPoolExecutor [^BlockingQueue queue]
+  (ThreadPoolExecutor. 1 1 0 TimeUnit/SECONDS queue (.factory (Thread/ofVirtual))))
 
 (defn begin [ui {:keys [verbose trace]}]
-  (let [executor (one-at-a-time)
+  (let [executor (one-at-a-time (PriorityBlockingQueue.))
         ticker (Thread/startVirtualThread
                 (fn []
                   (try (while (not (.isShutdown executor))
@@ -161,24 +174,24 @@
                        (catch InterruptedException _))))
         client (events ui verbose)]
     (when trace (reset! (:trace client) trace))
-    (assoc client :runner executor :forms (one-at-a-time) :form (atom nil) :asides (atom #{}) :ticker ticker :active (atom {:generation 0}))))
+    (assoc client :runner executor :forms (one-at-a-time (LinkedBlockingQueue.)) :form (atom nil) :asides (atom #{}) :ticker ticker :active (atom {:generation 0}))))
 
 (defn- withdraw-for-correction!
   "A correction never authorizes a request. It ends one that is still open."
   [{:keys [ui] :as app}]
-  (when (and (:paused @(:activity ui)) (= :steer (:kind (.peek ^LinkedBlockingQueue (queue app)))))
+  (when (and (:paused @(:activity ui)) (= :steer (:kind (first (queue app)))))
     (client/tell! :withdraw :redirect)))
 
 (defn pause! [{:keys [ui] :as app} on?]
   (term/pause! ui on?)
   (when on? (withdraw-for-correction! app)))
 
-(defn dequeue! [app]
+(defn dequeue! [{:keys [^ThreadPoolExecutor runner] :as app}]
   ;; A task already taken by the runner can no longer be edited. A successful
   ;; remove transfers ownership to the editor, never to both callers.
-  (let [items (queue app)
-        item (last (filter #(#{:steer :follow-up} (:kind %)) items))]
-    (when (and item (.remove ^LinkedBlockingQueue items item))
+  (when-let [item (last (filter #(#{:steer :follow-up} (:kind %)) (queue app)))]
+    (when (.remove (.getQueue runner) item)
+      (tell-waiting! app)
       (if (= :follow-up (:kind item)) (str "(queue " (commands/quoted (:label item)) ")") (:label item)))))
 
 (defn busy? [{:keys [^ThreadPoolExecutor runner]}]
@@ -223,7 +236,10 @@
   [{:keys [^ThreadPoolExecutor forms]}]
   (.get (.submit forms ^Runnable (fn []))))
 
-(defn stop! [{:keys [^ThreadPoolExecutor runner active form asides]}]
+(defn end-turn!
+  "Ends the turn that runs, the form that the person typed and all that waits.
+  What went to the background goes on."
+  [{:keys [^ThreadPoolExecutor runner active form asides] :as app}]
   (run! #(.interrupt ^Thread %) @asides)
   ;; (stop) is a form too, and must not interrupt itself.
   (when-let [^Thread thread @form]
@@ -234,13 +250,19 @@
     (swap! active update :generation inc)
     (.clear (.getQueue runner))
     (when-let [^Thread thread (:thread @active)] (.interrupt thread)))
-  (when (or (get-in @client/current [:operations "job/start"]) (seq (some-> @client/current :jobs deref)))
-    (client/call! :cancel-work))
+  (tell-waiting! app)
+  nil)
+
+(defn stop!
+  "Ends everything, also in the background."
+  [app]
+  (end-turn! app)
+  (client/call! :cancel-work)
   nil)
 
 (defn close! [{:keys [^ThreadPoolExecutor runner ^ThreadPoolExecutor forms ^Thread ticker] :as app}]
   (.interrupt ticker)
-  (stop! app)
+  (end-turn! app)
   (.shutdown forms)
   (.shutdown runner)
   (.awaitTermination runner 5 TimeUnit/SECONDS))
@@ -254,7 +276,9 @@
   (when (locking active
           (when (= generation (:generation @active))
             (swap! active assoc :thread (Thread/currentThread))))
-    (term/begin! ui (queue app))
+    ;; This can be the message that waited.
+    (tell-waiting! app)
+    (term/begin! ui #(queue app))
     (try
       (f)
       (catch InterruptedException _
@@ -279,6 +303,8 @@
 
 (defn enqueue! [{:keys [ui ^ThreadPoolExecutor runner active] :as app} label kind f]
   (let [generation (:generation @active)]
-    (.execute runner (->Task label kind (bound-fn [] (run-job! app generation f))))
-    (when (= :steer kind) (withdraw-for-correction! app))
+    (.execute runner (->Task label kind (bound-fn [] (run-job! app generation f)) (.incrementAndGet numbers)))
+    (when (= :steer kind)
+      (withdraw-for-correction! app)
+      (tell-waiting! app))
     (term/refresh! ui)))

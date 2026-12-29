@@ -21,14 +21,14 @@
       (let [app (interaction/begin ui {})
             told (atom []) ready (promise) go (promise) result (promise)]
         (try
-          (with-redefs [client/tell! (fn [& message] (swap! told conj (vec message)))]
+          (with-redefs [client/tell! (fn [& message] (when (= :withdraw (first message)) (swap! told conj (vec message))))]
             (interaction/enqueue! app "original" :steer
                                   #(do (deliver ready true) @go (deliver result (interaction/steer! app))))
             (is (true? (deref ready 5000 :timeout)))
             (interaction/enqueue! app "a command" :command (constantly nil))
             (is (empty? @told))
             (interaction/dequeue! app)
-            (.clear (interaction/queue app))
+            (.clear (.getQueue ^ThreadPoolExecutor (:runner app)))
             (when-not correction-first?
               (interaction/pause! app true)
               (is (empty? @told)))
@@ -49,7 +49,7 @@
         (with-redefs [views/turn-summary (fn [& _] (deliver summary true) (Thread/sleep 5000) "late")]
           (interaction/enqueue! app "work" :command #(swap! (:activity ui) assoc :cells 1))
           (is (= true (deref summary 5000 :timeout)))
-          (interaction/stop! app)
+          (interaction/end-turn! app)
           (interaction/enqueue! app "next" :command #(deliver after :ran))
           (is (= :ran (deref after 2000 :timeout))))
         (finally (interaction/close! app))))))
@@ -79,12 +79,12 @@
         (interaction/enqueue! app "long turn" :steer
                               #(try (deliver started true) @go (catch InterruptedException e (deliver stopped true) (throw e))))
         (is (true? (deref started 5000 :timeout)))
-        (is (true? (deref (interaction/form! app (fn [] (interaction/stop! app) (Thread/sleep 1) (deliver after :finished))) 5000 :timeout)))
+        (is (true? (deref (interaction/form! app (fn [] (interaction/end-turn! app) (Thread/sleep 1) (deliver after :finished))) 5000 :timeout)))
         (is (true? (deref stopped 5000 :timeout)))
         (is (= :finished (deref after 0 :interrupted)))
         (let [form (promise) ended (interaction/form! app #(do (deliver form true) (Thread/sleep 60000)))]
           (is (true? (deref form 5000 :timeout)))
-          (interaction/stop! app)
+          (interaction/end-turn! app)
           (is (true? (deref ended 5000 :timeout)) "Esc also ends a form")
           (is (nil? @(:activity ui))))
         (finally (deliver go true) (interaction/close! app))))))
@@ -107,7 +107,7 @@
                                           (.unstarted (Thread/ofVirtual) #(do @gate (.run ^Runnable runnable))))))
             (interaction/enqueue! app "change effort" :command #(session/set-effort! s "high"))
             (interaction/enqueue! app "queued" :command #(session/set-effort! s "medium"))
-            (interaction/stop! app)
+            (interaction/end-turn! app)
             (deliver gate true)
             (interaction/enqueue! app "next" :command #(session/set-model! s "new"))
             (.shutdown runner)
@@ -128,6 +128,6 @@
         (is (true? (deref started 5000 :timeout)))
         (is (true? (deref (interaction/form! app (constantly nil)) 5000 :timeout)))
         (is (not (realized? stopped)))
-        (interaction/stop! app)
+        (interaction/end-turn! app)
         (is (true? (deref stopped 5000 :timeout)))
         (finally (interaction/close! app))))))

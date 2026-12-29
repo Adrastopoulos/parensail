@@ -3,10 +3,11 @@
             [clojure.string :as str]
             [parensail.ui.command-line :as command-line]
             [parensail.workspace.home :as home]
+            [parensail.workspace.output :as output]
             [parensail.security.policy :as policy]
             [parensail.workspace.process :as process]
             [parensail.security.sandbox :as sandbox])
-  (:import [java.io ByteArrayOutputStream IOException InputStream]
+  (:import [java.io IOException InputStream]
            [java.net URI]
            [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
@@ -16,22 +17,24 @@
 (defn approve! [approve action]
   (when-not (approve action) (throw (ex-info "Host request declined." {:declined true}))))
 
-(defn- read-output [^InputStream stream progress!]
+(def ^:private value-limit
+  "The bytes of :out and of :err that a result has."
+  (* 256 1024))
+
+(defn- read-output!
+  "Copies a stream to outputs until its end. progress! gets the last text of each part."
+  [^InputStream stream outputs progress!]
   (with-open [in stream]
-    (let [limit 262144
-          buffer (byte-array 8192)
-          result (ByteArrayOutputStream.)]
-      (loop [total 0]
+    (let [buffer (byte-array 8192)]
+      (loop []
         (let [n (.read in buffer)]
-          (if (neg? n)
-            (str (.toString result StandardCharsets/UTF_8) (when (> total limit) "\n[output truncated]"))
-            (do
-              (when (< total limit) (.write result buffer 0 (min n (- limit total))))
-              ;; Never wait for a newline or buffer a whole build log for the UI.
-              (when progress!
-                (let [size (min n 512)]
-                  (progress! (String. buffer (- n size) size StandardCharsets/UTF_8))))
-              (recur (+ total n)))))))))
+          (when-not (neg? n)
+            (doseq [output outputs] (output/append! output buffer 0 n))
+            ;; Never wait for a newline or buffer a whole build log for the UI.
+            (when progress!
+              (let [size (min n 512)]
+                (progress! (String. buffer (- n size) size StandardCharsets/UTF_8))))
+            (recur)))))))
 
 (defn command
   "A command on the host, without the variables that hold our credentials."
@@ -39,29 +42,40 @@
   (let [builder (.directory (ProcessBuilder. ^java.util.List args) (io/file workspace))
         env (.environment builder)]
     (.clear env)
-    (doseq [k ["HOME" "PATH" "TMPDIR" "JAVA_HOME" "LANG" "SSH_AUTH_SOCK"]
+    (doseq [k ["HOME" "PATH" "TMPDIR" "JAVA_HOME" "LANG" "SSH_AUTH_SOCK"
+               ;; Containers and the browser on Linux.
+               "XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS" "DISPLAY" "WAYLAND_DISPLAY" "XAUTHORITY"]
             :let [v (System/getenv k)] :when v]
       (.put env k v))
     builder))
 
 (defn execute
-  "Runs a command without input. Returns :exit and :out, which holds only errors
-  when read-stdout takes the output as :stdout."
-  [^ProcessBuilder builder {:keys [progress! read-stdout]} timeout]
+  "Runs a command without input. Returns :exit, :out and, if there is any, :err.
+  Of a long stream these have the start and the end, and :cut? is true. log is an
+  output that gets both streams in their order. read-stdout takes the output
+  instead, and its value is :stdout."
+  [^ProcessBuilder builder {:keys [progress! read-stdout log]} timeout]
   (try
-    ;; A client-side parser (such as the path picker) needs intact records.
-    ;; Keep stderr out of these records; model commands always get bounded text.
-    (let [proc (process/launch! #(.start (.redirectErrorStream builder (nil? read-stdout))))]
+    (let [proc (process/launch! #(.start builder))
+          out (output/open), err (output/open)
+          copy (fn [stream output] (future (read-output! stream (cond-> [output] log (conj log)) progress!)))]
       (try
         (.close (.getOutputStream proc))
         (let [parsed (when read-stdout (future (with-open [in (.getInputStream proc)] (read-stdout in))))
-              output (future (read-output (if parsed (.getErrorStream proc) (.getInputStream proc)) progress!))]
+              copies [(or parsed (copy (.getInputStream proc) out)) (copy (.getErrorStream proc) err)]]
           (if timeout
             (when-not (.waitFor proc (long timeout) TimeUnit/SECONDS)
-              (throw (ex-info (str "Command exceeded " timeout " seconds.") {})))
+              (throw (ex-info (str "Command exceeded " timeout " seconds."
+                                   (when-not (zero? (+ (output/total out) (output/total err)))
+                                     (str " Its last output:\n" (output/ending out 2000) (output/ending err 2000)))) {})))
             (.waitFor proc))
-          (cond-> {:exit (.exitValue proc) :out (deref output 3000 "[output pipe left open]")}
-            parsed (assoc :stdout (deref parsed 3000 nil))))
+          ;; A process that the command left behind can keep a stream open.
+          (doseq [copy copies] (deref copy 3000 nil))
+          (cond-> {:exit (.exitValue proc)}
+            parsed (assoc :stdout (deref parsed 0 nil))
+            (not parsed) (assoc :out (output/excerpt out value-limit))
+            (pos? (output/total err)) (assoc :err (output/excerpt err value-limit))
+            (some #(output/cut? % value-limit) [out err]) (assoc :cut? true)))
         (finally
           (process/terminate! proc)
           (.close (.getInputStream proc))
@@ -86,7 +100,7 @@
 
 (defn project-task
   "Capture the grants of the starting cell, not those of a later turn."
-  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home executables command-policy]} cwd argv]
+  [{:keys [workspace paths dirs read-only? command-timeout-seconds git home executables command-policy log]} cwd argv]
   (policy/command! command-policy cwd argv)
   (let [access {:read-paths (when paths @paths) :read-only? read-only? :executables executables
                 :git (some-> git deref) :home home :dirs (when dirs @dirs) :cwd cwd}]
@@ -94,7 +108,7 @@
       (let [scratch (process/scratch!)]
         (try
           (home/link! home scratch)
-          (execute (sandbox/project-command workspace access scratch argv) {:progress! progress!} command-timeout-seconds)
+          (execute (sandbox/project-command workspace access scratch argv) {:progress! progress! :log log} command-timeout-seconds)
           (finally (process/clean! scratch)))))))
 
 (defn project
@@ -112,12 +126,16 @@
   (execute (sandbox/inspection-command workspace (arguments args)) opts nil))
 
 (defn watched
-  "Runs a command that the person can follow. run takes a function for its output."
-  [{:keys [event! workspace]} shown run]
+  "Runs a command that the person can follow. run takes a function for its output,
+  and a log. open-log! makes the log and keep-log! puts it where the agent can
+  read what a result leaves out."
+  [{:keys [event! workspace open-log! keep-log!]} shown run]
   (when event! (event! {:type :command :args shown}))
-  (let [result (run (when event! #(event! {:type :output :text %})))]
-    (when event! (event! (assoc result :type :exit :workspace workspace)))
-    result))
+  (let [log (if open-log! (open-log!) (output/open))
+        {:keys [cut?] :as result} (run (when event! #(event! {:type :output :text %})) log)]
+    (when event! (event! {:type :exit :workspace workspace :exit (:exit result) :out (output/ending log 4096)}))
+    (cond-> (dissoc result :cut?)
+      (and cut? keep-log!) (assoc :full (keep-log! log (str/join " " shown) (:exit result))))))
 
 (defn run
   "One string is a shell line and several are exact arguments, as for sh in the worker."
@@ -126,7 +144,7 @@
     (approve! approve {:outside-sandbox argv :cwd workspace})
     ;; Downloads and builds are slow. The person sees the output and can stop it.
     (watched session [(command-line/text argv)]
-             #(execute (command workspace argv) {:progress! %} (or command-timeout-seconds 600)))))
+             #(execute (command workspace argv) {:progress! %1 :log %2} command-timeout-seconds))))
 
 (defn fetch [approve url]
   (let [uri (when (string? url) (try (URI/create url) (catch IllegalArgumentException _ nil)))]

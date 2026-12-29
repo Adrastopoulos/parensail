@@ -133,7 +133,7 @@
                                              :function {:name "repl" :arguments "{\"title\":\"Add\",\"code\":\"(+ 20 22)\"}"}}]}
                             2 {:role "assistant" :content trial-answer}
                             (fail "The changed agent loop kept calling the model after it answered."))]))
-           :cell (fn [code _] (swap! script update :evaluated (fnil conj []) code) "42")
+           :cell (fn [code & _] (swap! script update :evaluated (fnil conj []) code) "42")
            :on-request (constantly nil)
            :capacity (constantly context/default-capacity)
            :checkpoint (constantly nil)}})
@@ -584,9 +584,9 @@
                (spend! image)
                (let [reply (keep-native! image (complete tool ((:messages request))))]
                  (first (transfer/pack [reply]))))
-   :evaluate (fn [code title]
-               (when-not (and (string? code) (or (nil? title) (string? title))) (fail "Invalid cell."))
-               (evaluate code title))
+   :evaluate (fn [code title & [wait]]
+               (when-not (and (string? code) (or (nil? title) (string? title)) (or (nil? wait) (int? wait))) (fail "Invalid cell."))
+               (evaluate code title wait))
    :on-request (fn [projection] (when on-request (on-request projection)) nil)
    :capacity (or capacity (constantly context/default-capacity))
    :checkpoint (fn []

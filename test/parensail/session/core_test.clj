@@ -266,9 +266,11 @@
           (Thread/sleep 1500)
           (is (not-any? #(.exists (io/file workspace %)) ["survived" "next"]))
           (is (empty? @notices))
-          ;; Nothing in a JVM can interrupt this loop, so only a new REPL ends it.
+          ;; Nothing in a JVM can interrupt this loop. Only the person ends the REPL for it.
           (is (= :stopped (stop-during "agent" "(do (spit \"started\" \"\") (loop [] (recur)))")))
           (is (= 1 (count @notices)))
+          (is (= "42" (session/evaluate! s "(price 21)")))
+          (is (thrown-with-msg? Exception #"process ended" (session/evaluate! s "(System/exit 0)")))
           (is (= "nil" (session/evaluate! s "(resolve 'price)")))
           (finally ((:close! s))))))))
 

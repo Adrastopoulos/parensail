@@ -325,13 +325,13 @@ exit 1
     (let [file (doto (File/createTempFile "parensail-refs" nil) (spit (str refs "\n")))]
       (try
         (host/approve! approve {:hook "pre-push" :cwd workspace})
-        (let [{:keys [exit out stdout]} (execute workspace ["git" "hook" "run" "--ignore-missing" (str "--to-stdin=" file)
+        (let [{:keys [exit err stdout]} (execute workspace ["git" "hook" "run" "--ignore-missing" (str "--to-stdin=" file)
                                                             "pre-push" "--" remote url])]
-          (when-not (zero? exit) (fail! (str "Not pushed. The pre-push hook failed:\n" (str/trim (str stdout out))))))
+          (when-not (zero? exit) (fail! (str "Not pushed. The pre-push hook failed:\n" (str/trim (str stdout err))))))
         (finally (.delete file))))
-    (let [{:keys [exit out]} (host/project (dissoc session :progress!) "/bin/sh" "-c" pre-push "sh" refs remote url)]
+    (let [{:keys [exit out err]} (host/project (dissoc session :progress!) "/bin/sh" "-c" pre-push "sh" refs remote url)]
       (when-not (zero? exit)
-        (fail! (str "Not pushed. The pre-push hook failed in the sandbox:\n" (str/trim (str out))
+        (fail! (str "Not pushed. The pre-push hook failed in the sandbox:\n" (str/trim (str out err))
                     "\nCorrect what it reports. Only if it failed because the sandbox is offline, use {:host-hook true}."))))))
 
 (def ^:private none (apply str (repeat 40 "0")))
@@ -399,8 +399,8 @@ exit 1
                  (fail! "An agent that writes needs a Git repository with a commit."))
         dir (str (io/file parent (.getName (io/file workspace))))
         before (heads workspace)
-        {:keys [exit out]} (git workspace "worktree" "add" "--quiet" "--no-track" "-b" branch dir base)]
-    (when-not (zero? exit) (fail! (str "Git: " (str/trim (str out)))))
+        {:keys [exit err]} (git workspace "worktree" "add" "--quiet" "--no-track" "-b" branch dir base)]
+    (when-not (zero? exit) (fail! (str "Git: " (str/trim (str err)))))
     {:dir (.getCanonicalPath (io/file dir)) :branch branch :base base :heads before
      ;; Read this before an agent can change the file.
      :name (.getName (io/file (str/trim (str/replace-first (slurp (io/file dir ".git")) "gitdir: " ""))))}))

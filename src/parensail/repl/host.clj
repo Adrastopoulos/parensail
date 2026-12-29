@@ -1,17 +1,26 @@
 (ns parensail.repl.host
+  "The application's side of a REPL process. Forms run beside each other, each in
+  a lane of its own, and share every definition. A form can take any time: only
+  the end of the process, or a stop, ends one that has not finished."
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
             [parensail.session.attachment :as attachment]
             [parensail.workspace.home :as home]
+            [parensail.workspace.output :as output]
             [parensail.workspace.process :as process]
             [parensail.repl.wire :as wire]
             [parensail.security.sandbox :as sandbox])
   (:import [java.io ByteArrayOutputStream Closeable DataInputStream DataOutputStream IOException]
-           [java.util Base64]
-           [java.util.concurrent LinkedBlockingQueue TimeUnit]))
+           [java.util Base64 Set]
+           [java.util.concurrent ConcurrentHashMap LinkedBlockingQueue TimeUnit]))
 
-(defn- end! [lanes]
-  (doseq [^LinkedBlockingQueue lane (vals lanes)]
+(defn- gone []
+  (ex-info "The REPL process ended. The next cell starts a new one, without the earlier definitions. File changes remain."
+           {:reset-worker true}))
+
+(defn- end! [{:keys [ended ^ConcurrentHashMap lanes]}]
+  (deliver ended true)
+  (doseq [^LinkedBlockingQueue lane (.values lanes)]
     (when-not (.offer lane ::closed)
       (.clear lane)
       (.offer lane ::closed))))
@@ -19,30 +28,31 @@
 (defn- route!
   "Gives each message to the evaluation that it belongs to. A full lane makes the
   worker wait, so untrusted code cannot fill the memory of this process."
-  ^Thread [output lanes]
+  ^Thread [output {:keys [^ConcurrentHashMap lanes] :as ends}]
   (Thread/startVirtualThread
    (fn []
      (try
        (loop []
          (let [[id op payload :as message] (wire/receive! output)]
-           (when-not (and (= 3 (count message)) (contains? lanes id) (string? op))
+           (when-not (and (= 3 (count message)) (string? id) (string? op))
              (throw (ex-info "Malformed REPL message." {})))
-           (.put ^LinkedBlockingQueue (lanes id) [op payload])
+           ;; A form that did not react to its stop has no lane any more.
+           (when-let [lane (.get lanes id)] (.put ^LinkedBlockingQueue lane [op payload]))
            (recur)))
        (catch InterruptedException _)
-       (catch Throwable _ (end! lanes))))))
+       (catch Throwable _ (end! ends))))))
 
-(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output lanes ^Thread router
-                   operations event! image! scratch offered]
+(defrecord Worker [^Process process ^DataOutputStream input ^DataInputStream output ends ^Thread router
+                   operations event! image! scratch offered state]
   Closeable
   (close [_]
     (try
       (process/terminate! process)
       (.interrupt router)
-      ;; The other lane can still wait for a reply.
-      (end! lanes)
+      (end! ends)
       (.close input)
       (.close output)
+      (catch IOException _)
       (finally (when scratch (process/clean! scratch))))))
 
 (defn start [dir {:keys [operations read-only?] :as options}]
@@ -55,37 +65,84 @@
                   (catch Exception e (when scratch (process/clean! scratch)) (throw e)))
         input (DataOutputStream. (.getOutputStream proc))
         output (DataInputStream. (.getInputStream proc))
-        lanes {"agent" (LinkedBlockingQueue. 16) "person" (LinkedBlockingQueue. 16)}
-        worker (->Worker proc input output lanes (route! output lanes) operations (:event! options) (:image! options) scratch (atom nil))]
+        ends {:lanes (ConcurrentHashMap.) :ended (promise)}
+        worker (->Worker proc input output ends (route! output ends) operations (:event! options) (:image! options) scratch (atom nil)
+                         (atom {:idle (sorted-set) :lanes 0 :running 0}))]
     (try
       (wire/send! input (update-vals (or operations {}) :usage))
       worker
       (catch Exception e (.close worker) (throw e)))))
 
-(defn- receive [{:keys [lanes]} lane]
-  (let [message (.poll ^LinkedBlockingQueue (lanes lane) 120 TimeUnit/SECONDS)]
-    (case message
-      nil (throw (ex-info "REPL timed out. Restarting without previous bindings." {:reset-worker true}))
-      ::closed (throw (ex-info "REPL process exited. Restarting without previous bindings." {:reset-worker true}))
-      message)))
+(defn usable?
+  "Whether this process still runs and speaks the language of this release."
+  [{:keys [ends state]}]
+  (boolean (and state (not (realized? (:ended ends))))))
+
+(defn retire!
+  "Closes a worker when the last form in it has ended."
+  [{:keys [state] :as worker}]
+  (when (zero? (:running (swap! state assoc :retired? true))) (.close ^Closeable worker)))
+
+(defn- claim-lane!
+  "A lane that no form uses. kind is \"agent\" or \"person\"."
+  [{:keys [state ends]} kind]
+  (let [free (fn [{:keys [idle]}] (first (filter #(str/starts-with? % kind) idle)))
+        [before after] (swap-vals! state (fn [now]
+                                           (let [now (update now :running inc)]
+                                             (if-let [lane (free now)] (update now :idle disj lane) (update now :lanes inc)))))
+        lane (or (free before) (str kind "-" (:lanes after)))]
+    (.put ^ConcurrentHashMap (:lanes ends) lane (LinkedBlockingQueue. 16))
+    lane))
+
+(defn- leave-lane! [{:keys [state ends] :as worker} lane reusable?]
+  (.remove ^ConcurrentHashMap (:lanes ends) lane)
+  (let [{:keys [running retired?]} (swap! state #(cond-> (update % :running dec) reusable? (update :idle conj lane)))]
+    (when (and retired? (zero? running)) (.close ^Closeable worker))))
+
+(defn- receive [{:keys [ends]} lane]
+  (let [^LinkedBlockingQueue queue (.get ^ConcurrentHashMap (:lanes ends) lane)]
+    ;; The process can end between the last message and this one.
+    (when (and (.isEmpty queue) (realized? (:ended ends))) (throw (gone)))
+    (let [message (.take queue)]
+      (if (= ::closed message) (throw (gone)) message))))
 
 (defn- send! [{:keys [input]} lane tag payload]
-  (locking input (wire/send! input [lane tag payload])))
+  (try (locking input (wire/send! input [lane tag payload]))
+       (catch IOException _ (throw (gone)))))
 
-(defn- respond [{:keys [operations offered] :as worker} lane op args]
+(def ^:private call-limit "Requests that one form can have open. pmap needs about as many as there are cores." 64)
+
+(defn- outcome [{:keys [operations offered]} op args]
   (let [{:keys [invoke usage]} (or (get operations op) (get @offered op))]
     (try
       (when-not (and invoke (vector? args))
         (throw (ex-info "Unavailable host operation." {})))
-      (send! worker lane "ok" (apply invoke args))
-      (catch clojure.lang.ExceptionInfo e
-        (send! worker lane "error" (ex-message e)))
-      (catch clojure.lang.ArityException _
-        (send! worker lane "error" (str "Usage: " usage)))
-      ;; The worker waits for exactly one reply. Without it, the next cell is
-      ;; read as the answer to this call.
-      (catch RuntimeException e
-        (send! worker lane "error" (str op " failed: " (or (ex-message e) (.getSimpleName (class e)))))))))
+      ["ok" (apply invoke args)]
+      (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)])
+      (catch clojure.lang.ArityException _ ["error" (str "Usage: " usage)])
+      (catch InterruptedException _ ["error" "Stopped."])
+      (catch Throwable e ["error" (str op " failed: " (or (ex-message e) (.getSimpleName (class e))))]))))
+
+(defn- reply!
+  "The worker waits for exactly one reply to each request."
+  [worker lane id [status value]]
+  (try (send! worker lane "answer" {:id id :status status :value value})
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (:reset-worker (ex-data e))
+           (send! worker lane "answer" {:id id :status "error" :value (ex-message e)})))))
+
+(defn- respond!
+  "Serves one request on a thread of its own, because a form can have several."
+  [worker lane ^Set calls {:strs [id op args]}]
+  (if (>= (.size calls) call-limit)
+    (reply! worker lane id ["error" (str "A form can have up to " call-limit " host requests at a time.")])
+    (let [work (bound-fn []
+                 (try (reply! worker lane id (outcome worker op args))
+                      (catch clojure.lang.ExceptionInfo _)
+                      (finally (.remove calls (Thread/currentThread)))))
+          thread (.unstarted (Thread/ofVirtual) ^Runnable work)]
+      (.add calls thread)
+      (.start thread))))
 
 (defn- preview [{:strs [line before after removed added old-line]}]
   (when (and (pos-int? line) (nat-int? removed) (nat-int? added)
@@ -104,31 +161,34 @@
 
 (defn- receive-image!
   "Collects the parts of one image. Answers the worker after the last one."
-  [{:keys [image!] :as worker} lane ^ByteArrayOutputStream parts {:strs [^String data last?]}]
-  ;; The worker is untrusted, so bound what it can make this process hold.
-  (when (> (+ (.size parts) (count data)) (* 2 image-limit))
-    (throw (ex-info "The REPL sent too much image data." {:reset-worker true})))
-  (try (.writeBytes parts (.decode (Base64/getDecoder) data))
-       (catch RuntimeException e (throw (ex-info "Malformed REPL image." {:reset-worker true} e))))
-  (when last?
-    (let [bytes (.toByteArray parts)
-          _ (.reset parts)
-          [tag value] (try
-                        (when-not image! (throw (ex-info "Images cannot be attached here." {})))
-                        ["ok" (attachment/placeholder (image! bytes))]
-                        (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)]))]
-      (send! worker lane tag value))))
+  [{:keys [image!] :as worker} lane images {:strs [id ^String data last?]}]
+  (let [^ByteArrayOutputStream parts (or (get @images id) (ByteArrayOutputStream.))]
+    ;; The worker is untrusted, so bound what it can make this process hold.
+    (when (> (+ (transduce (map #(.size ^ByteArrayOutputStream %)) + (vals @images)) (count data)) (* 2 image-limit))
+      (throw (ex-info "The REPL sent too much image data." {:reset-worker true})))
+    (try (.writeBytes parts (.decode (Base64/getDecoder) data))
+         (catch RuntimeException e (throw (ex-info "Malformed REPL image." {:reset-worker true} e))))
+    (if last?
+      (do (vswap! images dissoc id)
+          (reply! worker lane id
+                  (try
+                    (when-not image! (throw (ex-info "Images cannot be attached here." {})))
+                    ["ok" (attachment/placeholder (image! (.toByteArray parts)))]
+                    (catch clojure.lang.ExceptionInfo e ["error" (ex-message e)]))))
+      (vswap! images assoc id parts))))
 
 (defn- show-edit! [{:keys [event!]} payload]
   (when (and event! (map? payload))
     (when-let [edit (edit-event payload)] (event! edit))))
 
+(def shown-limit "The bytes of output that the result of a form has." 16384)
+
 (defn- failure
   "A form that threw: :content is what the model reads. :failed has the :cause, and
   the :exit of a command that ended the form, whose output is then the cause."
-  [{:strs [printed problem cause exit]}]
-  (when-not (and (every? string? [printed problem cause]) (or (nil? exit) (int? exit)))
-    (throw (ex-info "Malformed REPL result." {})))
+  [printed {:strs [problem cause exit]}]
+  (when-not (and (every? string? [problem cause]) (or (nil? exit) (int? exit)))
+    (throw (ex-info "Malformed REPL result." {:reset-worker true})))
   {:content (str printed (when-not (or (= "" printed) (str/ends-with? printed "\n")) "\n") problem)
    :printed printed :problem problem
    :failed (cond-> {:cause cause} exit (assoc :exit exit))})
@@ -136,74 +196,97 @@
 (defn- raise [{:keys [content]}]
   (throw (ex-info content {})))
 
-(defn- exchange [worker lane kind code on-error]
-  (send! worker lane kind code)
-  (loop [parts (ByteArrayOutputStream.)]
-    (let [[op payload] (receive worker lane)]
-      (case op
-        "result" (if (string? payload) payload (throw (ex-info "Malformed REPL result." {})))
-        "view" (let [[view value printed :as parts] (when (vector? payload) payload)]
-                 (when-not (and (= 3 (count parts)) (contains? @(:offered worker) view) (string? printed))
-                   (throw (ex-info "Malformed REPL result." {})))
-                 {:view view :value value :printed printed})
-        "error" (on-error (failure (when (map? payload) payload)))
-        "edit" (do (show-edit! worker payload) (recur parts))
-        "image" (do (receive-image! worker lane parts payload) (recur parts))
-        (do (respond worker lane op payload) (recur parts))))))
-
 (def ^:private stop-limit-ms 2000)
 
-(defn stop!
-  "Ends the form that a lane runs, and every process that the REPL started. The
-  definitions stay. Returns false when something goes on, for example a loop that
-  never waits or a future. Only closing the worker ends that."
-  [{:keys [process lanes] :as worker} lane]
+(defn- stop!
+  "Ends the form that a lane runs, with the commands that it started. Definitions
+  and other forms stay. Returns false if the form goes on, for example in a loop
+  that never waits. Only the end of the process ends that."
+  [{:keys [process ends] :as worker} lane]
   (try
     (send! worker lane "stop" nil)
-    (let [end (+ (System/nanoTime) (* stop-limit-ms 1000000))]
+    (let [^LinkedBlockingQueue queue (.get ^ConcurrentHashMap (:lanes ends) lane)
+          end (+ (System/nanoTime) (* stop-limit-ms 1000000))
+          ;; The form is interrupted, so it cannot take the end of a command for
+          ;; its result and go on. The sandbox does not let the worker do this.
+          end-commands! #(process/end-children! process (set %))]
       (loop []
-        (let [message (.poll ^LinkedBlockingQueue (lanes lane) (- end (System/nanoTime)) TimeUnit/NANOSECONDS)
+        (let [message (.poll queue (- end (System/nanoTime)) TimeUnit/NANOSECONDS)
               [op payload] (when (vector? message) message)]
           (case op
             nil false
-            ;; The form is interrupted, so it cannot take the end of a command for
-            ;; its result and go on. The sandbox does not let the worker do this.
-            "stopping" (do (process/end-children! process) (recur))
+            "stopping" (do (end-commands! payload) (recur))
             ;; Once more, for a command that the form was just starting.
-            "stopped" (do (process/end-children! process) (true? payload))
+            "stopped" (do (end-commands! payload) true)
             "edit" (do (show-edit! worker payload) (recur))
             ;; The rest belongs to the form that ended.
             (recur)))))
-    (catch IOException _ false)
+    (catch clojure.lang.ExceptionInfo _ true)
     (catch InterruptedException _ false)))
+
+(defn- await-result [worker lane log on-error calls]
+  (let [images (volatile! {})
+        printed #(output/excerpt log shown-limit)]
+    (loop []
+      (let [[op payload] (receive worker lane)]
+        (case op
+          "print" (do (output/append-text! log (str payload)) (recur))
+          "result" (if (string? payload) payload (printed))
+          "view" (let [[view value :as parts] (when (vector? payload) payload)]
+                   (when-not (and (= 2 (count parts)) (contains? @(:offered worker) view))
+                     (throw (ex-info "Malformed REPL result." {:reset-worker true})))
+                   {:view view :value value :printed (printed)})
+          "error" (let [{:keys [problem] :as failed} (failure (printed) (when (map? payload) payload))]
+                    (output/append-text! log (str "\n" problem))
+                    (on-error failed))
+          "edit" (do (show-edit! worker payload) (recur))
+          "image" (do (receive-image! worker lane images payload) (recur))
+          "call" (do (respond! worker lane calls payload) (recur))
+          (throw (ex-info "Malformed REPL message." {:reset-worker true})))))))
+
+(defn- exchange [worker lane-kind kind code log on-error]
+  (let [lane (claim-lane! worker lane-kind)
+        calls (ConcurrentHashMap/newKeySet)
+        reusable? (volatile! true)]
+    (try
+      (send! worker lane kind code)
+      (await-result worker lane log on-error calls)
+      (catch InterruptedException e
+        (doseq [^Thread call calls] (.interrupt call))
+        (vreset! reusable? (stop! worker lane))
+        (throw (if @reusable? e (ex-info "The form does not react to its stop and still runs." {:runs-on true} e))))
+      (finally
+        (doseq [^Thread call calls] (.interrupt call))
+        (leave-lane! worker lane @reusable?)))))
+
+(defn- add-functions! [worker kind known functions]
+  (let [added (into {} (remove (fn [[op usage]] (= usage (known op)))) (update-vals functions :usage))]
+    (when (seq added) (exchange worker "agent" kind added (output/open) raise))))
 
 (defn offer!
   "Adds functions to those that the worker started with. The interface can gain
   some while the worker runs, so this sends what the worker does not have yet."
-  [{:keys [offered] :as worker} lane functions]
+  [{:keys [offered] :as worker} functions]
   (when-not (identical? functions @offered)
-    (let [known (update-vals @offered :usage)
-          added (into {} (remove (fn [[op usage]] (= usage (known op)))) (update-vals functions :usage))]
-      (when (seq added) (exchange worker lane "install" added raise))
-      (reset! offered functions))))
+    (add-functions! worker "install" (update-vals (or @offered {}) :usage) functions)
+    (reset! offered functions)))
 
 (defn adopt!
   "Gives a running worker the operations of an updated application. Its
   definitions stay. Returns the worker to use from now on."
   [worker operations]
-  (let [usages #(update-vals (or % {}) :usage)
-        known (usages (:operations worker))
-        added (into {} (remove (fn [[op usage]] (= usage (known op)))) (usages operations))]
-    (when (seq added) (exchange worker "agent" "extend" added raise))
-    (assoc worker :operations operations)))
+  (add-functions! worker "extend" (update-vals (or (:operations worker) {}) :usage) (or operations {}))
+  (assoc worker :operations operations))
 
 (defn evaluate
-  "Runs code for the \"agent\" or the \"person\". Each can run one form at a time,
-  beside the other. Returns the printed text. If the person's form ends with the
-  data of an offered function, returns that as :view, :value and :printed. If the
-  form throws, returns :content, :printed, :problem and :failed."
+  "Runs code for the \"agent\" or the \"person\" and waits for its end. Returns the
+  printed text. If the person's form ends with the data of an offered function,
+  returns that as :view, :value and :printed. If the form throws, returns
+  :content, :printed, :problem and :failed. An interrupt stops the form. log gets
+  the whole output, of which a result has the start and the end."
   ([worker code] (evaluate worker "agent" code))
-  ([worker lane code] (exchange worker lane "eval" code identity)))
+  ([worker lane code] (evaluate worker lane code (output/open)))
+  ([worker lane code log] (exchange worker lane "eval" code log identity)))
 
 (defn text
   "A result of evaluate as text, or nil for the data of an offered function."
@@ -211,4 +294,4 @@
   (if (string? result) result (:content result)))
 
 (defn run! [worker kind code]
-  (exchange worker "agent" kind code raise))
+  (exchange worker "agent" kind code (output/open) raise))

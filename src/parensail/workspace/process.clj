@@ -14,9 +14,15 @@
     (run! #(.destroyForcibly ^ProcessHandle %) (iterator-seq (.iterator children)))))
 
 (defn end-children!
-  "Kills what a sandboxed program started, but not the program."
-  [proc]
-  (end-descendants! (platform/program proc)))
+  "Kills what a sandboxed program started, but neither the program nor the
+  children in keep, by the process IDs that the program sees, with all that
+  these started."
+  [proc keep]
+  (with-open [children (.children (platform/program proc))]
+    (doseq [^ProcessHandle child (iterator-seq (.iterator children)) :when (not (contains? keep (platform/inner-id child)))]
+      (with-open [started (.descendants child)]
+        ;; Parents first. A shell whose command ends would go on with its next one.
+        (run! #(.destroyForcibly ^ProcessHandle %) (cons child (vec (iterator-seq (.iterator started)))))))))
 
 (defn- stop! [^Process proc]
   (when (.isAlive proc)

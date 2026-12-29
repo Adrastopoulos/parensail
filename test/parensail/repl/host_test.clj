@@ -31,7 +31,10 @@
           (is (:failed (repl/evaluate worker "(slurp \"../private\")")))
           (is (:failed (repl/evaluate worker "(spit \".git/config\" \"no\")")))
           (is (not (.exists (io/file git "config"))))
-          (is (str/ends-with? (cell "(apply str (repeat 20000 \\x))") "[output truncated]"))))
+          (let [text (cell "(do (run! println (range 100000)) :end)")]
+            (is (str/starts-with? text "0\n1\n"))
+            (is (str/ends-with? text "99998\n99999\n:end"))
+            (is (re-find #"bytes omitted" text)))))
       (finally
         (doseq [f (reverse (file-seq root))] (io/delete-file f))))))
 
@@ -83,14 +86,25 @@
         (is (true? (deref started 10000 false)))
         (is (= "person\n\"done\"" (repl/evaluate worker "person" "(println \"person\") (gate/open)")))
         (is (= "agent\n[\"opened\" 1692]" (deref cell 10000 :late))))
-      (is (= "Error: Call host functions on the REPL thread."
-             (:problem (repl/evaluate worker "person" "(try @(future (gate/open)) (catch Exception e (throw (ex-cause e))))")))))))
+      (is (= "\"done\"" (repl/evaluate worker "person" "@(future (gate/open))"))))))
+
+(deftest commands-of-one-cell-run-at-the-same-time-with-a-command-policy
+  (let [both (java.util.concurrent.CountDownLatch. 2)
+        operations {"policy/check" {:usage "(policy/check)" :invoke (fn [& _] (.countDown both) (.await both 20 java.util.concurrent.TimeUnit/SECONDS))}}]
+    (with-open [worker (repl/start "." {:operations operations})]
+      (is (= "[\"a\" \"b\"]" (repl/evaluate worker "(vec (pmap #(:out (sh \"printf\" %)) [\"a\" \"b\"]))")))
+      (is (zero? (.getCount both))))))
+
+(deftest what-a-cell-leaves-behind-cannot-ask-the-host-later
+  (with-open [worker (repl/start "." {:operations {"gate/open" {:usage "" :invoke (constantly 1)}}})]
+    (repl/evaluate worker "(def go (promise)) (def late (future @go (gate/open)))")
+    (is (str/includes? (:problem (repl/evaluate worker "(do (deliver go 1) @late)")) "has ended"))))
 
 (deftest the-end-of-the-process-ends-both-evaluations
   (with-open [worker (repl/start "." {})]
     (let [cell (future (try (repl/evaluate worker "(Thread/sleep 60000)") (catch Exception e (ex-message e))))]
-      (is (thrown-with-msg? Exception #"exited" (repl/evaluate worker "person" "(System/exit 0)")))
-      (is (re-find #"exited" (str (deref cell 10000 :late)))))))
+      (is (thrown-with-msg? Exception #"process ended" (repl/evaluate worker "person" "(System/exit 0)")))
+      (is (re-find #"process ended" (str (deref cell 10000 :late)))))))
 
 (deftest closing-a-worker-cleans-private-scratch-even-after-the-worktree-disappears
   (let [dir (.toFile (Files/createTempDirectory "detached" (make-array FileAttribute 0)))

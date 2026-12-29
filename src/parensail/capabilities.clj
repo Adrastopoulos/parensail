@@ -76,10 +76,10 @@
 (defn operations [{:keys [mcp web commands approve] :as session}]
   ;; This table is both the host allow-list and the source of the worker's bindings.
   (cond-> (sorted-map "project/run"
-                      {:usage "(project/run command & args) runs offline in the sandbox, or in an added directory with a last argument {:dir path}. Clojure can use dependencies prepared by install.sh. Returns :exit and :out."
+                      {:usage "(project/run command & args) runs offline in the sandbox, or in an added directory with a last argument {:dir path}. Clojure can use dependencies prepared by install.sh. Returns :exit, :out and :err."
                        :invoke (fn [& args]
                                  (host/watched session (filter string? args)
-                                               #(apply host/project (assoc session :progress! %) args)))})
+                                               #(apply host/project (assoc session :progress! %1 :log %2) args)))})
     (:git session) (into (git/operations session))
     (seq mcp) (into (mcp-operations session))
     web (into (web-operations session))
@@ -92,5 +92,5 @@
                                     :invoke (fn [] (System/getProperty "user.home"))}
                     "host/run" {:usage (str "(host/run \"yt-dlp URL -o ~/Downloads/clip.mp4 && ls -l ~/Downloads/clip.mp4\") runs a shell line"
                                             " outside the sandbox, (host/run \"gh\" \"pr\" \"list\") exact arguments. For the network and for files"
-                                            " outside the working directory. Returns :exit and :out.")
+                                            " outside the working directory. Returns :exit, :out and :err.")
                                 :invoke (partial host/run session)})))

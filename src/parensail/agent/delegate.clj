@@ -44,7 +44,7 @@
                    :on-request (fn [_] (progress! nil))
                    :capacity (capacity/of settings model measured)
                    :complete (fn [tool messages] (complete tool (prepare messages)))
-                   :evaluate (fn [code title]
+                   :evaluate (fn [code title _]
                                (when title (progress! title))
                                (or (:text (due code)) (repl/evaluate worker code)))}]
       (:content (peek (agent/run session history task))))))
@@ -102,8 +102,8 @@
   "Commits what is left in the worktree, then deletes it. If Git refuses the
   commit, the worktree stays, because nothing else has that work."
   [{:keys [workspace]} {:keys [folder dir branch] :as worktree} access]
-  (let [problem (try (let [{:keys [exit out]} (host/project (assoc access :workspace dir) "/bin/sh" "-c" save-rest "sh" branch)]
-                       (when-not (zero? exit) (str/trim (str out))))
+  (let [problem (try (let [{:keys [exit out err]} (host/project (assoc access :workspace dir) "/bin/sh" "-c" save-rest "sh" branch)]
+                       (when-not (zero? exit) (str/trim (str out err))))
                      (catch Exception e (explain e)))
         signing (:git access)]
     (when (realized? signing) ((:close! @signing)))

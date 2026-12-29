@@ -1,4 +1,6 @@
 (ns parensail.repl.worker
+  "Runs forms for the application in one process, so they share every definition.
+  Each running form has a lane, which is a thread and the name of its messages."
   (:require [clojure.data.json]
             [clojure.main :as main]
             [clojure.string :as str]
@@ -9,25 +11,54 @@
   (:import [java.io DataInputStream DataOutputStream EOFException InputStream
             OutputStream PrintStream StringReader Writer]
            [java.util Base64]
-           [java.util.concurrent LinkedBlockingQueue ThreadPoolExecutor]))
+           [java.util.concurrent LinkedBlockingQueue]))
 
-(def ^:private output-limit 16384)
+(def ^:private ^:dynamic *run*
+  "The form that this thread works for: its :lane, and as :state whether it is
+  :open?, its unanswered :calls and its :processes. A future inherits it."
+  nil)
 
-(defn- bounded-writer [^StringBuilder buffer]
-  (proxy [Writer] []
-    (close [])
-    (flush [])
-    (write
-      ([x] (if (number? x)
-             (.write ^Writer this (str (char x)) 0 1)
-             (.write ^Writer this x 0 (count x))))
-      ([x offset length]
-       (let [remaining (- output-limit (.length buffer))]
-         (when (pos? remaining)
-           (if (string? x)
-             (.append buffer ^String x (int offset) (int (+ offset (min length remaining))))
-             (.append buffer ^chars x (int offset) (int (min length remaining)))))
-         (when (< -1 remaining length) (.append buffer "\n[output truncated]")))))))
+(defonce ^:private runs (atom #{}))
+
+(defn- send! [out lane tag payload]
+  (locking out (wire/send! out [lane tag payload])))
+
+(def ^:private chunk-limit 32768)
+
+(defn- flush-output! [out {:keys [lane ^StringBuilder printed]}]
+  (locking printed
+    (let [n (.length printed)
+          ;; Two parts of one character must travel together.
+          n (if (and (pos? n) (Character/isHighSurrogate (.charAt printed (dec n)))) (dec n) n)]
+      (when (pos? n)
+        (send! out lane "print" (.substring printed 0 n))
+        (.delete printed 0 n)))))
+
+(defn- output-writer ^Writer [out {:keys [^StringBuilder printed state] :as run}]
+  (let [append! (fn [f]
+                  (locking printed
+                    ;; A future can outlive its form. Nobody reads what it prints then.
+                    (when (:open? @state)
+                      (f)
+                      (when (> (.length printed) chunk-limit) (flush-output! out run)))))]
+    (proxy [Writer] []
+      (close [])
+      (flush [])
+      (write
+        ([x] (append! #(if (number? x) (.append printed (char x)) (.append printed (if (string? x) ^String x (String. ^chars x))))))
+        ([x offset length]
+         (let [text (if (string? x) (subs x offset (+ offset length)) (String. ^chars x (int offset) (int length)))]
+           (doseq [from (range 0 length chunk-limit)]
+             (append! #(.append printed ^String (subs text from (min length (+ from chunk-limit))))))))))))
+
+(defn- show-progress!
+  "Sends what running forms have printed, so that the application can show it."
+  [out]
+  (doto (Thread. ^Runnable #(while true
+                              (Thread/sleep 100)
+                              (doseq [run @runs] (flush-output! out run)))
+                 "repl-progress")
+    (.setDaemon true) .start))
 
 (def ^:private local-names
   (into {shell/sh "sh" shell/sh! "sh!"}
@@ -44,57 +75,50 @@
         (fn? x) (or (::operation (meta x)) (local-names x) x)
         :else x))
 
-(def ^:private ^:dynamic *lane*
-  "The evaluation that this thread runs: its :id, the :queue of its messages and
-  its :owner thread. The agent and the person each have one, in one process, so
-  they share every definition and neither waits for the other."
-  nil)
+(defn- ended [] (ex-info "The form that this belongs to has ended or was stopped." {}))
 
-(defn- own-lane [problem]
-  ;; A future inherits the binding, but only the owner can wait for a reply.
-  (let [{:keys [owner] :as lane} *lane*]
-    (when-not (and owner (identical? owner (Thread/currentThread)))
-      (throw (ex-info problem {})))
-    lane))
+(defn- request!
+  "Asks the application, from any thread of a form, and waits for the answer.
+  send receives the ID of the request."
+  [send]
+  (let [{:keys [state]} (or *run* (throw (ex-info "Call host functions from a form in the REPL." {})))
+        id (str (random-uuid))
+        answer (promise)]
+    (locking state
+      (when-not (:open? @state) (throw (ended)))
+      (swap! state assoc-in [:calls id] answer))
+    (send id)
+    (let [[status value] @answer]
+      (if (= "ok" status) value (throw (ex-info value {}))))))
 
-(defn- send! [out {:keys [id]} tag payload]
-  (locking out (wire/send! out [id tag payload])))
+(defn- start-process! [^ProcessBuilder builder]
+  (if-let [{:keys [state]} *run*]
+    (locking state
+      (when-not (:open? @state) (throw (ended)))
+      (let [process (.start builder)]
+        (swap! state update :processes (fn [known] (conj (into #{} (filter #(.isAlive ^Process %)) known) process)))
+        process))
+    (.start builder)))
 
-(defn- reply! [{:keys [^LinkedBlockingQueue queue]}]
-  (let [[status value :as message] (.take queue)]
-    (case status
-      "ok" value
-      ;; The form caught its interrupt and went on. `next-message!` needs this one.
-      "stop" (do (.put queue message) (throw (InterruptedException.)))
-      (throw (ex-info value {})))))
+(defn- close-run!
+  "After this, the threads that a form left behind can neither ask nor print."
+  [{:keys [state] :as run}]
+  (let [[{:keys [calls]}] (locking state (swap-vals! state assoc :open? false :calls {}))]
+    (swap! runs disj run)
+    (doseq [answer (vals calls)] (deliver answer ["error" (ex-message (ended))]))))
 
-(defn- idle?
-  "Waits a moment for the futures of a form that was stopped."
-  []
-  (let [busy? (fn [] (some #(pos? (.getActiveCount ^ThreadPoolExecutor %))
-                           [clojure.lang.Agent/soloExecutor clojure.lang.Agent/pooledExecutor]))]
-    (loop [tries 50]
-      (cond (not (busy?)) true
-            (zero? tries) false
-            :else (do (Thread/sleep 20) (recur (dec tries)))))))
-
-(defn- next-message!
-  "The next form of a lane. A stop reaches this after its form ended. Then a
-  reply that came too late for that form is gone, and so is its interrupt."
-  [out {:keys [^LinkedBlockingQueue queue] :as lane}]
-  (loop []
-    (let [[kind :as message] (try (.take queue) (catch InterruptedException _ nil))]
-      (case kind
-        ("init" "eval" "install" "extend") message
-        "stop" (do (Thread/interrupted) (send! out lane "stopped" (idle?)) (recur))
-        (recur)))))
+(defn- others
+  "The process IDs that belong to other forms, which a stop must not end."
+  [run]
+  (vec (for [{:keys [state]} (disj @runs run)
+             ^Process process (:processes @state) :when (.isAlive process)]
+         (.pid process))))
 
 (defn- host-function [out op view?]
   (with-meta
     (fn [& args]
-      (let [lane (own-lane "Call host functions on the REPL thread.")
-            _ (send! out lane op (mapv argument args))
-            value (walk/keywordize-keys (reply! lane))]
+      (let [value (walk/keywordize-keys
+                   (request! #(send! out (:lane *run*) "call" {:id % :op op :args (mapv argument args)})))]
         (if (and view? (instance? clojure.lang.IObj value))
           (vary-meta value assoc ::view op)
           value)))
@@ -144,13 +168,13 @@
 (defn- send-image!
   "Sends a file in parts, because one message has a size limit."
   [out ^InputStream file]
-  (let [lane (own-lane "Call file/image on the REPL thread.")]
-    (loop [part (.readNBytes file 1500000)]
-      (let [more (.readNBytes file 1500000)
-            last? (zero? (alength more))]
-        (send! out lane "image" {:data (.encodeToString (Base64/getEncoder) part) :last? last?})
-        (when-not last? (recur more))))
-    (reply! lane)))
+  (request!
+   (fn [id]
+     (loop [part (.readNBytes file 1500000)]
+       (let [more (.readNBytes file 1500000)
+             last? (zero? (alength more))]
+         (send! out (:lane *run*) "image" {:id id :data (.encodeToString (Base64/getEncoder) part) :last? last?})
+         (when-not last? (recur more)))))))
 
 (defn- helpers []
   (str/join "\n" (for [[n v] (sort (ns-publics 'user))
@@ -158,63 +182,106 @@
                        :when arglists]
                    (str n " " (pr-str arglists) (when doc (str " " doc))))))
 
+(def ^:private problem-limit 8192)
+
+(defn- clipped
+  "The start and the end of a long explanation."
+  [text]
+  (let [half (quot problem-limit 2)]
+    (if (> (count text) problem-limit) (str (subs text 0 half) "\n[…]\n" (subs text (- (count text) half))) text)))
+
 (defn- failure
   "What the application gets when a form throws e. The message of an ex-info is
   for the reader. Clojure explains any other error and tells where it happened."
-  [printed e]
+  [e]
   (let [{:keys [data] :as thrown} (Throwable->map e)
         {:clojure.error/keys [phase class cause] :as triage} (main/ex-triage thrown)
         explained (str/trimr (main/ex-str triage))
         ;; Of a command that ended the form. Other code can use these keys as well.
         {:keys [exit output]} (when (and (int? (:exit data)) (string? (:output data))) data)]
-    {:printed printed
-     :problem (if (and cause (= :execution phase) (= `clojure.lang.ExceptionInfo class)) (str "Error: " cause) explained)
-     :cause (or output cause explained)
+    {:problem (clipped (if (and cause (= :execution phase) (= `clojure.lang.ExceptionInfo class)) (str "Error: " cause) explained))
+     :cause (clipped (or output cause explained))
      :exit exit}))
 
+(defn- evaluate! [out operations {:keys [lane] :as run} [kind code]]
+  (case kind
+    "install" (do (offer! out code) ["result" nil])
+    "extend" (do (extend! out code) ["result" nil])
+    (let [writer (output-writer out run)]
+      (binding [*out* writer *err* writer *in* (StringReader. "")
+                *print-length* 100 *print-level* 12
+                shell/*start!* start-process!
+                shell/*check!* (when (contains? operations "policy/check")
+                                 (fn [& args] (apply (find-var 'policy/check) args)))
+                files/*changed!* (fn [change] (when (:open? @(:state run)) (send! out lane "edit" change)))
+                files/*image!* (fn [file] (send-image! out file))]
+        (let [value (load-string code)
+              view (::view (meta value))]
+          (set! *3 *2) (set! *2 *1) (set! *1 value)
+          (cond
+            (= kind "init") ["result" (helpers)]
+            ;; The prompt shows such a value as a list or a table. The agent reads data.
+            (and view (str/starts-with? lane "person")) ["view" [view value]]
+            :else (do (pr value) ["result" nil])))))))
+
+(defn- run-form! [out operations lane form]
+  (let [run {:lane lane :printed (StringBuilder.) :state (atom {:open? true :calls {} :processes #{}})}]
+    (swap! runs conj run)
+    (let [[tag payload] (binding [*run* run]
+                          (try (evaluate! out operations run form)
+                               (catch Throwable e
+                                 (set! *e e)
+                                 ["error" (failure e)])))]
+      (close-run! run)
+      (flush-output! out run)
+      ;; A value for the prompt can be too large to send.
+      (try (send! out lane tag payload)
+           (catch clojure.lang.ExceptionInfo e (send! out lane "error" (failure e)))))))
+
 (defn- serve!
-  "Evaluates the messages of one lane on this thread, until the process ends."
-  [out operations lane]
-  (let [owner (Thread/currentThread)
-        lane (assoc lane :owner owner)
-        initialized (Object.)
-        buffer (StringBuilder.)
-        writer (bounded-writer buffer)
-        finish! (fn [tag text] (send! out lane tag text) (.setLength buffer 0))]
-    (binding [*lane* lane
-              *ns* (the-ns 'user) *in* (StringReader. "") *out* writer *err* writer
-              *print-length* 100 *print-level* 12
-              shell/*check!* (when (contains? operations "policy/check")
-                               (fn [& args] (apply (find-var 'policy/check) args)))
-              files/*changed!* #(when (identical? owner (Thread/currentThread))
-                                  (send! out lane "edit" %))
-              files/*image!* (fn [file] (send-image! out file))]
-      (main/repl :prompt (constantly nil)
-                 :read (fn [_ _] (next-message! out lane))
-                 :eval (fn [[kind code]]
-                         (if (#{"install" "extend"} kind)
-                           (do ((if (= kind "extend") extend! offer!) out code) initialized)
-                           (let [value (load-string code)]
-                             (if (= kind "init") initialized value))))
-                 :print (fn [value]
-                          (let [view (::view (meta value))]
-                            (cond
-                              (identical? initialized value) (finish! "result" (helpers))
-                              ;; The prompt shows such a value as a list or a table. The agent reads data.
-                              (and view (= "person" (:id lane))) (finish! "view" [view value (str buffer)])
-                              :else (do (pr value) (finish! "result" (str buffer))))))
-                 :caught (fn [e]
-                           (finish! "error" (failure (str buffer) e)))))))
+  "Evaluates the messages of one lane on this thread, one at a time."
+  [out operations {:keys [id ^LinkedBlockingQueue queue]}]
+  (main/with-bindings
+    (in-ns 'user)
+    (loop []
+      (let [[kind :as message] (try (.take queue) (catch InterruptedException _ nil))]
+        (case kind
+          nil nil
+          ;; Its form has ended, and so has the use of its interrupt.
+          "stop" (do (Thread/interrupted) (send! out id "stopped" (others nil)))
+          (run-form! out operations id message))
+        (recur)))))
+
+(defn- open-lane! [out operations id]
+  (let [lane {:id id :queue (LinkedBlockingQueue.)}
+        run (fn []
+              (try (serve! out operations lane)
+                   ;; Without an answer the application would wait for ever. It can see the end of the process.
+                   (catch Throwable _ (.halt (Runtime/getRuntime) 70))))]
+    (assoc lane :thread (doto (Thread. (.getThreadGroup (Thread/currentThread)) ^Runnable run (str "repl-" id))
+                          (.setContextClassLoader (clojure.lang.DynamicClassLoader. (.getContextClassLoader (Thread/currentThread))))
+                          (.setDaemon true) .start))))
+
+(defn- answer! [lane {:strs [id status value]}]
+  (doseq [{:keys [state] :as run} @runs :when (= lane (:lane run))]
+    (when-let [answer (get-in @state [:calls id])]
+      (swap! state update :calls dissoc id)
+      (deliver answer [status value]))))
+
+(defn- stop! [out {:keys [id ^Thread thread ^LinkedBlockingQueue queue]}]
+  (let [run (first (filter #(= id (:lane %)) @runs))]
+    (when run (close-run! run))
+    ;; Interrupt first. After the lane has read this message, no interrupt can
+    ;; still arrive and end the next form.
+    (.interrupt thread)
+    (send! out id "stopping" (others run))
+    (.put queue ["stop"])))
 
 (defn -main [& _]
   (let [in (DataInputStream. System/in)
         out (DataOutputStream. System/out)
         sink (PrintStream. (OutputStream/nullOutputStream))
-        operations (wire/receive! in)
-        lanes (into {} (for [id ["agent" "person"]
-                             :let [lane {:id id :queue (LinkedBlockingQueue.)}]]
-                         [id (assoc lane :thread (doto (Thread. ^Runnable #(serve! out operations lane) (str "repl-" id))
-                                                   (.setDaemon true)))]))]
+        operations (wire/receive! in)]
     (System/setIn (InputStream/nullInputStream))
     (System/setOut sink)
     (System/setErr sink)
@@ -226,17 +293,16 @@
       (alias 'json 'clojure.data.json)
       (refer 'parensail.repl.shell :only '[sh sh!])
       (install! out operations))
-    (doseq [{:keys [^Thread thread]} (vals lanes)] (.start thread))
+    (show-progress! out)
     (try
-      (loop []
+      (loop [lanes {}]
         (let [[id kind payload] (wire/receive! in)
-              {:keys [^Thread thread ^LinkedBlockingQueue queue] :as lane} (lanes id)]
-          ;; Interrupt first. After the lane has read this message, no interrupt
-          ;; can still arrive and end the next form.
-          (when (= kind "stop")
-            (.interrupt thread)
-            (send! out lane "stopping" nil))
-          (.put queue [kind payload])
-          (recur)))
+              lanes (if (lanes id) lanes (assoc lanes id (open-lane! out operations id)))
+              {:keys [^LinkedBlockingQueue queue] :as lane} (lanes id)]
+          (case kind
+            "answer" (answer! id payload)
+            "stop" (stop! out lane)
+            (.put queue [kind payload]))
+          (recur lanes)))
       (catch EOFException _))
     (shutdown-agents)))

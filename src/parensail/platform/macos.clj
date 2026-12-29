@@ -1,7 +1,7 @@
 (ns parensail.platform.macos
   (:require [clojure.java.io :as io]
             [clojure.string :as str])
-  (:import [java.lang ProcessBuilder$Redirect]))
+  (:import [java.lang ProcessBuilder$Redirect ProcessHandle]))
 
 (defn- developer-tools
   "The platform's Git and Python. Their /usr/bin stubs need a developer service
@@ -69,6 +69,7 @@
 (def functions
   {:confined confined
    :program (fn [^Process proc] (.toHandle proc))
+   :inner-id (fn [^ProcessHandle child] (.pid child))
    :developer-tools developer-tools
    :program-directories ["/usr/bin" "/bin" "/usr/sbin" "/sbin" "/opt/homebrew/bin" "/usr/local/bin"]
    :language-server-directories ["/opt/homebrew/bin" "/usr/local/bin" "/usr/bin"]

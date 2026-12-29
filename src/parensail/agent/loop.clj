@@ -38,9 +38,10 @@
                   (when-let [servers (get-in operations ["mcp/servers" :usage])]
                     (str "\n" servers ". (mcp/tools server) lists tools, (mcp/tools server tool) gives the schema. (mcp/call server tool args) takes a map."))
                   (when (and (not unattended?) (contains? operations "job/start"))
-                    (str "\nFor long work use (job/start \"shell line\")"
-                         (when (contains? operations "job/watch-pr") " or (job/watch-pr \"owner/repo\" number); use {:host true} on job/start for host commands")
-                         ". Do other work, then end the turn. Completion wakes you. Do not poll."))
+                    (str "\nNothing has to finish before you go on: a cell that takes longer than its wait keeps running, and the end wakes you if your turn is over."
+                         " (job/start \"shell line\") starts a command that way at once"
+                         (when (contains? operations "job/watch-pr") ", with {:host true} outside the sandbox, and (job/watch-pr \"owner/repo\" number) watches a pull request")
+                         ". Do other work, or end the turn. Do not poll."))
                   (when (contains? operations "policy/check")
                     "\nPersonal command policy applies even in full access. Respect refusals.")
                   (when shared?
@@ -79,10 +80,12 @@
                        "\nIn your first cell, also name the chat after its task with (session/name \"2-5 words\"). Name it again when the task changes.")
                      (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
                      (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
-   :parameters {:type "object" :required ["title" "code" "final"] :additionalProperties false
+   :parameters {:type "object" :required ["title" "code" "final" "wait"] :additionalProperties false
                 :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
                              :final {:type "boolean" :description (str "True for an exact, checked result. Return the answer string, print nothing, throw on failure. "
                                                                        "False to inspect the result before answering.")}
+                             :wait {:type ["integer" "null"]
+                                    :description "Milliseconds to wait for the result, 250 to 30000. Null means 10000. After that the cell goes on in the background and its end is told to you."}
                              :code {:type "string"}}}})
 
 (defn- computed-answer [{:keys [content images context]}]
@@ -95,15 +98,15 @@
 
 (defn tool-result [evaluate {:keys [id function]}]
   (let [{:keys [name arguments]} function
-        {:strs [code title final]} (when (= name "repl")
-                                     (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
-                                          (catch Exception _ nil)))
+        {:strs [code title final wait]} (when (= name "repl")
+                                          (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
+                                               (catch Exception _ nil)))
         result {:role "tool" :tool_call_id id}]
     (if (or (not (string? code)) (str/blank? code))
       (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
       (try
         (let [message (merge result {:failed false}
-                             (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))]
+                             (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title) (when (int? wait) wait))))]
           (if-let [answer (when (true? final) (computed-answer message))]
             (with-meta message {::answer answer})
             message))

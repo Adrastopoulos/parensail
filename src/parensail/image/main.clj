@@ -70,7 +70,7 @@
                        :complete (fn [tool messages]
                                    (transfer/send! requested (vec messages))
                                    (first (transfer/unpack [(link/call! link :complete tool)])))
-                       :evaluate (fn [code title] (link/call! link :cell code title))
+                       :evaluate (fn [code title & [wait]] (link/call! link :cell code title wait))
                        :on-request (fn [projection] (link/call! link :on-request projection))
                        :capacity (fn [size] (link/call! link :capacity size))
                        :checkpoint! (fn [messages]
