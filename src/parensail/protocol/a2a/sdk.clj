@@ -265,18 +265,18 @@
 (defn- causes [e] (take-while some? (iterate ex-cause e)))
 
 (defn- outcome
-  "A failed call as data: the other agent refused it, or nobody has answered."
+  "A failed call as data: the other agent refused it, or nobody has answered. An
+  interrupt stays one, whatever the SDK has put around it."
   [e]
   (let [refused (some #(when (instance? A2AError %) %) (causes e))]
-    (cond (instance? TaskNotFoundError refused) (ex-info "The other chat no longer has this message." {:problem :refused} e)
+    (cond (some #(instance? InterruptedException %) (causes e)) (InterruptedException.)
+          (instance? TaskNotFoundError refused) (ex-info "The other chat no longer has this message." {:problem :refused} e)
           refused (ex-info (ex-message refused) {:problem :refused} e)
           :else (ex-info (str "The other chat does not answer: " (ex-message (last (causes e)))) {:problem :unreachable} e))))
 
 (defmacro ^:private calling [& body]
   `(try ~@body
-        (catch A2AClientException e#
-          (when (some #(instance? InterruptedException %) (causes e#)) (throw (InterruptedException.)))
-          (throw (outcome e#)))
+        (catch A2AClientException e# (throw (outcome e#)))
         (catch A2AClientHTTPError e# (throw (outcome e#)))
         (catch IOException e# (throw (outcome e#)))))
 

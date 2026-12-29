@@ -4,12 +4,14 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.agent.jobs :as jobs]
             [parensail.protocol.a2a :as a2a]
+            [parensail.protocol.a2a.peers :as peers]
+            [parensail.protocol.a2a.sdk :as sdk]
             [parensail.protocol.a2a.tasks :as tasks]
             [parensail.provider.http :as http]
-            [parensail.session.core :as session]
-            [parensail.session.ledger :as ledger])
-  (:import [java.net URI]
+            [parensail.session.core :as session])
+  (:import [java.net InetAddress ServerSocket URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
@@ -95,7 +97,7 @@
                       a (open-chat root "a" {:connection a-connection})
                       turn (future (session/prompt! (:session a) "Ask b to fix it"))]
                   (is (eventually #(seq @b-requests)))
-                  @turn
+                  (is (not= :late (deref turn 60000 :late)))
                   ((:kill! b))
                   ((:kill! a))
                   (deliver gate true)
@@ -105,7 +107,7 @@
                       (is (eventually #(seq (told a-requests "Checked and done."))))
                       (is (= 2 (count @b-requests)) "one turn that was cut off, and one more")
                       (is (seq (told b-requests "check what is already done")))
-                      (is (eventually #(empty? (ledger/entries (:ledger (:session a)) :sent))))
+                      (is (eventually #(empty? (.listFiles (io/file (:dir (:ledger (:session a))) "sent")))))
                       (finally ((:kill! a)) ((:kill! b)))))
                   (let [a (open-chat root "a" {:connection a-connection :resume (:id a)})]
                     (Thread/sleep 300)
@@ -132,6 +134,38 @@
             (run b (str "(peer/answer " (pr-str task) " \"Went left.\")"))
             (is (= "Went left." (eventually #(:out (run a (str "(job/result " (pr-str job) ")"))))))
             (finally ((:kill! a)) ((:kill! b)))))))))
+
+(defn- stops?
+  "Whether a job of a message ends when somebody stops it."
+  [{:keys [session]} {job :id}]
+  (= :stopped (:state (deref (future (jobs/stop! (:background session) job)) 5000 nil))))
+
+(deftest a-message-to-a-chat-that-does-not-answer-can-be-stopped
+  (with-root
+    (fn [root]
+      (let [{:keys [session] :as a} (open-chat root "a" {})
+            other (str (random-uuid))
+            send! #(run a (str "(peer/send " (pr-str other) " \"hi\")"))]
+        (try
+          (with-open [silent (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
+            (peers/publish! (:settings session) {:id other :url (str "http://127.0.0.1:" (.getLocalPort silent) "/") :secret "s" :workspace "/w"})
+            (let [job (send!)]
+              (with-open [_ (.accept silent)]
+                (is (stops? a job) "while the request stands open"))))
+          ;; The address leads nowhere now.
+          (let [following (promise)]
+            (with-redefs [sdk/send! (constantly {:id "t"})
+                          ;; What the SDK does when a connection fails at once: it calls
+                          ;; back on this thread, and drops what that throws.
+                          sdk/follow! (fn [_ _ _ closed!]
+                                        (deliver following (Thread/currentThread))
+                                        (while (not (.isInterrupted (Thread/currentThread))) (Thread/onSpinWait))
+                                        (try (closed!) (catch Throwable _ nil))
+                                        (fn []))]
+              (let [job (send!)]
+                (is (some? (deref following 10000 nil)))
+                (is (stops? a job) "while a connection fails"))))
+          (finally ((:kill! a))))))))
 
 ;; The protocol, as another program sees it
 
