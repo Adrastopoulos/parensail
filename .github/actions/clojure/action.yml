@@ -7,11 +7,9 @@ runs:
       working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
-        case "$RUNNER_ARCH" in
-          X64) jdk=$JAVA_HOME_25_X64 ;;
-          ARM64) jdk=$JAVA_HOME_25_arm64 ;;
-          *) exit 1 ;;
-        esac
+        # The end of the name is the processor, which each system spells in its own way.
+        jdk=$(env | sed -n 's/^JAVA_HOME_25_[^=]*=//p' | head -1)
+        if [ -z "$jdk" ]; then echo 'This runner has no JDK 25. It has:' "$(env | grep '^JAVA')" >&2; exit 1; fi
         echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
         echo "$jdk/bin" >> "$GITHUB_PATH"
         version=1.12.8.1691
