@@ -6,10 +6,12 @@
             [clojure.string :as str]
             [parensail.workspace.host :as host]
             [parensail.workspace.process :as process])
-  (:import [java.io ByteArrayOutputStream Closeable DataInputStream File IOException]
-           [java.net StandardProtocolFamily UnixDomainSocketAddress]
-           [java.nio.channels Channels ClosedChannelException ServerSocketChannel SocketChannel]
-           [java.nio.charset StandardCharsets]))
+  (:import [java.io BufferedInputStream ByteArrayOutputStream EOFException File InputStream IOException RandomAccessFile]
+           [java.nio.channels Channels]
+           [java.nio.charset StandardCharsets]
+           [java.nio.file CopyOption Files StandardCopyOption]
+           [java.security MessageDigest]
+           [java.util Base64 HexFormat]))
 
 ;; Git on the host
 
@@ -80,14 +82,37 @@
 ;; Signatures
 
 (def ^:private helper
-  "#!/bin/sh
+  "#!/usr/bin/perl
 # Git calls this as ssh-keygen. The core holds the key and signs only commits and tags.
-[ \"$2\" = sign ] || exec /usr/bin/ssh-keygen \"$@\"
-for file; do :; done
-{ wc -c < \"$file\"; cat \"$file\"; } | /usr/bin/nc -U \"$(dirname \"$0\")/s\" > \"$file.sig\" && [ -s \"$file.sig\" ] && exit 0
-rm -f \"$file.sig\"
-echo 'Parensail could not sign this commit with your key.' >&2
-exit 1
+use strict;
+use Digest::SHA 'sha256_hex';
+use Fcntl ':flock';
+use MIME::Base64;
+
+exec '/usr/bin/ssh-keygen', @ARGV unless $ARGV[1] eq 'sign';
+
+sub contents { local $/; open(my $in, '<:raw', $_[0]) or return ''; scalar <$in> }
+
+my ($directory) = $0 =~ m{(.*)/};
+my $file = $ARGV[-1];
+my $object = contents($file);
+my $signature = \"$directory/\" . sha256_hex($object);
+if (open(my $requests, '+<', \"$directory/requests\")) {
+  # Commands that commit at the same time share the pipe.
+  flock($requests, LOCK_EX);
+  $requests->autoflush(1);
+  print $requests encode_base64($object, ''), \"\\n\";
+  close $requests;
+}
+for (1 .. 3000) { last if -e $signature; select(undef, undef, undef, 0.02) }
+if (-s $signature) {
+  open(my $out, '>:raw', \"$file.sig\") or die;
+  print $out contents($signature);
+  exit 0;
+}
+unlink \"$file.sig\";
+print STDERR \"Parensail could not sign this commit with your key.\\n\";
+exit 1;
 ")
 
 (def ^:private refusal
@@ -121,33 +146,60 @@ exit 1
 
 (def ^:private object-limit 1048576)
 
-(defn- read-object ^bytes [^SocketChannel channel]
-  (let [in (DataInputStream. (Channels/newInputStream channel))
-        header (ByteArrayOutputStream.)]
+(defn- read-request
+  "The next line, or \"\" for one that is too long. The sandbox can write anything."
+  [^InputStream in]
+  (let [line (ByteArrayOutputStream.)
+        limit (* 2 object-limit)]
     (loop []
       (let [c (.read in)]
-        (when (and (not= c 10) (nat-int? c) (< (.size header) 20)) (.write header c) (recur))))
-    (let [size (parse-long (str/trim (str header)))]
-      (when (and size (<= 1 size object-limit))
-        (let [data (byte-array size)] (.readFully in data) data)))))
+        (cond (= c 10) (if (< (.size line) limit) (.toString line StandardCharsets/US_ASCII) "")
+              (neg? c) (throw (EOFException.))
+              :else (do (when (< (.size line) limit) (.write line c)) (recur)))))))
 
-(defn- serve! [^ServerSocketChannel server signer]
-  (Thread/startVirtualThread
-   (fn []
-     (try
-       (loop []
-         (let [channel (.accept server)]
-           (Thread/startVirtualThread
-            #(try
-               (with-open [channel channel]
-                 (when-let [data (read-object channel)]
-                   (when-let [signature (when (signable? data (:email signer)) (sign signer data))]
-                     (with-open [out (Channels/newOutputStream channel)]
-                       (.write out (.getBytes ^String signature StandardCharsets/UTF_8))))))
+(defn- answer!
+  "Writes the signature where the helper looks for it, or an empty file. Only the
+  core can write in dir."
+  [dir signer line]
+  (let [data (try (.decode (Base64/getDecoder) ^String line) (catch IllegalArgumentException _ nil))]
+    (when (and data (<= 1 (alength ^bytes data) object-limit))
+      (let [signature (when (signable? data (:email signer))
+                        (try (sign signer data) (catch clojure.lang.ExceptionInfo _ nil)))
+            name (.formatHex (HexFormat/of) (.digest (MessageDigest/getInstance "SHA-256") data))
+            part (File/createTempFile "answer" nil (io/file dir))]
+        (spit part (or signature ""))
+        (Files/move (.toPath part) (.toPath (io/file dir name))
+                    (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE]))))))
+
+(defn- serve!
+  "Signs what comes through a named pipe in dir, so that the sandbox needs no
+  socket. Returns the pipe and a function that ends this."
+  [dir signer]
+  (let [pipe (str dir "/requests")
+        _ (when-not (zero? (:exit (host/execute (host/command dir ["/usr/bin/mkfifo" "-m" "600" pipe]) nil 10)))
+            (throw (IOException. "Cannot create a named pipe.")))
+        ;; With both ends open here, opening never waits and the pipe never ends.
+        file (RandomAccessFile. pipe "rw")
+        in (BufferedInputStream. (Channels/newInputStream (.getChannel file)))
+        open? (atom true)]
+    (doto (Thread. ^Runnable
+           (fn []
+             (try
+               (while @open?
+                 (let [line (read-request in)]
+                   (when (seq line)
+                     (Thread/startVirtualThread
+                      #(try (answer! dir signer line) (catch IOException _ nil))))))
                (catch IOException _ nil)
-               (catch clojure.lang.ExceptionInfo _ nil))))
-         (recur))
-       (catch ClosedChannelException _ nil)))))
+               (finally (.close file))))
+                   "commit-signatures")
+      (.setDaemon true)
+      .start)
+    {:pipe pipe
+     :close! (fn []
+               ;; Closing a file does not wake a thread that reads it.
+               (when (compare-and-set! open? true false)
+                 (try (.write file 10) (catch IOException _ nil))))}))
 
 (defn- script! [dir name text]
   (let [file (io/file dir name)]
@@ -174,7 +226,7 @@ exit 1
 
 (defn open
   "What a sandboxed command needs to commit as this user: :env, a directory to
-  :read, and a :socket when commits are signed."
+  :read, and a :pipe to write to when commits are signed."
   [workspace]
   (let [dir (process/scratch!)
         private (process/scratch!)
@@ -186,8 +238,9 @@ exit 1
         format (or (values "gpg.format") "openpgp")
         ssh? (and trusted? signed? email (= "ssh" format))
         key (when ssh? (signing-key workspace private))
-        server (when key (doto (ServerSocketChannel/open StandardProtocolFamily/UNIX)
-                           (.bind (UnixDomainSocketAddress/of (str dir "/s")))))
+        server (when key
+                 (serve! dir (merge key {:workspace workspace :scratch private :email email
+                                         :program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")})))
         ignore (when trusted? (ignore-file workspace))
         settings (concat [["gc.auto" "0"] ["maintenance.auto" "false"]
                           ;; Git would record the tracked branch in its protected configuration.
@@ -202,12 +255,9 @@ exit 1
                            [["gpg.format" format] ["user.signingkey" "parensail"]
                             [(if (= "openpgp" format) "gpg.program" (str "gpg." format ".program"))
                              (script! dir "sign" (if key helper refusal))]]))]
-    (when server
-      (serve! server (merge key {:workspace workspace :scratch private :email email
-                                 :program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")})))
-    {:env (config-env settings) :read dir :socket (when server (str dir "/s"))
+    {:env (config-env settings) :read dir :pipe (:pipe server)
      :close! (fn []
-               (some-> ^Closeable server .close)
+               (when server ((:close! server)))
                (process/clean! dir)
                (process/clean! private))}))
 
