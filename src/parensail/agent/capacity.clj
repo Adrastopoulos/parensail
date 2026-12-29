@@ -13,10 +13,13 @@
 (defn of
   "Returns a function from the size of the history to the characters that one request
   can have. measured is the atom of `provider/completer`. When no setting tells the
-  window, it asks the endpoint, once, and only if the history is long enough to matter."
-  [{:keys [connection model-window] :as settings} model measured]
+  window, it asks the endpoint, once, and only if the history is long enough to matter.
+  It calls unlisted! each time when nobody tells the window then."
+  [{:keys [connection model-window] :as settings} model measured unlisted!]
   (let [listed (delay (listed-window connection model))]
     (fn [size]
-      (context/capacity (or (if model-window (model-window model) (config/context-window settings model))
-                            (when (context/long? size) @listed))
-                        model @measured))))
+      (let [long? (context/long? size)
+            window (or (if model-window (model-window model) (config/context-window settings model))
+                       (when long? @listed))]
+        (when (and long? (nil? window)) (unlisted!))
+        (context/capacity window model @measured)))))

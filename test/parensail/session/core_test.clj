@@ -89,6 +89,33 @@
               (is (= ["a" "b" "c"] (vec (keep :tool_call_id (:messages @(:state s)))))))
             (finally ((:close! s)))))))))
 
+(deftest a-chat-says-once-that-nobody-tells-the-window-and-learns-it-from-a-refusal
+  (let [root (.toFile (Files/createTempDirectory "window" (make-array FileAttribute 0)))
+        notices (atom [])
+        too-long (http/respond 400 {} (json/write-str {:error {:code "context_length_exceeded" :message "Too long."}}))
+        read-much #(calls (cell % "(.repeat \"x\" 14000)"))]
+    (try
+      (http/with-provider :openai-chat
+        (scripted [(read-much "a") (read-much "b") (read-much "c") too-long (answer "One") (read-much "d") (read-much "e") (answer "Two")]
+                  (listing {:id "m"}))
+        (fn [connection requests]
+          (let [settings {:connection connection :workspace (doto (io/file root "work") .mkdir) :model "m" :interactive? true
+                          :save? true :state-dir (io/file root "state")
+                          :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))}
+                sizes #(map (fn [request] (transduce (map (comp count :content)) + (get-in request [:body :messages])))
+                            (filter :body (remove notes? @requests)))
+                first-session (session/open-session settings)]
+            (try (session/prompt! first-session "Read three")
+                 (finally ((:close! first-session))))
+            (let [refused (nth (sizes) 3)
+                  next-session (session/open-session (assoc settings :resume (:id first-session)))]
+              (is (< 42000 refused) "Without a window the chat is not cut early.")
+              (try (session/prompt! next-session "Read two more")
+                   (finally ((:close! next-session))))
+              (is (every? #(< % refused) (drop 4 (sizes))) "No later request is as long as the refused one.")
+              (is (= 1 (count (filter #(str/includes? % ":context-windows {\"m\" TOKENS}") @notices))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest the-token-count-of-a-reply-decides-how-much-text-the-window-takes
   (doseq [[chars-per-token expected] [[4 ["a" "b" "c"]] [1 ["c"]]]]
     (let [read-one (fn [id]

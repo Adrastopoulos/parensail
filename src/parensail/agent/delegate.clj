@@ -89,7 +89,7 @@
                                    (hooks/refusal hooks "repl" [code])
                                    (evaluate! worker code)))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
-                                             :job notes :images #(media/room-used images %) :capacity (capacity/of settings model measured)
+                                             :job notes :images #(media/room-used images %) :capacity (capacity/of settings model measured (constantly nil))
                                              :complete (complete {:measured measured}) :summarize (complete nil)
                                              ;; The first message is the system prompt.
                                              :checkpoint! (when checkpoint! #(checkpoint! {:messages (subvec % 1) :context (now)}))})]
