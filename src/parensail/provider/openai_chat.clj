@@ -1,7 +1,7 @@
 (ns parensail.provider.openai-chat
   "OpenAI Chat Completions, whose message shape is also the session history."
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment]))
+            [parensail.session.attachment :as attachment]))
 
 (defn- parts [text images]
   (into (if (str/blank? text) [] [{:type "text" :text text}])

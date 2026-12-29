@@ -1,7 +1,7 @@
 (ns parensail.commands.work.jobs
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (defn- agents []
   (for [[id {:keys [model task write? done? requests doing]}] @(:jobs @client/current)]

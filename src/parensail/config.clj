@@ -2,8 +2,8 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.mcp.config :as mcp-config]
-            [parensail.policy :as policy]))
+            [parensail.protocol.mcp.config :as mcp-config]
+            [parensail.security.policy :as policy]))
 
 (defn- default-dir []
   (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))

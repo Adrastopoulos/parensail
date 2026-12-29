@@ -1,10 +1,10 @@
 (ns parensail.capabilities
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment]
-            [parensail.git :as git]
-            [parensail.host :as host]
-            [parensail.mcp :as mcp]
-            [parensail.web :as web]))
+            [parensail.session.attachment :as attachment]
+            [parensail.workspace.git :as git]
+            [parensail.workspace.host :as host]
+            [parensail.protocol.mcp :as mcp]
+            [parensail.workspace.web :as web]))
 
 (defn- server-id [servers id]
   (when-not (and (string? id) (contains? servers (keyword id)))

@@ -1,7 +1,7 @@
 (ns parensail.provider.http
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [parensail.agent :as agent]
+            [parensail.agent.loop :as agent]
             [parensail.provider :as provider])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.net InetSocketAddress]

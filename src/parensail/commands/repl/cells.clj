@@ -1,5 +1,5 @@
 (ns parensail.commands.repl.cells
-  (:require [parensail.terminal :as term]))
+  (:require [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[n]" :help "Show the last n cells of the agent, up to 20 · Ctrl+O to inspect"

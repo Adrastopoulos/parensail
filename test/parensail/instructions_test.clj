@@ -4,7 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.provider.http :as http]
-            [parensail.session :as session])
+            [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 

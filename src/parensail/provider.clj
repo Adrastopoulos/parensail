@@ -4,8 +4,8 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.activity :as activity]
-            [parensail.context :as context]
+            [parensail.session.activity :as activity]
+            [parensail.agent.context :as context]
             [parensail.provider.anthropic-messages :as anthropic-messages]
             [parensail.provider.openai-chat :as openai-chat]
             [parensail.provider.openai-responses :as openai-responses])

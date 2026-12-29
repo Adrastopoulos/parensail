@@ -1,8 +1,8 @@
 (ns parensail.commands.context.context
   (:require [clojure.string :as str]
-            [parensail.activity :as activity]
-            [parensail.ribbon :as ribbon]
-            [parensail.views :as views]))
+            [parensail.session.activity :as activity]
+            [parensail.ui.ribbon :as ribbon]
+            [parensail.ui.views :as views]))
 
 (defn- details [{:keys [sources skills state meter]} window]
   (let [{:keys [messages usage projection model]} @state

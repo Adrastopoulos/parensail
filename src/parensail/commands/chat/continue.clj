@@ -1,5 +1,5 @@
 (ns parensail.commands.chat.continue
-  (:require [parensail.client :as client]))
+  (:require [parensail.ui.client :as client]))
 
 (def command
   {:help "Continue interrupted work"

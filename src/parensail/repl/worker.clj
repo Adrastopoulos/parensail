@@ -37,7 +37,7 @@
 (defn- argument
   "What an argument is called on the host. JSON encodes a symbol by its name
   alone and cannot encode a var or function, so (self/doc session/recall) and
-  (self/source 'parensail.editor/create) send the qualified name instead."
+  (self/source 'parensail.ui.editor/create) send the qualified name instead."
   [x]
   (cond (symbol? x) (str x)
         (var? x) (str (symbol x))

@@ -1,6 +1,6 @@
 (ns parensail.commands.repl.trace
   (:require [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (def ^:private modes ["quiet" "compact" "full"])
 

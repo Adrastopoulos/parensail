@@ -1,6 +1,6 @@
 (ns parensail.commands.work.stop-job
-  (:require [parensail.client :as client]
-            [parensail.terminal :as term]))
+  (:require [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:repl? true :args "id" :required? true :help "Stop one background job"

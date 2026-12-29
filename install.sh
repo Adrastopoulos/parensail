@@ -68,12 +68,12 @@ printf '"-Duser.home=%s"\n' "$root/deps" > "$stage/clojure.jvm"
     mkdir classes
     clojure -Srepro -P -M:test
     clojure -Srepro -J-Dclojure.compile.path=classes -M:compile -e \
-        '(doseq [ns (quote [parensail.main parensail.image.main parensail.repl.worker parensail.acp])] (compile ns))
+        '(doseq [ns (quote [parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp])] (compile ns))
          (spit ".parensail-install" (System/getProperty "java.home"))
          ;; Package the sources as data. As .clj files in the JAR they could load
          ;; in place of the compiled classes.
-         (require (quote parensail.introspection))
-         (spit "resources/parensail/sources.edn" (pr-str (parensail.introspection/snapshot "src")))'
+         (require (quote parensail.agent.introspection))
+         (spit "resources/parensail/sources.edn" (pr-str (parensail.agent.introspection/snapshot "src")))'
     jdk=$(cat .parensail-install)
     "$jdk/bin/jar" --create --file parensail.jar -C classes . -C resources .
     mv classes src resources "$stage/"
@@ -103,7 +103,7 @@ if "$jdk/bin/java" -XX:+PrintFlagsFinal -version 2>&1 | grep -q ' AOTCacheOutput
         cd "$app"
         cp=$(cat "$stage/classpath")
         "$jdk/bin/java" --enable-native-access=ALL-UNNAMED "-XX:AOTCacheOutput=$stage/client.aot" \
-            -cp "$cp" clojure.main -e '(require (quote parensail.main) (quote parensail.acp))
+            -cp "$cp" clojure.main -e '(require (quote parensail.main) (quote parensail.protocol.acp))
             (.close (:client (parensail.provider/connect {:protocol :openai-chat :base-url "http://127.0.0.1"})))' >/dev/null
         cp="$(pwd -P)/$cp"
         "$jdk/bin/java" -Xmx256m -XX:-UsePerfData -XX:+DisableAttachMechanism "-XX:AOTCacheOutput=$stage/worker.aot" \

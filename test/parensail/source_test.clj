@@ -1,6 +1,6 @@
 (ns parensail.source-test
   (:require [clojure.test :refer [deftest is]]
-            [parensail.web :as web])
+            [parensail.workspace.web :as web])
   (:import [com.sun.net.httpserver HttpHandler HttpServer]
            [java.net InetSocketAddress]
            [java.nio.charset StandardCharsets]))

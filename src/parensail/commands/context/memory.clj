@@ -1,7 +1,7 @@
 (ns parensail.commands.context.memory
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (defn- entry [{:keys [id text scope always sources stale]}]
   (str id "  " text

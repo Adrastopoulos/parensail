@@ -4,18 +4,18 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [parensail.attachment :as attachment]
+            [parensail.session.attachment :as attachment]
             [parensail.emulator :refer [await!]]
-            [parensail.glass :as glass]
+            [parensail.ui.glass :as glass]
             [parensail.image :as image]
-            [parensail.introspection :as introspection]
-            [parensail.link :as link]
+            [parensail.agent.introspection :as introspection]
+            [parensail.protocol.link :as link]
             [parensail.main :as main]
-            [parensail.media :as media]
+            [parensail.session.media :as media]
             [parensail.pictures :refer [base64 huge-png picture]]
             [parensail.provider.http :as http]
             [parensail.server :as server]
-            [parensail.session :as session])
+            [parensail.session.core :as session])
   (:import [com.sun.net.httpserver HttpExchange]
            [java.io ByteArrayOutputStream]
            [java.nio.charset StandardCharsets]
@@ -165,7 +165,7 @@
     (fn [_ settings]
       (let [forged {:image (apply str (repeat 64 "a")) :media-type "image/png" :width 4 :height 4}
             live (image/open settings)
-            run (:source (introspection/source "parensail.agent/run"))
+            run (:source (introspection/source "parensail.agent.loop/run"))
             ;; Asks for something else only in this conversation, not in the trial.
             with-prompt (fn [prompt]
                           (str run "\n(def released-run run)\n(defn run [session messages prompt]"
@@ -177,7 +177,7 @@
                 (fn [s]
                   (let [ref (attach! s red)
                         prompt {:content "Look." :images [ref]}]
-                    (image/redefine! live "parensail.agent/run" (with-prompt "(assoc prompt :content (pr-str prompt))"))
+                    (image/redefine! live "parensail.agent.loop/run" (with-prompt "(assoc prompt :content (pr-str prompt))"))
                     (session/prompt! s prompt)
                     (is (= [(pr-str prompt) red-url]
                            (let [[text image] (:content (last (get-in (first @requests) [:body :messages])))]
@@ -186,7 +186,7 @@
                                               [[(assoc ref :width 41)] #"not part of this conversation"]
                                               [[(assoc ref :path "/etc/hosts")] #"invalid message"]
                                               [["/etc/hosts"] #"invalid message"]]]
-                      (image/redefine! live "parensail.agent/run" (with-prompt (str "(assoc prompt :images " (pr-str images) ")")))
+                      (image/redefine! live "parensail.agent.loop/run" (with-prompt (str "(assoc prompt :images " (pr-str images) ")")))
                       (is (thrown-with-msg? Exception message (session/prompt! s prompt))))
                     (is (thrown-with-msg? Exception #"Attach it again" (session/prompt! s {:content "Look." :images [forged]})))
                     (is (= 1 (count @requests)))

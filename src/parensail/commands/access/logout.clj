@@ -1,6 +1,6 @@
 (ns parensail.commands.access.logout
-  (:require [parensail.client :as client]
-            [parensail.terminal :as term]))
+  (:require [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:repl? true :args "server" :required? true :help "Remove the stored sign-in of an MCP server"

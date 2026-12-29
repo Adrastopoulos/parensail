@@ -2,10 +2,10 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.builtins :as builtins]
-            [parensail.client :as client]
+            [parensail.ui.client :as client]
             [parensail.commands :as commands]
-            [parensail.mention :as mention]
-            [parensail.sessions :as sessions]))
+            [parensail.ui.mention :as mention]
+            [parensail.session.sessions :as sessions]))
 
 (def ^:private chat (commands/registry builtins/all false))
 (def ^:private direct (commands/registry builtins/all true))

@@ -1,7 +1,7 @@
 (ns parensail.commands.session.status
-  (:require [parensail.activity :as activity]
+  (:require [parensail.session.activity :as activity]
             [parensail.commands.access.permissions :as permissions]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (defn- work [meter]
   (let [{:keys [provider tool approval requests cells] :or {provider 0 tool 0 approval 0 cells 0 requests 0}}

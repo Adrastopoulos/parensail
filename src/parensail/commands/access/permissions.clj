@@ -1,9 +1,9 @@
 (ns parensail.commands.access.permissions
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.command-line :as command-line]
+            [parensail.ui.client :as client]
+            [parensail.ui.command-line :as command-line]
             [parensail.commands :as commands]
-            [parensail.terminal :as term]))
+            [parensail.ui.terminal :as term]))
 
 (defn- line [{:keys [mcp tool prefix hook address outside-sandbox agents worktrees add-dir searches] :as grant}]
   (cond

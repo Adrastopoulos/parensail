@@ -1,5 +1,5 @@
 (ns parensail.commands.session.stop
-  (:require [parensail.interaction :as interaction]))
+  (:require [parensail.ui.interaction :as interaction]))
 
 (def command
   {:repl? true :help "Cancel current and queued work, keeping this session and your definitions"

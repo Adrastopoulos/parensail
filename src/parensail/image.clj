@@ -4,14 +4,14 @@
   exactly how the running image differs from the release."
   (:refer-clojure :exclude [reset!])
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment]
-            [parensail.context :as context]
+            [parensail.session.attachment :as attachment]
+            [parensail.agent.context :as context]
             [parensail.image.store :as store]
-            [parensail.introspection :as introspection]
-            [parensail.link :as link]
-            [parensail.process :as process]
-            [parensail.sandbox :as sandbox]
-            [parensail.transfer :as transfer])
+            [parensail.agent.introspection :as introspection]
+            [parensail.protocol.link :as link]
+            [parensail.workspace.process :as process]
+            [parensail.security.sandbox :as sandbox]
+            [parensail.protocol.transfer :as transfer])
   (:import [java.io InputStream]))
 
 (def ^:private start-ms 20000)
@@ -235,7 +235,7 @@
 
 (defn- check-definition! [name source]
   (when-not (and (string? name) (re-matches #"parensail\.[A-Za-z0-9.*+!_?<>=-]+/[A-Za-z0-9*+!_?<>=-]+" name))
-    (fail "Use a full name such as \"parensail.agent/step\". A new command is \"parensail.commands.live.NAME/command\"."))
+    (fail "Use a full name such as \"parensail.agent.loop/step\". A new command is \"parensail.commands.live.NAME/command\"."))
   (when-not (and (string? source) (not (str/blank? source)) (<= (count source) source-limit))
     (fail (str "Supply the source as text, up to " source-limit " characters."))))
 

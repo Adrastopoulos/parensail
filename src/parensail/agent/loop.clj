@@ -1,0 +1,184 @@
+(ns parensail.agent.loop
+  "The agent loop. It runs in the live image, so a running session can replace
+  any function here. Each round calls `step` again, and so uses its new
+  definition. The caller supplies every effect: :complete, :evaluate,
+  :checkpoint!, :on-request and :steer!, and :capacity, which tells how many
+  characters a request can have for a history of some size. A prompt, a correction
+  and the value of a cell are text or, with images, a map of :content and :images."
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [parensail.session.attachment :as attachment]
+            [parensail.agent.context :as context]))
+
+(def instructions (slurp (io/resource "parensail/system.md")))
+
+(defn initial-history [{:keys [workspace model git? operations read-only? helpers read-paths restarted?
+                               guidance unattended? interrupted? executables session-id history? live-note mode scratch-origin shared?]}]
+  [{:role "system"
+    ;; Directory and session ID change on every launch. Keep them after stable
+    ;; instructions, so providers can reuse the common prefix across sessions.
+    :content (str instructions
+                  "\nModel: " (pr-str model)
+                  "\nSandbox: " (if read-only? "read-only" "writable only in the workspace. Git config and hooks are protected")
+                  ". Code and sh have no network"
+                  (when-let [web (seq (keep (fn [[name use]] (when (contains? operations name) use))
+                                            [["web/read" "(web/read url) returns response headers and raw HTML"]
+                                             ["web/page" "(web/page url) readable text"]
+                                             ["web/search" "(web/search \"words\") finds sources"]]))]
+                    (str ", but " (str/join ", " web)))
+                  (when (contains? operations "host/run")
+                    (str "\nOutside the sandbox: (host/run \"shell line\") has the network and all files of the user. "
+                         (cond (= mode :full) "It runs without a question."
+                               unattended? "Nobody can answer now, so only granted commands run."
+                               :else "The user confirms each line, so put the whole job in one, with the check of its result.")
+                         " When a task needs this, start with it. A try in the sandbox first cannot work."))
+                  (when (contains? operations "memory/save")
+                    "\nWith memory/save, keep facts for later sessions: the user's standing preferences, decisions, and what took effort to find. Name their sources.")
+                  (when-let [servers (get-in operations ["mcp/servers" :usage])]
+                    (str "\n" servers ". (mcp/tools server) lists tools, (mcp/tools server tool) gives the schema. (mcp/call server tool args) takes a map."))
+                  (when (and (not unattended?) (contains? operations "job/start"))
+                    (str "\nFor long work use (job/start \"shell line\")"
+                         (when (contains? operations "job/watch-pr") " or (job/watch-pr \"owner/repo\" number); use {:host true} on job/start for host commands")
+                         ". Do other work, then end the turn. Completion wakes you. Do not poll."))
+                  (when (contains? operations "policy/check")
+                    "\nPersonal command policy applies even in full access. Respect refusals.")
+                  (when shared?
+                    (str "\nThe user types Clojure in this same REPL, so definitions are shared both ways. Namespace app has the functions that control"
+                         " Parensail, such as (app/models) and (app/status), also under their bare names. Use them only when the user asks."))
+                  (when (seq helpers) (str "\nUser definitions:\n" helpers))
+                  guidance
+                  (when-let [rules (get-in operations ["rule/load" :usage])] (str "\n" rules))
+                  (when-let [skills (get-in operations ["skill/load" :usage])] (str "\n" skills))
+                  "\nWorking directory: " (pr-str (str workspace)) " · " (System/getProperty "os.name")
+                  (when (some? git?) (if git? " · Git checkout" " · no Git repository detected at launch"))
+                  (when scratch-origin
+                    (str ", private scratch space where the user does not look. They started in " (pr-str (str scratch-origin))))
+                  (when (seq executables) (str "\nExtra executables: " (pr-str (mapv #(.getName (io/file %)) executables))))
+                  (when (seq read-paths) (str "\nRead-only mounts: " (pr-str read-paths)))
+                  (when session-id (str "\nSession: " session-id (when-not history? " (not saved)")))
+                  (when restarted? "\nFresh REPL. Earlier bindings are gone; file changes remain.")
+                  (when interrupted? "\nThe previous task was interrupted. Its actions may have partially completed.")
+                  (when live-note (str "\n" live-note)))}])
+
+(defn tool
+  "Assemble the actual callable names once per turn. Documentation stays
+  available through the runtime instead of being repeated on every call."
+  [functions]
+  {:name "repl"
+   :description (str "Evaluate Clojure in the session's persistent workspace JVM. Returns printed output and the last value."
+                     (when (contains? functions "file/view")
+                       (str "\n(file/view) inspects an unfamiliar workspace in one call: names, sizes, numbered source and data samples, including small subfolders."
+                            " (file/view \"a\" \"b\") for specific files. (file/lines path first last) for ranges."))
+                     (when (contains? functions "sh!")
+                       (str "\n(sh! \"shell line\") returns stdout or throws on failure. sh returns :exit :out :err. Paths are relative to the working directory."
+                            " json/read-str uses string keys by default. (sh! \"python3\" \"-c\" script) runs Python with its standard library."))
+                     (when (contains? functions "file/edit")
+                       "\nUse (file/edit path old new) for one exact replacement or (file/edit {path [[old new] ...] ...}) for related edits. Previews are automatic. Only use file/write for a file you intend to create or fully replace.")
+                     (when (contains? functions "session/name")
+                       "\nIn your first cell, also name the chat after its task with (session/name \"2-5 words\"). Name it again when the task changes.")
+                     (when (seq functions) (str "\nBindings: " (str/join " " (keys functions))))
+                     (when (contains? functions "self/doc") "\nFunction help: (self/doc name)."))
+   :parameters {:type "object" :required ["title" "code" "final"] :additionalProperties false
+                :properties {:title {:type "string" :description "Visible action label, 2–5 words. E.g. Run pricing tests. No reasoning."}
+                             :final {:type "boolean" :description (str "True for an exact, checked result. Return the answer string, print nothing, throw on failure. "
+                                                                       "False to inspect the result before answering.")}
+                             :code {:type "string"}}}})
+
+(defn- computed-answer [{:keys [content images context]}]
+  ;; A string value is printed with quotes. Require exactly that one value:
+  ;; diagnostic output, truncation, held cells and exceptions need another look.
+  ;; Do not use the Clojure reader on untrusted worker text.
+  (when (and (not images) (not context) (str/starts-with? content "\""))
+    (let [value (try (json/read-str content :extra-data-fn json/on-extra-throw) (catch Exception _ nil))]
+      (when (and (string? value) (not (str/blank? value))) value))))
+
+(defn tool-result [evaluate {:keys [id function]}]
+  (let [{:keys [name arguments]} function
+        {:strs [code title final]} (when (= name "repl")
+                                     (try (json/read-str (str/trim arguments) :extra-data-fn json/on-extra-throw)
+                                          (catch Exception _ nil)))
+        result {:role "tool" :tool_call_id id}]
+    (if (or (not (string? code)) (str/blank? code))
+      (assoc result :content "Invalid tool call. Use repl with a non-empty code string.")
+      (try
+        (let [message (merge result {:failed false}
+                             (attachment/content (evaluate code (when (and (string? title) (not (str/blank? title))) title))))]
+          (if-let [answer (when (true? final) (computed-answer message))]
+            (with-meta message {::answer answer})
+            message))
+        (catch clojure.lang.ExceptionInfo e
+          (if (:redirected (ex-data e))
+            (assoc result :skipped? true :content (ex-message e))
+            (throw e)))))))
+
+(defn- skip-calls [completed calls reason]
+  (into completed (map (fn [{:keys [id]}] {:role "tool" :tool_call_id id :content reason :skipped? true})) calls))
+
+(defn tools [{:keys [evaluate checkpoint! steer!]} messages calls]
+  ;; A new instruction can supersede an in-flight plan. Acknowledge all tool IDs
+  ;; without executing superseded actions or leaving half a round on disk.
+  (loop [completed messages, [call & more :as pending] calls]
+    ;; A stop between two calls must not erase the result just returned.
+    ;; The unstarted suffix still needs one acknowledgement per tool ID.
+    (when (Thread/interrupted)
+      (when checkpoint! (checkpoint! (skip-calls completed pending "Not run. Work stopped.")))
+      (throw (InterruptedException.)))
+    (if-let [input (when steer! (steer!))]
+      (conj (skip-calls completed pending "Not run. The user redirected this task.")
+            (merge {:role "user"} (attachment/content input)))
+      (if-not call
+        completed
+        (do
+            ;; Publish the last success before starting another write. Only the
+            ;; first pending call can be in flight if the process dies here.
+          (when checkpoint!
+            (checkpoint! (-> completed
+                             (skip-calls [call] "Interrupted. Inspect the workspace before retrying; effects may be partial.")
+                             (skip-calls more "Not run. Previous call interrupted."))))
+          (when (Thread/interrupted) (throw (InterruptedException.)))
+          (recur (conj completed (tool-result evaluate call)) more))))))
+
+(defn- project
+  "What the next request sends of messages. fit gets the two budgets, which can
+  change after each reply."
+  [{:keys [capacity] :as session} messages fit]
+  (let [size (context/size (remove #(= "system" (:role %)) messages))
+        [tools answers] (context/budgets session (if capacity (capacity size) context/default-capacity) messages)]
+    (assoc (fit tools answers) :tool-budget tools :answer-budget answers)))
+
+(defn step
+  "One round: a model reply, then its tool calls. Returns the next state. It has
+  :done? when the reply made no call and so ends the turn."
+  [{:keys [complete on-request checkpoint! turn-limit functions operations] :as session}
+   {:keys [messages projection requests] :as state}]
+  (when (Thread/interrupted) (throw (InterruptedException.)))
+  ;; Only bounded callers (e.g. a delegated reviewer) supply a request limit.
+  (when (and turn-limit (>= requests turn-limit))
+    (throw (ex-info "Agent reached its request budget." {:turn-limit turn-limit})))
+  (when on-request (on-request (dissoc projection :messages)))
+  (let [{:keys [tool_calls] :as reply} (complete (tool (or functions operations)) (:messages projection))
+        answered (conj messages reply)]
+    (if-not (seq tool_calls)
+      (assoc state :messages answered :done? true)
+      (let [round (tools session answered tool_calls)]
+        (when checkpoint! (checkpoint! round))
+        ;; `tools` appends a user correction instead of leaving the last tool
+        ;; at the tail when steering won. Never finish over that correction.
+        (if-let [answer (and (not (next tool_calls)) (str/blank? (:content reply)) (::answer (meta (peek round))))]
+          (assoc state :messages (conj round {:role "assistant" :content answer ::computed true}) :done? true)
+          (assoc state :messages round :requests (inc requests)
+                 :projection (project session round #(context/advance projection messages round %1 %2))))))))
+
+(defn turn [session history prompt]
+  (let [start (conj history (merge {:role "user"} (attachment/content prompt)))]
+    (loop [state {:messages start :requests 0 :projection (project session start #(context/project start %1 %2))}]
+      (if (:done? state)
+        (:messages state)
+        (recur (step session state))))))
+
+(defn run
+  "One user turn after earlier messages. Returns the whole transcript, in which
+  the first message is the system prompt."
+  [session messages prompt]
+  (turn session (into (initial-history session) messages) prompt))

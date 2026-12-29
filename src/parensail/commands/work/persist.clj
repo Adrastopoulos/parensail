@@ -1,6 +1,6 @@
 (ns parensail.commands.work.persist
   (:require [clojure.string :as str]
-            [parensail.client :as client]
+            [parensail.ui.client :as client]
             [parensail.duration :as duration]))
 
 (def command

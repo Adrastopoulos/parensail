@@ -1,6 +1,6 @@
 (ns parensail.commands.repl.recent
-  (:require [parensail.recall :as recall]
-            [parensail.terminal :as term]))
+  (:require [parensail.agent.recall :as recall]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[n [before]]" :help "Show the last n actions of the agent, optionally before an earlier result"

@@ -1,7 +1,7 @@
 (ns parensail.commands.access.login
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def ^:private states
   {"signed-in" "signed in" "needed" "needs a sign-in" "optional" "not signed in, but some tools can need it"

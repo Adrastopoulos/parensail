@@ -1,7 +1,7 @@
 (ns parensail.commands.models.models
   (:require [clojure.string :as str]
-            [parensail.ribbon :as ribbon]
-            [parensail.terminal :as term]))
+            [parensail.ui.ribbon :as ribbon]
+            [parensail.ui.terminal :as term]))
 
 (def command
   {:args "[\"filter\"]" :help "List available models and known context windows"

@@ -1,7 +1,7 @@
 (ns parensail.commands.models.model
   (:require [clojure.string :as str]
-            [parensail.client :as client]
-            [parensail.terminal :as term]))
+            [parensail.ui.client :as client]
+            [parensail.ui.terminal :as term]))
 
 (def command
   ;; Enter opens the list, and Enter again takes the marked model. The current one

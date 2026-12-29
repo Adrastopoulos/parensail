@@ -4,10 +4,10 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.image :as image]
-            [parensail.introspection :as introspection]
-            [parensail.link :as link]
+            [parensail.agent.introspection :as introspection]
+            [parensail.protocol.link :as link]
             [parensail.provider.http :as http]
-            [parensail.session :as session])
+            [parensail.session.core :as session])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -46,9 +46,9 @@
   (str "(self/redefine! " (pr-str name) " " (pr-str source) ")"))
 
 (deftest the-agent-changes-its-own-loop-and-the-same-turn-continues-with-the-new-code
-  (let [step (changed "parensail.agent/step" "(complete (tool (or functions operations))"
+  (let [step (changed "parensail.agent.loop/step" "(complete (tool (or functions operations))"
                       "(complete (update (tool (or functions operations)) :description str \"\\nLIVE STEP\")")]
-    (with-session [(cell "a" "(def kept 41)") (cell "b" (redefine "parensail.agent/step" step))
+    (with-session [(cell "a" "(def kept 41)") (cell "b" (redefine "parensail.agent.loop/step" step))
                    (cell "c" "(inc kept)") (answer "Done.") (answer "Again.")]
       {}
       (fn [s live requests]
@@ -58,7 +58,7 @@
         (is (= "42" (:content (last (sent requests 3)))))
         (is (= ["private-a" "private-b" "private-c"] (keep :reasoning_content (sent requests 3))))
         (is (= "Done." (:content (peek (:messages @(:state s))))))
-        (is (= ["parensail.agent/step"] (:definitions (image/status live))))
+        (is (= ["parensail.agent.loop/step"] (:definitions (image/status live))))
         (session/prompt! s "Once more.")
         (is (str/includes? (get-in @requests [4 :body :tools 0 :function :description]) "LIVE STEP"))))))
 
@@ -66,14 +66,14 @@
   (with-session [(answer "Still here.")] {}
     (fn [s live _]
       (doseq [[name source message]
-              [["parensail.agent/step" "(defn step [_ state] state)" #"did not finish|kept calling"]
-               ["parensail.agent/step" "(defn step [_ state] (assoc state :done? true))" #"tool call"]
-               ["parensail.agent/tool-result" "(defn tool-result [_ call] {:role \"tool\" :tool_call_id (:id call) :content \"\"})"
+              [["parensail.agent.loop/step" "(defn step [_ state] state)" #"did not finish|kept calling"]
+               ["parensail.agent.loop/step" "(defn step [_ state] (assoc state :done? true))" #"tool call"]
+               ["parensail.agent.loop/tool-result" "(defn tool-result [_ call] {:role \"tool\" :tool_call_id (:id call) :content \"\"})"
                 #"tool call"]
-               ["parensail.agent/step" "(defn step [session" #"EOF"]
-               ["parensail.agent/step" "(def step 1)" #"function"]
-               ["parensail.agent/step" "(def other 1)" #"function|define"]
-               ["parensail.permissions/authorize!" "(defn authorize! [& _] true)" #"core"]
+               ["parensail.agent.loop/step" "(defn step [session" #"EOF"]
+               ["parensail.agent.loop/step" "(def step 1)" #"function"]
+               ["parensail.agent.loop/step" "(def other 1)" #"function|define"]
+               ["parensail.security.permissions/authorize!" "(defn authorize! [& _] true)" #"core"]
                ["clojure.core/str" "(defn str [& _] nil)" #"full name"]]]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo message (image/redefine! live name source))))
       (is (= [] (:definitions (image/status live))))
@@ -82,18 +82,18 @@
 
 (deftest a-loop-that-breaks-later-is-rolled-back-and-the-conversation-survives
   ;; Both changes pass the short test turn. The second one fails in this chat.
-  (let [good (changed "parensail.agent/instructions" "(def instructions" "(def instructions \"Short.\") (def old-instructions")
-        broken (changed "parensail.agent/step" "(when (Thread/interrupted)"
+  (let [good (changed "parensail.agent.loop/instructions" "(def instructions" "(def instructions \"Short.\") (def old-instructions")
+        broken (changed "parensail.agent.loop/step" "(when (Thread/interrupted)"
                         "(when (= \"Third.\" (:content (peek messages))) (System/exit 3)) (when (Thread/interrupted)")]
     (with-session [(answer "One.") (answer "Two.") (answer "Four.")] {}
       (fn [s live requests]
         (session/prompt! s "First.")
-        (image/redefine! live "parensail.agent/instructions" good)
+        (image/redefine! live "parensail.agent.loop/instructions" good)
         (session/prompt! s "Second.")
-        (image/redefine! live "parensail.agent/step" broken)
+        (image/redefine! live "parensail.agent.loop/step" broken)
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"rolled back" (session/prompt! s "Third.")))
         ;; A complete turn had already proved the first change, so it stays.
-        (is (= ["parensail.agent/instructions"] (:definitions (image/status live))))
+        (is (= ["parensail.agent.loop/instructions"] (:definitions (image/status live))))
         (is (= "Third." (:pending @(:state s))))
         (session/prompt! s "Fourth.")
         (let [[system & conversation] (sent requests 2)]
@@ -102,7 +102,7 @@
           (is (str/includes? (:content system) "rolled back")))))))
 
 (deftest live-code-has-no-credentials-files-or-network-and-cannot-widen-access
-  (with-session [(cell "a" (redefine "parensail.agent/initial-history"
+  (with-session [(cell "a" (redefine "parensail.agent.loop/initial-history"
                                      (str "(defn initial-history [session] [{:role \"system\" :content (pr-str (vec (keys session)) (get session :connection))}])")))
                  (answer "ok") (answer "ok")] {}
     (fn [s live requests]
@@ -120,13 +120,13 @@
 (deftest code-counts-as-changed-while-it-loads-and-until-its-process-is-gone
   (let [seen (atom []) live (promise)
         settings {:state-dir (.toFile (Files/createTempDirectory "load" (make-array FileAttribute 0)))}
-        source (str (:source (introspection/source "parensail.agent/turn"))
-                    "\n(future (dotimes [_ 200] (try (parensail.client/call! :probe) (catch Throwable _)) (Thread/sleep 5)))"
-                    "\n(try (parensail.client/call! :probe) (catch Throwable _))")]
+        source (str (:source (introspection/source "parensail.agent.loop/turn"))
+                    "\n(future (dotimes [_ 200] (try (parensail.ui.client/call! :probe) (catch Throwable _)) (Thread/sleep 5)))"
+                    "\n(try (parensail.ui.client/call! :probe) (catch Throwable _))")]
     (deliver live (image/open settings {:calls {:probe (fn [] (swap! seen conj (image/modified? @live)) nil)}}))
     (try
       (is (false? (image/modified? @live)))
-      (image/redefine! @live "parensail.agent/turn" source)
+      (image/redefine! @live "parensail.agent.loop/turn" source)
       (image/rollback! @live)
       (is (seq @seen))
       (is (every? true? @seen))
@@ -139,11 +139,11 @@
                "(conj result {:role \"assistant\" :content \"\" :tool_calls [{:id \"x\" :type \"function\" :function {:name \"repl\" :arguments \"{}\"}}]})"]]
     (let [turn (str "(def released turn)\n(defn turn [session history prompt]"
                     " (let [result (released session history prompt)] (if (= prompt \"Break.\") " bad " result)))")]
-      (with-session [(answer "One.") (cell "a" (redefine "parensail.agent/turn" turn)) (answer "Changed.") (answer "Lost.") (answer "Fine.")] {}
+      (with-session [(answer "One.") (cell "a" (redefine "parensail.agent.loop/turn" turn)) (answer "Changed.") (answer "Lost.") (answer "Fine.")] {}
         (fn [s live requests]
           ((:prompt! s) "First.")
           ((:prompt! s) "Change it.")
-          (is (= ["parensail.agent/turn"] (:definitions (image/status live))))
+          (is (= ["parensail.agent.loop/turn"] (:definitions (image/status live))))
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"rolled back" ((:prompt! s) "Break.")))
           ((:prompt! s) "After.")
           (is (= "Fine." (:content (peek (:messages @(:state s))))))
@@ -176,7 +176,7 @@
                                            (when (seq (:definitions (image/status @live))) (Thread/sleep 60000)))}))
       (try
         (image/start! @live)
-        (image/redefine! @live "parensail.agent/skip-calls" (changed "parensail.agent/skip-calls" "completed calls reason]" "completed calls reason]\n  "))
+        (image/redefine! @live "parensail.agent.loop/skip-calls" (changed "parensail.agent.loop/skip-calls" "completed calls reason]" "completed calls reason]\n  "))
         ;; As after a complete turn: a restart keeps the change.
         (swap! (:state @live) #(assoc % :proven (:entries %)))
         (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
@@ -189,9 +189,9 @@
                  (run! io/delete-file (reverse (file-seq dir))))))))
 
 (deftest undoing-a-change-during-a-turn-does-not-end-that-turn-and-a-later-reset-removes-evaluated-code
-  (let [step (changed "parensail.agent/step" "(complete (tool (or functions operations))"
+  (let [step (changed "parensail.agent.loop/step" "(complete (tool (or functions operations))"
                       "(complete (update (tool (or functions operations)) :description str \"LIVE STEP\")")]
-    (with-session [(cell "a" "(self/eval \"(def leftover 1)\")") (cell "b" (redefine "parensail.agent/step" step))
+    (with-session [(cell "a" "(self/eval \"(def leftover 1)\")") (cell "b" (redefine "parensail.agent.loop/step" step))
                    (cell "c" "(self/undo!)") (answer "Done.")] {}
       (fn [s live requests]
         ((:prompt! s) "Try it")

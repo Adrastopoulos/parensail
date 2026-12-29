@@ -3,7 +3,7 @@
   sessions, and the core sends them to each new image. It never runs them itself."
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
-            [parensail.history :as history])
+            [parensail.session.history :as history])
   (:import [java.io IOException]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]

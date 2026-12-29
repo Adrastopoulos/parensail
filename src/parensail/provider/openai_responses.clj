@@ -1,7 +1,7 @@
 (ns parensail.provider.openai-responses
   "OpenAI Responses, used without stored responses."
   (:require [clojure.string :as str]
-            [parensail.attachment :as attachment])
+            [parensail.session.attachment :as attachment])
   (:import [java.time ZoneOffset]
            [java.time.format DateTimeFormatter]))
 

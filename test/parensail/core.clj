@@ -1,7 +1,7 @@
 (ns parensail.core
   "Runs code of the live interface against the core's real operations, in one
   process and without a terminal."
-  (:require [parensail.client :as client]
+  (:require [parensail.ui.client :as client]
             [parensail.image :as image]
             [parensail.server :as server]))
 
