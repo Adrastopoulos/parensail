@@ -13,12 +13,11 @@
             [parensail.protocol.transfer :as transfer])
   (:import [java.io InputStream]))
 
-(def ^:private start-ms "For the interface, in a process that runs." 20000)
+(def ^:private start-ms 20000)
 (def ^:private trial-ms 15000)
 (def ^:private hang-ms 10000)
 ;; A computer that is too busy can delay every answer of a sound process this long.
 (def ^:private starved-ms 60000)
-(def ^:private boot-ms "For the process and its definitions." starved-ms)
 (def ^:private crash-limit 3)
 ;; Requests that changed code can send without a sign of the person.
 (def ^:private attended-requests 200)
@@ -79,12 +78,12 @@
                                (fn [reason]
                                  (when-not @stopping?
                                    (Thread/startVirtualThread
-                                    #(when-let [running (deref started boot-ms nil)] (on-end running reason)))))))
+                                    #(when-let [running (deref started start-ms nil)] (on-end running reason)))))))
         peer (assoc peer ::conversation (transfer/outlet peer :messages []))
         stop! (fn [] (vreset! stopping? true) (link/close! peer) (process/terminate! proc))
         running {:link peer :process proc :errors errors :stop! stop!}]
     (try
-      (within boot-ms "The live image did not start." #(link/call! peer :boot definitions))
+      (within start-ms "The live image did not start." #(link/call! peer :boot definitions))
       (deliver started running)
       running
       (catch Throwable e
