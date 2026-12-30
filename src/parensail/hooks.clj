@@ -8,7 +8,8 @@
             [parensail.security.policy :as policy]
             [parensail.session.attachment :as attachment])
   (:import [java.io File]
-           [java.util.concurrent CompletableFuture Executors ExecutorService RejectedExecutionException TimeUnit]))
+           [java.util.concurrent CompletableFuture Executors ExecutorService RejectedExecutionException TimeUnit]
+           [java.util.concurrent.locks ReentrantLock]))
 
 (def limit-ms "How long a call waits for its check." 10000)
 
@@ -36,7 +37,7 @@
 (defn- checked [{:keys [functions memory] :as hooks}]
   (check! (map? hooks) "Its last value must be a map.")
   (doseq [[k v] (dissoc hooks :functions :memory)]
-    (check! (#{:beside :before-call :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
+    (check! (#{:beside :before-call :on-cell :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
     (check! (fn? v) (pr-str k) " must be a function."))
   (check-stores! memory)
   (check! (or (nil? functions) (map? functions)) ":functions must be a map.")
@@ -81,6 +82,7 @@
   [hooks {:keys [notice!] :as context}]
   (when (seq hooks)
     {:hooks hooks :context context :notice! notice! :told (atom #{})
+     :cells (when (:on-cell hooks) (ReentrantLock. true))
      :messages (Executors/newSingleThreadExecutor (.factory (.daemon (Thread/ofPlatform))))}))
 
 (defn for-agents
@@ -117,6 +119,35 @@
                            (when-let [reason (when (active?) (refusal run name (walk/keywordize-keys (vec args))))]
                              (throw (ex-info reason {:hook true})))
                            (apply invoke args)))]))))
+
+(defn- observe! [{:keys [^ReentrantLock cells] :as run} f]
+  ;; A hook that ignores its interrupt must not run beside a later one. A
+  ;; thread whose time is up must not enter the hook when the lock opens.
+  (let [{:keys [error value]} (run-limited limit-ms
+                                           (fn []
+                                             (.lockInterruptibly cells)
+                                             (try (f) (finally (.unlock cells)))))]
+    (report! run "on-cell" error "The chat goes on.")
+    value))
+
+(defn in-cell!
+  "Runs an approved cell between the two calls of its observer. Only the
+  callbacks run one at a time. The cell itself may work beside others."
+  [{{:keys [on-cell]} :hooks :keys [context] :as run} details failed? work]
+  (let [finish (observe! run #(on-cell (merge context details)))]
+    (if-not (fn? finish)
+      (work)
+      (let [outcome (volatile! :failed)]
+        (try
+          (let [result (work)]
+            (when-not (failed? result) (vreset! outcome :succeeded))
+            result)
+          (catch InterruptedException e (vreset! outcome :stopped) (throw e))
+          (finally
+            ;; Esc stops waiting for the cell. Do not wait for its hook either.
+            (if (= :stopped @outcome)
+              (Thread/startVirtualThread #(observe! run (fn [] (finish :stopped))))
+              (observe! run #(finish @outcome)))))))))
 
 (defn heard!
   "Gives a message of the conversation to the person's hook. Nobody waits for it, and
