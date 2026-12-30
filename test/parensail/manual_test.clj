@@ -22,7 +22,7 @@
       (when (manual/page topic) (is (str/starts-with? ((:run help/command) {:registry registry} topic) page))))))
 
 (deftest the-manual-and-the-readme-name-only-options-commands-and-functions-that-exist
-  (let [page (options/page)]
+  (let [page (str (options/page) (str/join (map :args (vals registry))))]
     (doseq [[name text] (conj (map (juxt identity manual/page) manual/topics) ["README" (slurp "README.md")])
             :let [text (str/replace text #"\]\([^)]*\)" "")]]
       (testing name

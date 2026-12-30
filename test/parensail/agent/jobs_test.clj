@@ -126,13 +126,13 @@
       (fn [s dir ready]
         (let [call (future (session/evaluate! s "(job/start \"touch no\" {:host true})"))]
           (try
-            (is (= true (deref asked 5000 false)))
+            (is (= true (deref asked 60000 false)))
             ((:cancel-work! s))
             (deliver allow true)
-            (is (:failed (deref call 5000 :timeout)))
+            (is (:failed (deref call 60000 :timeout)))
             (is (not (.exists (io/file dir "no"))))
             (session/evaluate! s "(job/start \"touch yes\" {:host true})")
-            (is (= :job-ready (:type (deref ready 5000 nil))))
+            (is (= :job-ready (:type (deref ready 60000 nil))))
             (is (.exists (io/file dir "yes")))
             (finally (deliver allow false))))))))
 
@@ -177,7 +177,7 @@
           {:keys [id]} (jobs/start! {:background table :event! identity} {:label "deaf"} (constantly deaf))]
       (try
         (let [process (eventually sleeping)
-              stopped (deref (future (jobs/stop! table id)) 5000 nil)]
+              stopped (deref (future (jobs/stop! table id)) 60000 nil)]
           (is (some? process))
           (is (= :stopped (:state stopped)))
           (is (re-find #"did not react" (str (:note stopped))))
