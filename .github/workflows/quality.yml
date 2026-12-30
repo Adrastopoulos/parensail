@@ -33,6 +33,7 @@ jobs:
         run: |
           sh -n bin/parensail
           sh -n bin/test
+          sh -n bin/check
           sh -n install.sh
           sh -n bin/build
           sh -n bin/model
