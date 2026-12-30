@@ -27,7 +27,10 @@
 
 (defn- mark [task state] (assoc task :state state :at (now)))
 
-(defn newest-first [tasks] (sort-by (juxt :at :id) #(compare %2 %1) tasks))
+(defn- newest-first [tasks] (sort-by (juxt :at :id) #(compare %2 %1) tasks))
+
+;; Two messages can come in the same millisecond, and the clock can be set back.
+(defn- by-arrival [tasks] (sort-by (juxt #(:number % 0) :at :id) tasks))
 
 ;; The inbox of one chat
 
@@ -72,9 +75,9 @@
 (defn waiting
   "The IDs of the messages that no turn has started on, oldest first."
   [inbox]
-  (map :id (filter #(= "TASK_STATE_SUBMITTED" (:state %)) (reverse (newest-first (vals (:tasks @inbox)))))))
+  (map :id (filter #(= "TASK_STATE_SUBMITTED" (:state %)) (by-arrival (vals (:tasks @inbox))))))
 
-(defn all "Every message that is still kept, oldest first." [inbox] (reverse (newest-first (vals (:tasks @inbox)))))
+(defn all "Every message that is still kept, oldest first." [inbox] (by-arrival (vals (:tasks @inbox))))
 
 (defn task [inbox id] (get-in @inbox [:tasks id]))
 
@@ -165,7 +168,8 @@
 (defn- add-new! [inbox caller {:keys [kind chain]} message]
   (let [lowered? (and (not= "know" kind) (contains? (:know (attention inbox)) caller))
         note? (or lowered? (= "know" kind))
-        task {:id (str (random-uuid)) :context (:context @inbox) :caller caller :chain chain :messages [message]}]
+        task {:id (str (random-uuid)) :context (:context @inbox) :caller caller :chain chain :messages [message]
+              :number (inc (transduce (map #(:number % 0)) max 0 (vals (:tasks @inbox))))}]
     (when (if note?
             (<= unread-limit (count (unread inbox)))
             (<= open-limit (count (remove (comp ended :state) (vals (:tasks @inbox))))))
