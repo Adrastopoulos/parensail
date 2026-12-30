@@ -19,7 +19,7 @@
 
 (deftest missing-and-empty
   (let [t (changes/tracker)]
-    (doseq [p [nil 1 "" "/absolute" "a/../b" "./a" "a\u0000" "a\nb"]]
+    (doseq [p [nil 1 "" "/absolute" "a/../b" ".." "../" "../a/../b" "./a" "a\u0000" "a\nb"]]
       (is (thrown? clojure.lang.ExceptionInfo (changes/record! t p nil ""))))
     (is (thrown? clojure.lang.ExceptionInfo (changes/report t "untracked")))
     (changes/record! t "a" nil "")
