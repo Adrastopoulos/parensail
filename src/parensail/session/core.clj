@@ -1062,7 +1062,7 @@
                                    (web/page-reader
                                     (fn [action]
                                       (activity/during meter :approval
-                                                       #(true? (approve (assoc action :operator? true)))))))
+                                                       #(or (= :full (:mode @policy)) (true? (approve (assoc action :operator? true))))))))
                      :search? (contains? operations "web/search")
                      :typed (or (:typed kept) (atom []))
                      :sources (:sources guidance) :skills (:skills guidance) :due-rules (rules/watcher (:rules guidance))

@@ -36,7 +36,7 @@ The namespaces follow the responsibility:
 ## Guardrails
 
 - The core treats the live image and the worker as untrusted. Check the shape and the size of each message. Never evaluate it, and never read it as Clojure forms. Use JSON or EDN.
-- After a live change, an operation that widens access or shows other data needs a key of the person. Decide this in `server`, not in the interface.
+- After a live change, an operation that widens access or shows other data needs a key of the person, except with full access. Decide this in `server`, not in the interface.
 - A live change runs first in a separate process. If a turn with it fails, the last definitions that completed a turn return.
 - `(reload)` loads a new release into the running process. Keep state in passed values or in `defonce`, and read the shape that the previous release left.
 - Save before you act or answer. Saved chats are append-only, and a reader accepts an incomplete last record.

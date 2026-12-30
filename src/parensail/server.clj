@@ -164,11 +164,14 @@
 
 ;; Consent
 
+(defn- full-access? [{:keys [current]}] (= :full (:mode @(:policy @current))))
+
 (defn- confirm!
-  "Released code relays what the person typed. Changed code might not, so ask."
+  "Released code relays what the person typed. Changed code might not, so ask. With full
+  access there is nothing left that it could gain."
   ([server text] (confirm! server text nil))
-  ([{:keys [image glass confirmed]} text once]
-   (when (and (image/modified? image) (not (contains? @confirmed once)))
+  ([{:keys [image glass confirmed] :as server} text once]
+   (when (and (image/modified? image) (not (contains? @confirmed once)) (not (full-access? server)))
      (when-not (true? (glass/ask! glass {:widen text}))
        (throw (ex-info "Declined." {})))
      (when once (swap! confirmed conj once)))))
@@ -176,7 +179,7 @@
 (defn- controls
   "The functions that the interface offers to the REPL. A new image, or a change to
   the running one, can have others."
-  [{:keys [peer glass current offered again]}]
+  [{:keys [peer glass current offered again] :as server}]
   (or @offered
       (when-let [{:keys [link]} @peer]
         (reset! offered
@@ -188,11 +191,10 @@
                           (link/call! (or (:link @peer) (throw (ex-info "The interface is restarting. Try again." {})))
                                       :control name args))
                   :ask! (fn [request]
-                          (when (and (= "agent" session/*lane*) (permissions/unattended? (:policy @current)))
-                            (throw (ex-info "Not run: this needs the user, who is away. Continue other work and report it." {})))
-                          ;; An update takes only what is installed, which full access can change anyway.
-                          (or (and (= "(reload)" (:control request)) (= :full (:mode @(:policy @current))))
-                              (glass/ask! glass request)))})))))
+                          (or (full-access? server)
+                              (if (and (= "agent" session/*lane*) (permissions/unattended? (:policy @current)))
+                                (throw (ex-info "Not run: this needs the user, who is away. Continue other work and report it." {}))
+                                (glass/ask! glass request))))})))))
 
 (defn- model-window [{:keys [windows]} settings]
   #(or (config/context-window settings %) (get @windows %)))
@@ -616,7 +618,7 @@
                 (reset! (:offered base) nil)
                 (show-status! glass status))
    :on-fatal (fn [message] (deliver finished {:fatal message}))
-   :confirm-continue! (fn [n] (true? (glass/ask! glass {:continue n})))})
+   :confirm-continue! (fn [n] (or (full-access? base) (true? (glass/ask! glass {:continue n}))))})
 
 (defn- take-over!
   "Gives everything that runs to the code that is loaded now. Changes nothing
