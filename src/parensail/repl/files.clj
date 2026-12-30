@@ -6,7 +6,7 @@
             [parensail.ui.mention :as mention]
             [parensail.repl.changes :as review])
   (:import [java.nio.file Files LinkOption OpenOption Path StandardCopyOption]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file.attribute FileAttribute PosixFilePermissions]))
 
 (def ^:dynamic *changed!* nil)
 (def ^:dynamic *image!* "Sends the bytes of a stream to the host as an image." nil)
@@ -117,15 +117,19 @@
                :removed (reduce + (map (fn [[i x]] (- x i)) ranges))
                :added (reduce + (map (fn [[_ _ j y]] (- y j)) ranges)))))))
 
+(def ^:private new-file-attrs
+  ;; Files for temporary use are only for their owner. With these, the umask decides.
+  (into-array FileAttribute [(PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-rw-rw-"))]))
+
 (defn- commit! [^Path file original ^String updated replacements]
   (let [path (str (.relativize workspace file))]
     (if (= original updated)
       {:path path :changed false}
       (let [parent (.getParent file)
             mode (when original (Files/getPosixFilePermissions file no-links))
-            attrs (make-array FileAttribute 0)]
-        (Files/createDirectories parent attrs)
-        (let [tmp (Files/createTempFile parent ".parensail-" ".tmp" attrs)]
+            no-attrs (make-array FileAttribute 0)]
+        (Files/createDirectories parent no-attrs)
+        (let [tmp (Files/createTempFile parent ".parensail-" ".tmp" (if mode no-attrs new-file-attrs))]
           (try
             (Files/writeString tmp updated (make-array OpenOption 0))
             (when mode (Files/setPosixFilePermissions tmp mode))
