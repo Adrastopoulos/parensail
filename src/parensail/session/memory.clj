@@ -81,11 +81,10 @@
   (when-not (every? #(and (string? %) (not (str/blank? %)) (<= (count %) 1000)) sources)
     (fail! "Give each source as a path, URL or short quote.")))
 
-(defn- save-outside! [{:keys [given]} scope {:keys [save correct]} {:keys [always] :as fact} replaces]
+(defn- save-outside! [scope {:keys [save correct]} {:keys [always] :as fact} replaces]
   (when always (fail! "Only a fact in \"project\" or \"global\" can be given always."))
   (let [fact (select-keys fact [:text :sources])
         id (if replaces (correct replaces fact) (save fact))]
-    (when id (swap! given assoc id (files/line (assoc fact :id id))))
     (cond-> {:saved true :scope scope}
       id (assoc :id id)
       (not id) (assoc :note "The store gave no ID. It can take a while until memory/find shows the fact."))))
@@ -101,7 +100,7 @@
     (when (and replaces scope (not= from (when (contains? stores scope) scope)))
       (fail! "A fact cannot move to another store. Save it there, and then forget this one."))
     (if-let [target (or from (when (contains? stores scope) scope))]
-      (save-outside! memory target (stores target) fact old)
+      (save-outside! target (stores target) fact old)
       (if replaces (correct replaces fact) (save fact)))))
 
 (defn forget!
@@ -133,7 +132,14 @@
                               (when (seq stores)
                                 (str " :scope " (str/join " or " (map pr-str (keys stores)))
                                      " sends the fact to that store, where others can read it. Use it only if the user wants that.")))
-                  :invoke (fn ([text] (save! memory session-id text {})) ([text options] (save! memory session-id text options)))}
+                  :invoke (fn remember!
+                            ([text] (remember! text {}))
+                            ([text options]
+                             (let [{:keys [saved id] :as result} (save! memory session-id text options)]
+                               ;; The chat already knows a fact it saved itself.
+                               (when (and saved id)
+                                 (swap! (:given memory) assoc id (files/line {:id id :text (str/trim text)})))
+                               result)))}
    "memory/forget" {:usage "(memory/forget id) removes a fact that is wrong or no longer needed"
                     :invoke (fn [id]
                               (let [result (forget! memory id)]
