@@ -14,24 +14,19 @@
   (str/join ", " (concat (when web ["the web"]) (map #(str "MCP " %) mcp) (when code ["code navigation"]) (when host ["host commands"]))))
 
 (defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments agent write? add-dir same-project? model
-                         read-session save-definitions login widen control continue push remote url rewrite? changes hook] :as action}]
+                         read-session save-definitions login widen control continue url] :as action}]
   (cond
     cell (str "Evaluate in workspace:\n" cell)
     widen (str widen "\nParensail's live code was changed in this session, so confirm that you asked for this.")
     control (str "Run " control "?\nCode in the REPL calls this. A call that you type as a line of its own runs without this question.")
     continue (str "Changed live code has sent " continue " model requests since your last key. Continue?")
     login (str "Sign in to " login " in your browser?\nThe agent can then use its tools with your account, within your other permissions.\n" url)
-    push (str (if rewrite? "Rewrite" "Push to") " branch " (pr-str push) " on " remote " (" url ")"
-              (when rewrite? ". Commits that are only on the remote are removed from the branch.")
-              (when changes (str "\n" changes)))
-    hook (str "Run the " hook " hook of this project outside the sandbox?\n"
-              "It can run any command that the project's files name, with your account.")
     read-session (str "Share text from saved conversation " read-session " with this agent and its model?\n"
                       "Read only · " (pr-str (:selection action)))
     save-definitions (str "Keep these changes to Parensail for all later sessions?\n" save-definitions)
     outside-sandbox (str "Run on host: " (command-line/text outside-sandbox)
                          (when cwd (str "\nIn " (pr-str (str cwd))))
-                         (when (= ["git" "commit"] (take 2 outside-sandbox))
+                         (when (#{["git" "commit"] ["git" "push"]} (take 2 outside-sandbox))
                            "\nIts hooks can run any command that the project's files name, with your account.")
                          (when language-server
                            (str "\nThe " language-server " server runs this project's build with your account and network access."
