@@ -8,7 +8,6 @@ cd "$(dirname "$0")"
 root=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
 bin=$HOME/.local/bin
 app=$root/app
-link=$bin/parensail
 
 case $(uname -s) in
     Darwin) platform=macos ;;
@@ -28,10 +27,12 @@ if ! command -v clojure >/dev/null 2>&1; then
     echo 'Install the Clojure CLI first: https://clojure.org/guides/install_clojure' >&2
     exit 1
 fi
-if { [ -e "$link" ] || [ -L "$link" ]; } && [ "$(readlink "$link" || :)" != "$app/bin/parensail" ]; then
-    echo "Refusing to replace $link" >&2
-    exit 1
-fi
+for name in parensail parensail-desktop; do
+    if { [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; } && [ "$(readlink "$bin/$name" || :)" != "$app/bin/$name" ]; then
+        echo "Refusing to replace $bin/$name" >&2
+        exit 1
+    fi
+done
 if { [ -e "$app" ] || [ -L "$app" ]; } && [ ! -f "$app/.parensail-install" ]; then
     echo "Refusing to replace $app" >&2
     exit 1
@@ -63,5 +64,7 @@ ln -s "versions/$(basename "$version")" "$version.link"
 # Neither system has the option of the other for "replace the link itself".
 mv -fh "$version.link" "$app" 2>/dev/null || mv -fT "$version.link" "$app"
 rm -rf -- "$version.replaced"
-if [ ! -L "$link" ]; then ln -s "$app/bin/parensail" "$link"; fi
-printf 'Installed %s\n' "$link"
+for name in parensail parensail-desktop; do
+    if [ ! -L "$bin/$name" ]; then ln -s "$app/bin/$name" "$bin/$name"; fi
+    printf 'Installed %s\n' "$bin/$name"
+done

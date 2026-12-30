@@ -26,6 +26,10 @@ if [ ! -f "$target/deps.edn" ]; then cp "$source/deps.edn" "$target/"; fi
 mkdir -p "$libraries"
 cd "$target"
 printf '"-Duser.home=%s"\n' "$libraries" > clojure.jvm
+# Keep the window and its native libraries off the class path of every chat.
+mkdir desktop
+cp "$source/desktop/deps.edn" desktop/
+(cd desktop && CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @../clojure.jvm" clojure -Srepro -Spath > classpath)
 CLJ_JVM_OPTS="${CLJ_JVM_OPTS:-} @clojure.jvm" clojure -Srepro -J-XX:+UseSerialGC -J-XX:TieredStopAtLevel=1 \
     -J-Dclojure.compile.path=classes "-J-Dparensail.clojure=$(dirname "$(dirname "$(realpath "$(command -v clojure)")")")" \
     -M:compile "$source/build.clj" "$source" "${2:+here}"

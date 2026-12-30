@@ -32,6 +32,7 @@ jobs:
       - name: Check shell syntax
         run: |
           sh -n bin/parensail
+          sh -n bin/parensail-desktop
           sh -n bin/test
           sh -n bin/check
           sh -n bin/release

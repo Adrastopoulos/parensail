@@ -36,7 +36,7 @@
         {:keys [exit out]} (git "rev-parse" "--verify" "HEAD")]
     (when (zero? exit)
       (str (str/trim out)
-           (when-not (str/blank? (:out (git "status" "--porcelain" "--untracked-files=all" "--" "deps.edn" "src" "bin" "build.clj" "install.sh")))
+           (when-not (str/blank? (:out (git "status" "--porcelain" "--untracked-files=all" "--" "deps.edn" "src" "desktop" "bin" "build.clj" "install.sh")))
              "-dirty")))))
 
 (defn- package! [checkout]
@@ -55,8 +55,9 @@
 
 (defn- copy-programs! [checkout]
   (.mkdirs (io/file "bin"))
-  (io/copy (io/file checkout "bin" "parensail") (io/file "bin" "parensail"))
-  (.setExecutable (io/file "bin" "parensail") true false)
+  (doseq [name ["parensail" "parensail-desktop"]]
+    (io/copy (io/file checkout "bin" name) (io/file "bin" name))
+    (.setExecutable (io/file "bin" name) true false))
   ;; The person can need these files before the application can start.
   (doseq [^File file (file-seq (io/file "src" "parensail" "platform")) :when (and (.isFile file) (not (str/ends-with? (str file) ".clj"))
                                                                                        (not= "platform" (.getName (.getParentFile file))))
@@ -64,18 +65,30 @@
     (io/make-parents target)
     (io/copy file target)))
 
-(defn- java-arguments
-  "In an installation that is complete, all paths are relative to it."
-  [here?]
+(defn- classpath
+  "In a complete installation the libraries move with the program."
+  [here? jar paths]
   (let [root (str (System/getProperty "user.dir") "/")
-        libraries (for [path (str/split (System/getProperty "java.class.path") #":") :when (str/ends-with? path ".jar")]
-                    (cond-> path (not here?) (str/replace-first root "")))]
-    (assert (every? #(= here? (.isAbsolute (io/file %))) libraries))
-    (concat (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run :jvm-opts])
-            (if here?
-              [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"]
-              ["-Dparensail.deps=deps"])
-            ["-cp" (str/join ":" (cons "parensail.jar" libraries)) "clojure.main"])))
+        libraries (for [path (str/split paths #":") :when (str/ends-with? path ".jar")]
+                    (if here? path
+                        (do (assert (str/starts-with? path root))
+                            (subs path (count root)))))]
+    (str/join ":" (cons jar libraries))))
+
+(defn- java-arguments [here?]
+  (concat (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run :jvm-opts])
+          (if here?
+            [(str "-Dparensail.clojure=" (System/getProperty "parensail.clojure")) "-Dparensail.deps=../../deps"]
+            ["-Dparensail.deps=deps"])
+          ["-cp" (classpath here? "parensail.jar" (System/getProperty "java.class.path")) "clojure.main"]))
+
+(defn- desktop! [checkout here?]
+  (let [opts (get-in (edn/read-string (slurp "desktop/deps.edn")) [:aliases :run :jvm-opts])
+        paths (classpath here? "desktop.jar" (str/trim (slurp "desktop/classpath")))]
+    (tool! "jar" "--create" "--file" "desktop.jar"
+           "-C" (str (io/file checkout "desktop/src")) "." "-C" (str (io/file checkout "desktop/resources")) ".")
+    (spit "desktop.args" (str/join "\n" (map pr-str (concat opts ["-cp" paths "clojure.main"]))))
+    (delete! "desktop")))
 
 (defn- runtime!
   "The REPL is open to any code, so it gets all of Java SE. The other modules are
@@ -122,6 +135,7 @@
       arguments (java-arguments here?)
       java (if here? (System/getProperty "java.home") (runtime!))]
   (package! checkout)
+  (desktop! checkout here?)
   (copy-programs! checkout)
   (try! checkout java arguments)
   (spit "launch.args" (str/join "\n" (map pr-str (concat arguments (get-in (edn/read-string (slurp "deps.edn")) [:aliases :run :main-opts])))))

@@ -22,6 +22,10 @@ fi
 cd "$home/a project"
 parensail=$home/.local/bin/parensail
 person "$parensail" --version
+person "$home/.local/bin/parensail-desktop" --help
+# The display is optional. Check the installed client without opening a window.
+app=$home/.local/share/parensail/app
+(cd "$app" && person runtime/bin/java @desktop.args -e '(require (quote parensail.desktop.client)) (assert (clojure.java.io/resource "parensail/desktop.css")) (Class/forName "javafx.stage.Window" false (clojure.lang.RT/baseLoader))')
 
 if ! person "$parensail" eval 1 > "$home/said" 2>&1; then
     # The first start on Linux says what the sandbox needs, in one command.

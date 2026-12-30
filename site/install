@@ -4,8 +4,8 @@
 #     curl -fsSL parensail.org/install | sh
 #
 # It downloads the newest release from GitHub, compares its checksum, and puts it in
-# ~/.local/share/parensail with a link in ~/.local/bin. It needs no administrator
-# and changes no other file. Open chats go on with their version.
+# ~/.local/share/parensail with links for the terminal and desktop in ~/.local/bin.
+# It needs no administrator. Open chats go on with their version.
 set -eu
 
 fail() {
@@ -13,8 +13,10 @@ fail() {
     exit 1
 }
 
-link_command() {
-    if [ ! -L "$command" ]; then ln -s "$app/bin/parensail" "$command"; fi
+link_commands() {
+    for name in parensail parensail-desktop; do
+        if [ -x "$app/bin/$name" ] && [ ! -L "$bin/$name" ]; then ln -s "$app/bin/$name" "$bin/$name"; fi
+    done
 }
 
 # The shell reads this script while it arrives. In a function, nothing runs before
@@ -23,7 +25,7 @@ main() {
     releases=${PARENSAIL_RELEASES:-https://github.com/gabeql/parensail/releases/latest/download}
     root=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail
     app=$root/app
-    command=$HOME/.local/bin/parensail
+    bin=$HOME/.local/bin
 
     case "$(uname -s) $(uname -m)" in
         'Darwin arm64') archive=parensail-macos-arm64.tar.gz ;;
@@ -31,14 +33,16 @@ main() {
         'Linux aarch64') archive=parensail-linux-arm64.tar.gz ;;
         *) fail "It runs on Macs with Apple silicon and on Linux with x86-64 or ARM64, not on $(uname -s) $(uname -m)." ;;
     esac
-    if { [ -e "$command" ] || [ -L "$command" ]; } && [ "$(readlink "$command" || :)" != "$app/bin/parensail" ]; then
-        fail "Another program is at $command."
-    fi
+    for name in parensail parensail-desktop; do
+        if { [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; } && [ "$(readlink "$bin/$name" || :)" != "$app/bin/$name" ]; then
+            fail "Another program is at $bin/$name."
+        fi
+    done
     if { [ -e "$app" ] || [ -L "$app" ]; } && [ ! -f "$app/.parensail-install" ]; then
         fail "Something else is at $app."
     fi
 
-    mkdir -p "$root/versions" "$HOME/.local/bin"
+    mkdir -p "$root/versions" "$bin"
     new=$(mktemp -d "$root/versions/release.XXXXXX")
     trap 'if [ ! "$new" -ef "$app" ]; then rm -rf -- "$new"; fi' EXIT
     trap 'exit 1' HUP INT TERM
@@ -51,12 +55,12 @@ main() {
     checksum=$(awk -v name="$archive" '$2 == name {print $1}' "$new/SHA256SUMS")
     if [ -z "$checksum" ]; then fail "The newest release has no $archive."; fi
     if [ "$checksum" = "$(cat "$app/.checksum" 2>/dev/null || :)" ]; then
-        link_command
+        link_commands
         echo 'You have the newest Parensail already.'
         exit 0
     fi
 
-    echo 'Downloading Parensail (about 80 MB)'
+    echo 'Downloading Parensail'
     curl -fL --progress-bar "$releases/$archive" -o "$new/$archive" || fail 'The download stopped. Run the same line again.'
     actual=$( (sha256sum "$new/$archive" 2>/dev/null || shasum -a 256 "$new/$archive") | awk '{print $1}')
     if [ "$actual" != "$checksum" ]; then fail 'The download does not have the checksum of the release. Run the same line again.'; fi
@@ -71,9 +75,10 @@ main() {
     # macOS and Linux have different options for "replace the link itself".
     mv -fh "$new.link" "$app" 2>/dev/null || mv -fT "$new.link" "$app"
     rm -rf -- "$new.replaced"
-    link_command
+    link_commands
 
     printf 'Installed %s.\n\n' "$version"
+    if [ -x "$app/bin/parensail-desktop" ]; then echo 'Open the desktop window with: parensail-desktop'; fi
     case :$PATH: in
         *:"$HOME/.local/bin":*) echo 'Open a project directory and run: parensail' ;;
         *)
