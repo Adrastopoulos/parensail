@@ -754,7 +754,7 @@
     {:id id :model model :effort (or effort "default") :mode (:mode @policy) :saved? (boolean store)
      :workspace (:workspace settings)
      :resume (cond (not store) "History disabled"
-                   (:global-resume? settings) "Use (resume \"id\") or --resume ID from any directory. (cd \"dir\") keeps this chat, not bindings or grants."
+                   (:global-resume? settings) "Use (resume \"id\") or `parensail resume ID` from any directory. (cd \"dir\") keeps this chat, not bindings or grants."
                    :else "This client loads sessions in their original directory.")}))
 
 (defn reloadable? [{:keys [settings state store]}]
@@ -1067,7 +1067,7 @@
             ;; An older release started it.
             (lost! session process)))
         (when (and connection (str/blank? (:model @state)))
-          (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. Use --models to list IDs." {})))
+          (throw (ex-info "Choose --model ID or PARENSAIL_MODEL. `parensail models` lists the IDs." {})))
         (when (or branch previous) (checkpoint! session {}))
         (when (and agents? (nil? previous))
           ;; First, so that work which goes on is not reported as left.

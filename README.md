@@ -33,18 +33,18 @@ parensail
 
 The first start asks for a model service and a model. What it finds on your computer comes first: a key in `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, or Ollama or LM Studio while they run. You can also type a key, sign in to OpenRouter with your browser, or give any other address that speaks the API of OpenAI or Anthropic.
 
-`(setup)` in a chat adds another service, changes the model, signs in again or removes a service. Before a chat, `parensail --setup` does the same. The answers are in `~/.config/parensail/config.edn`, which you can also edit yourself. `(setup)` keeps your comments and all other entries.
+`(setup)` in a chat adds another service, changes the model, signs in again or removes a service. Before a chat, `parensail setup` does the same. The answers are in `~/.config/parensail/config.edn`, which you can also edit yourself. `(setup)` keeps your comments and all other entries.
 
-`parensail --help` explains every option and setting.
+`parensail --help` lists the commands and options, and `parensail help` the pages of the manual.
 
 ## The sandbox
 
 You can try it without a model:
 
 ```console
-$ parensail --eval '(reduce + (map :n [{:item "sail" :n 3} {:item "rope" :n 5}]))'
+$ parensail eval '(reduce + (map :n [{:item "sail" :n 3} {:item "rope" :n 5}]))'
 8
-$ parensail --eval '(spit "/tmp/outside.txt" "x")'
+$ parensail eval '(spit "/tmp/outside.txt" "x")'
 parensail: Execution error (FileNotFoundException) at java.io.FileOutputStream/open0 (FileOutputStream.java:-2).
 /tmp/outside.txt (Operation not permitted)
 ```

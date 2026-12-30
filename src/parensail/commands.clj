@@ -69,7 +69,12 @@
   ([registry topic]
    (if-let [command (registry topic)]
      (str (usage command) "  " (:help command))
-     (throw (ex-info (str "No function of the application is named " topic ". (help) lists them.") {})))))
+     (throw (ex-info (str "There is no page and no function " (pr-str topic) ". (help) lists them.") {})))))
+
+(defn page?
+  "Whether help is a page of the manual, in Markdown."
+  [text]
+  (str/starts-with? text "# "))
 
 (defn run! [{:keys [registry] :as context} name args]
   (let [{:keys [run] :as command} (or (registry name) (throw (ex-info (str "Unknown function: " name) {})))]
