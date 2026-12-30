@@ -50,6 +50,7 @@
      {:group "Display" :in screen :spec [nil "--trace MODE" "Show each cell quiet, compact or full" :validate (any-of "quiet" "compact" "full")]}
      {:group "Display" :in sandbox :spec [nil "--verbose" "Show cells and results, in scripts on the standard error"]}
      {:group "Display" :in #{"chats"} :spec [nil "--saved" "List the saved chats of all directories instead"]}
+     {:group "Display" :in #{"status"} :spec [nil "--brief" "Leave out all text of the chats, and their titles and directories"]}
      {:group "Program" :in (into sandbox ["setup" "models" "chats"]) :spec [nil "--config FILE" "Read the settings from FILE"]}
      {:group "Program" :in talk :spec [nil "--clean" "Ignore saved live changes"]}
      {:group "Program" :in (into #{""} (map :name) commands) :main? true :spec ["-h" "--help" "Show the help, also of a command"]}
