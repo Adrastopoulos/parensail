@@ -50,7 +50,9 @@
    :clojure {:name "Clojure" :command ["clojure-lsp"] :extensions ["clj" "cljs" "cljc" "bb"]
              :root-files ["deps.edn" "project.clj" "shadow-cljs.edn" "bb.edn"] :watch ["edn"] :source-paths? true :open-changes? true
              ;; Otherwise it unpacks the sources of the JDK into its scratch directory.
-             :options {:java nil}}})
+             :options {:java nil}
+             ;; It finds nothing at all if it cannot write its cache into this directory.
+             :own-copy {:folder ".clj-kondo" :except ".cache" :option :kondo-config-dir}}})
 
 (def ^:private language-ids
   {"tsx" "typescriptreact" "js" "javascript" "mjs" "javascript" "cjs" "javascript" "jsx" "javascriptreact"})
@@ -77,7 +79,7 @@
                 extensions (update :extensions (partial mapv #(str/replace % #"^\." "")))
                 ;; These describe one program, not the language.
                 (and default command (not= (program-name command) (program-name (:command default))))
-                (dissoc :ready-message :ready-method :settings :reports-status? :symbol-limit :settle :checks-on-save :options)))))
+                (dissoc :ready-message :ready-method :settings :reports-status? :symbol-limit :settle :checks-on-save :options :own-copy)))))
    defaults configured))
 
 (defn open
@@ -256,8 +258,24 @@
       ;; so end only the server itself.
       (do (lsp/say-goodbye! connection) (.destroyForcibly proc)))))
 
-(defn- launch-in-sandbox! [{:keys [paths home]} base root argv real]
-  (let [scratch (process/scratch!)]
+(def ^:private with-copy
+  "Copies a directory of the project before the server starts. This runs in the sandbox,
+  so a link in the project leads to nothing that the server could not read anyway."
+  "from=$1 except=$2 to=$3; shift 3; mkdir -p \"$to\"
+   for file in \"$from\"/* \"$from\"/.[!.]*; do
+       case $file in \"$from/$except\") ;; *) if [ -e \"$file\" ]; then cp -R \"$file\" \"$to/\"; fi ;; esac
+   done 2> /dev/null
+   exec \"$@\"")
+
+(defn- own-copy
+  "The directory of the project that this server needs as its own, if there is one."
+  [{{:keys [folder] :as copy} :own-copy} root]
+  (when (and copy (.isDirectory (io/file root folder))) copy))
+
+(defn- launch-in-sandbox! [{:keys [paths home]} language base root argv real]
+  (let [scratch (process/scratch!)
+        {:keys [folder except]} (own-copy language root)
+        argv (cond->> argv folder (into ["/bin/sh" "-c" with-copy "sh" folder except (str (io/file scratch folder))]))]
     (try
       (home/link! home scratch)
       (let [builder (sandbox/project-command base {:read-only? true :read-paths (conj @paths real) :home home :cwd root}
@@ -270,10 +288,11 @@
       (catch Exception e (process/clean! scratch) (throw e)))))
 
 (defn- options-for
-  [{:keys [source-paths? options] :as language} root files]
+  [{:keys [source-paths? options] :as language} root files scratch]
   ;; Without a complete set of libraries, which the sandbox often lacks,
   ;; clojure-lsp does not know where the project's own sources are.
   (cond-> options
+    (and scratch (own-copy language root)) (assoc (:option (own-copy language root)) (str (io/file scratch (:folder (own-copy language root)))))
     source-paths? (assoc :source-paths (->> (filter #(source? language %) files)
                                             (map #(first (str/split (subs % (inc (count root))) #"/")))
                                             distinct sort vec))))
@@ -301,7 +320,7 @@
       (swap! approved conj [argv root]))
     (let [{:keys [process scratch]} (try (if host
                                            {:process (program/converse! (host/command root argv))}
-                                           (launch-in-sandbox! service base root argv real))
+                                           (launch-in-sandbox! service language base root argv real))
                                          (catch IOException e (fail "Unable to start " found ": " (ex-message e))))]
       {:language language :base base :root root :scratch scratch :paths @(:paths service)
        :known (atom files) :documents (atom {}) :use (atom {:users 1 :at (System/nanoTime)})
@@ -309,7 +328,7 @@
                                          :ready-method (:ready-method language) :settings (:settings language)
                                          :parent (when host (.pid (ProcessHandle/current)))
                                          :checks-on-save (:checks-on-save language)
-                                         :options (options-for language root (keys files))})})))
+                                         :options (options-for language root (keys files) scratch)})})))
 
 (defn- running!
   "The server of a key, with one more user, if it is still of use."
@@ -490,15 +509,14 @@
 (defn- source-lines [text] (str/split text #"\r\n|\n|\r" -1))
 
 (defn- columns
-  "Where a name starts on a line. Whole names come before parts of longer ones."
+  "Where a name starts on a line. A part of a longer name is another name."
   [language ^String line ^String wanted]
   (let [part? (if (= "Clojure" (:name language)) #"[\p{L}\p{N}_$!?*+<>='-]" #"[\p{L}\p{N}_$]")
         at? (fn [i] (and (< -1 i (count line)) (re-matches part? (str (.charAt line i)))))
-        all (take-while nat-int? (rest (iterate #(.indexOf line wanted (int (inc %))) -1)))
-        whole (remove (fn [i] (let [end (+ i (count wanted))]
-                                (or (and (at? i) (at? (dec i))) (and (at? (dec end)) (at? end)))))
-                      all)]
-    (if (seq whole) whole all)))
+        all (take-while nat-int? (rest (iterate #(.indexOf line wanted (int (inc %))) -1)))]
+    (remove (fn [i] (let [end (+ i (count wanted))]
+                      (or (and (at? i) (at? (dec i))) (and (at? (dec end)) (at? end)))))
+            all)))
 
 (defn- position
   "The place of a name in the units of the server. Of a.b, the name is b."
@@ -509,8 +527,9 @@
         content (get lines (dec line))
         column (when content (nth (columns language content wanted) (dec occurrence) nil))]
     (when-not column
-      (let [others (take 5 (keep-indexed (fn [i text] (when (str/includes? text wanted) (inc i))) lines))]
-        (fail (pr-str wanted) (when (> occurrence 1) (str " number " occurrence)) " is not on line " line " of " path "."
+      (let [others (take 5 (keep-indexed (fn [i text] (when (seq (columns language text wanted)) (inc i))) lines))]
+        (fail (pr-str wanted) (when (> occurrence 1) (str " number " occurrence)) " is not on line " line " of " path
+              (when (and content (str/includes? content wanted)) ", only inside a longer name") "."
               (when (seq others) (str " It is on " (str/join ", " others) ".")))))
     (let [last-part (count (re-find #"^.*(?:\.|/|::)(?=[^./:])" wanted))
           before (subs content 0 (+ column last-part))]
@@ -638,7 +657,8 @@
                           (let [text (str/trim (get lines (dec line) ""))]
                             (str line ": " (str/join (repeat depth "  ")) (subs text 0 (min 200 (count text))))))))
         items (vec (take 100 (drop (dec from) rows)))
-        items (subvec items 0 (count (take-while #(< % 12000) (reductions + (map #(+ 4 (count %)) items)))))
+        ;; Without a row, reductions has one number too many.
+        items (into [] (map second) (take-while #(< (first %) 12000) (map vector (reductions + (map #(+ 4 (count %)) items)) items)))
         next-row (+ from (count items))]
     (cond-> {:path (:path target) :total (count rows) :items items}
       (<= next-row (count rows)) (assoc :next (str "Add {:from " next-row "} as the last argument."))
