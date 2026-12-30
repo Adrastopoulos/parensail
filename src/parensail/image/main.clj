@@ -2,16 +2,14 @@
   "The live image: the agent loop, the commands and the terminal interface, in a
   process without credentials, network or files. Its functions are ordinary
   vars. The core sends new definitions, and the next call uses them."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [parensail.agent.loop :as agent]
             [parensail.ui.client :as client]
             [parensail.ui.console :as console]
+            [parensail.image.pulse :as pulse]
             [parensail.protocol.link :as link]
             [parensail.protocol.transfer :as transfer])
-  (:import [java.io OutputStream PrintStream]
-           [java.lang.management ManagementFactory ThreadMXBean]
-           [java.util.concurrent LinkedBlockingQueue]))
+  (:import [java.util.concurrent LinkedBlockingQueue]))
 
 (def ^:private value-limit 16000)
 
@@ -60,6 +58,12 @@
     (let [text (pr-str (load-string code))]
       (if (> (count text) value-limit) (str (subs text 0 value-limit) "\n[output truncated]") text))))
 
+(defn- ask!
+  "Calls the core for the turn, which has got further with the answer."
+  [link op & args]
+  (try (apply link/call! link op args)
+       (finally (pulse/stage!))))
+
 (defn- turn [link params messages prompt]
   ;; Both the transcript and each request begin with a system prompt that the core
   ;; does not have yet, before messages that it has.
@@ -69,48 +73,39 @@
         session (assoc params
                        :complete (fn [tool messages]
                                    (transfer/send! requested (vec messages))
-                                   (first (transfer/unpack [(link/call! link :complete tool)])))
-                       :evaluate (fn [code title & [wait]] (link/call! link :cell code title wait))
-                       :on-request (fn [facts] (link/call! link :on-request (select-keys facts [:start :told])))
-                       :compact (fn [] (link/call! link :compact))
+                                   (first (transfer/unpack [(ask! link :complete tool)])))
+                       :evaluate (fn [code title & [wait]] (ask! link :cell code title wait))
+                       :on-request (fn [facts] (ask! link :on-request (select-keys facts [:start :told])))
+                       :compact (fn [] (ask! link :compact))
                        :checkpoint! (fn [messages]
                                       (transfer/send! transcript (vec messages))
-                                      (link/call! link :checkpoint))
+                                      (ask! link :checkpoint))
                        :steer! (fn [] (console/steer!)))]
     (transfer/send! transcript (vec (agent/run session messages prompt)))
     true))
 
 (defn- boot [definitions]
   ;; Later definitions can use earlier ones.
-  (doseq [{:keys [name source]} definitions]
+  (doseq [[n {:keys [name source]}] (map-indexed vector definitions)]
+    (pulse/stage! (str "change " (inc n) " of " (count definitions) ", " name))
     (try (define! name source)
          (catch InterruptedException e (throw e))
          (catch Throwable e
            (throw (ex-info (str name ": " (or (ex-message (or (ex-cause e) e)) (str e))) {})))))
   true)
 
-(def ^:private spin-nanos 5000000000)
-
 (defn- start-keys!
-  "Handles keys in order. Returns a function that tells whether that still works."
+  "Handles keys in order, on a thread of their own. The editor may not be reading, and
+  keys must not hold up other messages."
   [^LinkedBlockingQueue keys]
-  (let [since (atom nil)
-        ^ThreadMXBean threads (ManagementFactory/getThreadMXBean)
-        thread (Thread. ^Runnable
-                #(while true
-                   ;; Wait first, then find the function: it can change meanwhile.
-                   (let [text (.take keys)]
-                     (reset! since (.getCurrentThreadCpuTime threads))
-                     (console/input! text)
-                     (reset! since nil)))
-                        "console-keys")]
-    (doto thread (.setDaemon true) .start)
-    (fn []
-      ;; An editor that is busy with a command makes this thread wait, which is
-      ;; fine, and so does a busy computer. A handler that computes for seconds is stuck.
-      (let [started @since]
-        (and (.isAlive thread)
-             (not (and started (> (- (.getThreadCpuTime threads (.threadId thread)) started) spin-nanos))))))))
+  (doto (Thread. ^Runnable
+         #(while true
+            ;; Wait first, then find the function: it can change meanwhile.
+            (let [text (.take keys)]
+              (try (pulse/work (fn [] (console/input! text)))
+                   (catch Throwable e (pulse/defect! e)))))
+                 "console-keys")
+    (.setDaemon true) .start))
 
 (defn- compile-error [^Throwable e]
   ;; The compiler wraps the cause with a position in the submitted text.
@@ -119,46 +114,37 @@
     (ex-info (str (or (ex-message cause) (.getSimpleName (class cause))) (when line (str " (line " line ")")))
              {})))
 
-(defn -main [& _]
-  (let [in System/in
-        out System/out
-        ended (promise)
-        connection (promise)
-        ;; The editor may not be reading. Keys must not hold up other messages.
-        keys (LinkedBlockingQueue.)
-        keys? (start-keys! keys)]
-    ;; Live code can print. Only the link may write to the pipe.
-    (System/setOut (PrintStream. (OutputStream/nullOutputStream)))
-    (alter-var-root #'*out* (constantly (io/writer (OutputStream/nullOutputStream))))
-    (deliver connection
-             (link/open in out
-                        {:on-close #(deliver ended [%])
-                         :updates client/updates
-                         :tells {:event (fn [event] (console/event! event))
-                                 :changed (fn [] (console/changed!))
-                                 :size (fn [size] (console/size! size))
-                                 :colors (fn [colors] (console/colors! colors))
-                                 :paused (fn [on?] (console/paused! on?))
-                                 :attach (fn [images] (swap! client/attachments merge images))
-                                 :input (fn [text] (.put keys text))}
-                         :calls {:boot boot
-                                 :start (fn [options] (console/start! options))
-                                 :controls (fn [] (console/usages))
-                                 :control (fn [name args] (console/control! name args))
-                                 :define (fn [name source]
-                                           (try (define! name source)
-                                                (console/redefined!)
-                                                true
-                                                (catch clojure.lang.Compiler$CompilerException e (throw (compile-error e)))))
-                                 :undefine (fn [name] (undefine! name) (console/redefined!) true)
-                                 :eval (fn [code]
-                                         (try (evaluate code)
-                                              (catch clojure.lang.Compiler$CompilerException e (throw (compile-error e)))
-                                              (catch clojure.lang.ExceptionInfo e (throw e))
-                                              (catch Exception e (throw (ex-info (str/trim (str e)) {})))))
-                                 :pulse (fn [] true)
-                                 :ping (fn [] (and (keys?) (console/alive?)))
-                                 :turn (fn [params prompt] (turn @connection params (client/messages) prompt))}}))
-    (reset! client/core @connection)
-    @ended
-    (System/exit 0)))
+(defn operations
+  "What the core can call and tell on this link."
+  [link]
+  (let [keys (LinkedBlockingQueue.)
+        work (fn [f] (fn [& args] (pulse/work #(apply f args))))]
+    (start-keys! keys)
+    (reset! client/core link)
+    {:updates client/updates
+     :tells {:event (fn [event] (console/event! event))
+             :changed (fn [] (console/changed!))
+             :size (fn [size] (console/size! size))
+             :colors (fn [colors] (console/colors! colors))
+             :paused (fn [on?] (console/paused! on?))
+             :attach (fn [images] (swap! client/attachments merge images))
+             :input (fn [text] (.put keys text))}
+     :calls {:boot (work boot)
+             :start (work (fn [options]
+                            (console/start! options)
+                            (pulse/stage! "interface open")
+                            (pulse/drawing! #(console/alive?))))
+             :controls (fn [] (console/usages))
+             :control (fn [name args] (console/control! name args))
+             :define (work (fn [name source]
+                             (try (define! name source)
+                                  (console/redefined!)
+                                  true
+                                  (catch clojure.lang.Compiler$CompilerException e (throw (compile-error e))))))
+             :undefine (work (fn [name] (undefine! name) (console/redefined!) true))
+             :eval (fn [code]
+                     (try (evaluate code)
+                          (catch clojure.lang.Compiler$CompilerException e (throw (compile-error e)))
+                          (catch clojure.lang.ExceptionInfo e (throw e))
+                          (catch Exception e (throw (ex-info (str/trim (str e)) {})))))
+             :turn (work (fn [params prompt] (turn link params (client/messages) prompt)))}}))

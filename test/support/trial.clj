@@ -63,7 +63,7 @@
   "The command of a worker or an image, outside the sandbox, which would not let
   its JVM write the cache."
   [caches {[java & more] :argv}]
-  (let [kind (cond (some #{"parensail.image.main"} more) "image" (some #{"parensail.repl.worker"} more) "worker")]
+  (let [kind (cond (some #{"parensail.image.start"} more) "image" (some #{"parensail.repl.worker"} more) "worker")]
     (if kind
       ;; Its standard output carries messages, so the JVM must not write there.
       (list* java "-Xlog:all=off:stdout" "-Xlog:all=error:stderr" (str "-XX:AOTCacheOutput=" (io/file caches (str kind ".aot"))) more)

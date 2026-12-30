@@ -8,6 +8,7 @@
             [parensail.commands :as commands]
             [parensail.agent.controls :as controls]
             [parensail.ui.editor :as editor]
+            [parensail.image.pulse :as pulse]
             [parensail.session.history :as history]
             [parensail.ui.interaction :as interaction]
             [parensail.ui.markdown :as markdown]
@@ -57,6 +58,8 @@
     (doseq [i (range start (count messages))
             :let [{:keys [role tool_calls skipped?] :as message} (nth messages i)]]
       (when (spoken? message) (restore-message! ui (inc i) message))
+      ;; A long chat takes its time, message by message.
+      (pulse/stage!)
       (when (and (= "assistant" role) (not skipped?))
         (doseq [cell (history/round-cells tool_calls (take-while #(= "tool" (:role %)) (subvec messages (inc i))))]
           (term/work! ui :step (views/step (update cell :title #(or % "REPL")))))))))
@@ -329,7 +332,8 @@
     (term/refresh! ui)))
 
 (defn alive?
-  "Draws one frame. Blocks while the editor is stuck, so the core can tell."
+  "Draws one frame. Blocks while the editor is stuck, and then no frame proves that the
+  interface works."
   []
   (changed!)
   true)
