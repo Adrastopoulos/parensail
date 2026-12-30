@@ -254,6 +254,15 @@
           (is (= [:open []] (peek seen)) (pr-str seen))
           (is (some (fn [[kind text]] (and (= :note kind) (re-find #"computed for 5 seconds" text))) seen) (pr-str seen)))))))
 
+(deftest a-change-that-breaks-on-an-event-is-refused-with-its-cause
+  (with-interface nil
+    (fn [live ^LinkedBlockingQueue events]
+      (image/start! live)
+      (is (= [:open []] (.take events)))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"ArithmeticException: Divide by zero"
+                            (image/redefine! live "parensail.ui.console/event!" "(defn event! [_] (/ 1 0))")))
+      (is (= [] (:definitions (image/status live)))))))
+
 (deftest saved-changes-that-wait-for-a-turn-can-be-taken-back-but-not-changed
   (let [name "parensail.live.kept/answer"]
     (with-interface [{:name name :source "(def answer 42)"}]
