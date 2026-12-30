@@ -37,10 +37,7 @@
 (defn- mcp-operations [{:keys [mcp approve clients attach-image!]}]
   (let [clients (mcp/attended clients approve)
         servers (vec (sort (map name (keys mcp))))
-        list-tools (fn [id refresh?]
-                     (let [server (server-id mcp id)]
-                       (mcp/catalog clients server refresh?
-                                    #(host/approve! approve {:mcp server :request :list-tools}))))]
+        list-tools (fn [id refresh?] (mcp/catalog clients (server-id mcp id) refresh?))]
     {"mcp/servers" {:usage (str "(mcp/servers) => " (pr-str servers))
                     :invoke (fn [] servers)}
      "mcp/tools" {:usage (str "(mcp/tools server) lists tools. (mcp/tools server \"tool_name\") returns the full description and input schema."
@@ -60,7 +57,6 @@
                              ;; A call that cannot succeed is not worth a question to the person.
                              (check-arguments! id (mcp/known-tool clients server tool) args)
                              (host/approve! approve {:mcp server :tool tool :arguments args})
-                             (check-arguments! id (mcp/tool-of-call clients server tool) args)
                              (mcp/redact (mcp server) (attach-images attach-image! (mcp/call clients server tool args)))))}}))
 
 (defn web-operations [{:keys [web-results event! approve] :as session}]

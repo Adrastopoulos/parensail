@@ -5,10 +5,9 @@
             [parensail.commands :as commands]
             [parensail.ui.terminal :as term]))
 
-(defn- line [{:keys [mcp tool prefix address outside-sandbox agents worktrees add-dir searches] :as grant}]
+(defn- line [{:keys [mcp tool prefix address outside-sandbox worktrees add-dir searches] :as grant}]
   (cond
     searches "web searches"
-    agents "agents"
     worktrees "worktrees of this repository"
     add-dir add-dir
     mcp (str (name mcp) " · " (or tool "every tool"))

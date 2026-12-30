@@ -37,17 +37,15 @@
 (defn scopes
   "What a person can allow besides this one action: :session, and maybe :wide.
   Each is a :grant and a :label."
-  [{:keys [mcp tool outside-sandbox GET search cell operator? save-definitions widen control continue login agent add-dir same-project?] :as action}]
+  [{:keys [mcp tool outside-sandbox GET search cell operator? save-definitions widen control continue login add-dir same-project?] :as action}]
   (cond
     (or cell operator? save-definitions widen control continue login) nil
     mcp (let [server (name mcp)]
-          (cond-> {:wide {:grant {:mcp mcp} :label (str "every tool of " server)}}
-            tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})
-            (= :list-tools (:request action)) (assoc :session {:grant action :label (str "list tools of " server)})))
+          {:session {:grant {:mcp mcp :tool tool} :label (str server " " tool)}
+           :wide {:grant {:mcp mcp} :label (str "every tool of " server)}})
     outside-sandbox (let [prefix (command-prefix outside-sandbox)]
                       (cond-> {:session {:grant action :label "this exact command"}}
                         prefix (assoc :wide {:grant {:prefix prefix} :label (str (str/join " " prefix) " …")})))
-    agent {:wide {:grant {:agents true} :label "agents"}}
     (:peer action) {:session {:grant {:peer (:peer action)} :label "messages to this chat"}}
     search {:session {:grant action :label "this search"}
             :wide {:grant {:searches true} :label "web searches"}}
@@ -64,7 +62,6 @@
     ;; Not only the same start: ["tool" "image"] does not allow "tool image delete".
     prefix (and outside-sandbox (= prefix (command-prefix outside-sandbox)))
     (:address grant) (and GET (= (:address grant) (address GET)))
-    (:agents grant) (contains? action :agent)
     (:searches grant) (contains? action :search)
     (:worktrees grant) (and (contains? action :add-dir) (:same-project? action))
     (or (:mcp grant) (:peer grant)) (= grant (select-keys action (keys grant)))
