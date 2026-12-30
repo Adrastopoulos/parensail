@@ -24,16 +24,6 @@
 
 (defn- fail! [text] (throw (ex-info text {})))
 
-(defn open
-  "project identifies the repository, so that its worktrees share their facts."
-  ([settings project] (open settings project nil))
-  ([settings project messages] (files/open settings project messages)))
-
-(defn connect
-  "The same memory with these stores beside the files, by scope."
-  [memory stores]
-  (assoc memory :stores stores))
-
 (defn- ask-all
   "What f returns for each store beside the files, in one list. They are asked at
   the same time. One that fails has a :problem instead."

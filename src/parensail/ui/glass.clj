@@ -229,21 +229,20 @@
 
 (defn ask!
   "Shows action and waits for the person's key. Returns true, false, :session or :project."
-  [{:keys [^ReentrantLock asking on-pause waiting] :as glass} action]
+  [{:keys [^ReentrantLock asking on-pause] :as glass} action]
   (.lockInterruptibly asking)
   (let [decision (promise)
         panel {:request (approval/panel action) :action action :decision decision :id (str (random-uuid))}]
     (try
-      (reset! waiting panel)
-      (on-pause true)
+      ;; First, because the live image can withdraw the request as soon as it hears of it.
       (show! glass panel)
+      (on-pause true)
       (case @decision
         :redirect (throw (ex-info "Not run. The user redirected the task." {:redirected true}))
         :skip (throw (ex-info "Skipped by the user. Continue without this action." {}))
         false (if (:operator? action) (throw (ex-info "Page read declined." {})) false)
         @decision)
       (finally
-        (reset! waiting nil)
         (hide! glass panel)
         (on-pause false)
         (.unlock asking)))))
@@ -285,22 +284,25 @@
         (resized! glass)
         (.unlock asking)))))
 
+(defn- waiting "The panel of the request that waits for the person now, or nil." [{:keys [state]}]
+  (let [{:keys [panel]} @state] (when (:request panel) panel)))
+
 (defn asked
   "The :id and :action of the request that waits for the person now, or nil."
-  [{:keys [waiting]}]
-  (some-> @waiting (select-keys [:id :action])))
+  [glass]
+  (some-> (waiting glass) (select-keys [:id :action])))
 
 (defn answer!
   "Gives the answer of the person that came from another screen. It is true for once, or
   false. Returns whether the request with this ID was still open."
-  [{:keys [waiting]} id allow?]
-  (let [{:keys [decision] open :id} @waiting]
+  [glass id allow?]
+  (let [{:keys [decision] open :id} (waiting glass)]
     (boolean (and id (= id open) (deliver decision (true? allow?))))))
 
 (defn withdraw!
   "Ends the pending request without consent. The live image can call this."
-  [{:keys [waiting]} answer]
-  (when-let [{:keys [action decision]} @waiting]
+  [glass answer]
+  (when-let [{:keys [action decision]} (waiting glass)]
     (when (and (#{:redirect :skip} answer) (not (:operator? action)))
       (deliver decision answer)))
   nil)
@@ -336,11 +338,9 @@
 (def ^:private tokens
   #"(?s)\u001b\]1[01];[^\u0007\u001b]{0,40}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
 
-(defn- change-request! [{:keys [state waiting] :as glass} f]
-  (let [change #(cond-> % (:request %) (-> (update :request f) (assoc :ready? true)))]
-    (swap! state update :panel change)
-    (swap! waiting #(when % (change %)))
-    (paint! glass)))
+(defn- change-request! [{:keys [state] :as glass} f]
+  (swap! state update :panel #(cond-> % (:request %) (-> (update :request f) (assoc :ready? true))))
+  (paint! glass))
 
 (defn- request-key!
   "Takes a key for the request in front. Returns what is not for it, such as the mouse."
@@ -527,7 +527,7 @@
   "Wraps an open terminal. The callbacks receive input, sizes and decisions."
   [^Terminal terminal {:keys [inline? mouse? on-input on-attach on-size on-pause on-recover on-reset on-colors find-file on-open]}]
   {:terminal terminal :display (Display. (lines/terminal terminal) (not inline?)) :inline? inline? :mouse? mouse? :color? (colors?)
-   :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :held (volatile! nil) :cut (volatile! "") :state (atom {}) :waiting (atom nil)
+   :lock (Object.) :left? (volatile! false) :paste? (volatile! false) :held (volatile! nil) :cut (volatile! "") :state (atom {})
    :asking (ReentrantLock. true) :on-input on-input :on-attach on-attach :on-size on-size :on-pause on-pause :on-recover on-recover
    :on-reset on-reset :on-colors on-colors :on-open on-open
    ;; Without mouse reports no click arrives, so nothing may look like a link.

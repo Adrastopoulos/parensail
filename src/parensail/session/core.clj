@@ -31,6 +31,7 @@
             [parensail.protocol.mcp :as mcp]
             [parensail.session.media :as media]
             [parensail.session.memory :as memory]
+            [parensail.session.memory.files :as memory-files]
             [parensail.session.memory.outside :as outside]
             [parensail.ui.approval :as approval]
             [parensail.ui.mention :as mention]
@@ -906,9 +907,9 @@
                      (or branch
                          (cond-> (:snapshot store) (:worked-in store) (assoc :worked-in (:worked-in store)))))
         memory (if kept (:memory kept) (when (and connection (:memory settings) (not read-only?))
-                                         (memory/open settings @project (:messages snapshot))))
+                                         (memory-files/open settings @project (:messages snapshot))))
         ;; The hooks can be others now.
-        with-stores (fn [run] (some-> memory (memory/connect (outside/stores run (:no-history settings)))))
+        with-stores (fn [run] (some-> memory (assoc :stores (outside/stores run (:no-history settings)))))
         memory (with-stores hooks-run)
         agent-memory (with-stores (hooks/for-agents hooks-run))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
