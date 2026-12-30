@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+app=$(dirname "$(dirname "$(realpath "$0")")")
+case ${1:-} in
+    -h|--help)
+        echo 'Usage: parensail-desktop [--ssh HOST | -- PROGRAM ARG ...]'
+        echo 'Open chats on this computer, over SSH, or through a private bridge.'
+        exit 0 ;;
+esac
+cd "$app"
+if [ -f .parensail-install ]; then
+    jdk=$(cat .parensail-install)
+    java=$jdk/bin/java
+    if [ ! -x "$java" ]; then java=${JAVA_HOME:+$JAVA_HOME/bin/}java; fi
+    set -- "-Dparensail.command=$app/bin/parensail" @desktop.args -m parensail.desktop.main "$@"
+    if [ "$(uname -s)" = Darwin ]; then set -- -Xdock:name=Parensail "$@"; fi
+    exec "$java" "$@"
+fi
+cli=${XDG_DATA_HOME:-"$HOME/.local/share"}/parensail/clojure/bin
+if [ -x "$cli/clojure" ]; then PATH=$cli:$PATH; export PATH; fi
+cd desktop
+set -- "-J-Dparensail.command=$app/bin/parensail" -M:run "$@"
+if [ "$(uname -s)" = Darwin ]; then set -- -J-Xdock:name=Parensail "$@"; fi
+exec clojure -Srepro "$@"

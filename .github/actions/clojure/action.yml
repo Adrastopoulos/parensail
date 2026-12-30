@@ -28,4 +28,4 @@ runs:
         path: |
           ~/.m2/repository
           ~/.gitlibs
-        key: libraries-${{ runner.os }}-${{ hashFiles('deps.edn') }}
+        key: libraries-${{ runner.os }}-${{ hashFiles('deps.edn', 'desktop/deps.edn') }}

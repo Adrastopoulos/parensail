@@ -41,6 +41,10 @@ jobs:
         env:
           PART: ${{ matrix.part }}/2
         run: bin/test
+      - name: Check desktop connections and actions
+        if: matrix.part == 2
+        working-directory: desktop
+        run: clojure -Srepro -M:test
       - name: Check that the public installer keeps a working version
         if: matrix.part == 2
         run: sh test/install/check.sh
@@ -48,6 +52,7 @@ jobs:
         if: matrix.part == 2
         run: |
           ./install.sh
+          "$HOME/.local/bin/parensail-desktop" --help
           mkdir "$RUNNER_TEMP/example project"
           cd "$RUNNER_TEMP/example project"
           cli="$HOME/.local/bin/parensail"
