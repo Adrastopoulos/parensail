@@ -85,8 +85,7 @@
 (defn connect
   "Returns a reusable connection. :base-url includes the version path, such as
   https://api.openai.com/v1. A nil or blank :api-key sends no credential.
-  :responses-url is for a gateway that also serves the Responses API. It is the base of
-  that Responses endpoint, and :base-url then has the extended model catalog.
+  :list is the address of the model list below it, if that is not /models.
   :routes is for a service that speaks more than one protocol. Each has :models, an ID
   in which * stands for any characters, the :protocol for these models and, if it
   differs, their :base-url. The first match holds. The model list, and each model
@@ -95,7 +94,7 @@
   An empty one means that nothing is sent again.
   In place of :api-key, a :sign-in has :token, a function that returns the credential
   for a request now, and :renew!, which gets a refused one and returns another or nil."
-  [{:keys [protocol base-url api-key sign-in responses-url routes retry-waits] :or {retry-waits default-retry-waits}}]
+  [{:keys [protocol base-url list api-key sign-in routes retry-waits] :or {list "/models" retry-waits default-retry-waits}}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
   (let [api-key (when-not (str/blank? api-key) api-key)]
@@ -104,6 +103,7 @@
       (throw (ex-info "The provider API key contains a space or an invalid character." {})))
     (let [connection (cond-> {:protocol protocol
                               :base-url (endpoint base-url)
+                              :list list
                               :retry-waits retry-waits
                               ;; A function, so that a printed connection does not show the key.
                               :api-key (or (:token sign-in) (constantly api-key))
@@ -114,9 +114,7 @@
                                           .build)}
                        sign-in (assoc :renew! (:renew! sign-in)))]
       (cond-> connection
-        (seq routes) (assoc :routes (mapv #(route connection %) routes))
-        responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key
-                                          :retry-waits retry-waits}))))))
+        (seq routes) (assoc :routes (mapv #(route connection %) routes))))))
 
 (defn- connection-failed [cause]
   (ex-info (str "Provider connection failed: "
@@ -239,21 +237,14 @@
                (send-once (assoc connection :api-key (constantly token)) path body)
                (throw e)))))))
 
-(defn- catalog-entries
-  "The extended model catalog, which also has the effort levels. It lists
+(defn- catalog-entry
+  "An entry of the extended model catalog, which also has the effort levels. It has
   two modes rather than effort levels: ultra and persistent."
-  [connection]
-  ;; This parameter asks for an extended catalog. A client version filters out
-  ;; features that the client does not understand.
-  (with-open [body (open connection "/models?client_version=" nil)]
-    (let [{:keys [models]} (read-json body)]
-      (when-not (sequential? models)
-        (throw (ex-info "Provider did not return an extended model list. Check :responses-url." {})))
-      (for [{:keys [slug supported_reasoning_levels] :as entry} models
-            :let [levels (map #(or (:effort %) %) supported_reasoning_levels)]]
-        (assoc entry :id slug
-               ::efforts (vec (remove #{"ultra" "persistent"} levels))
-               ::persistent? (boolean (some #{"persistent"} levels)))))))
+  [{:keys [slug supported_reasoning_levels] :as entry}]
+  (let [levels (map #(or (:effort %) %) supported_reasoning_levels)]
+    (assoc entry :id slug
+           ::efforts (vec (remove #{"ultra" "persistent"} levels))
+           ::persistent? (boolean (some #{"persistent"} levels)))))
 
 (def no-list "What an address says that has no model list." "Provider did not return a model list.")
 
@@ -262,24 +253,21 @@
         (fn [cursor]
           (with-open [body (open connection
                                  (str path (when cursor
-                                             (str "?after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
+                                             (str (if (str/includes? path "?") "&" "?") "after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
                                  nil)]
             (let [page (read-json body)]
-              (when-not (and (map? page) (contains? page :data))
+              (when-not (and (map? page) (or (contains? page :data) (sequential? (:models page))))
                 (throw (ex-info no-list {})))
               page)))
-        :vf :data
+        :vf #(or (:data %) (map catalog-entry (filter map? (:models %))))
         ;; Only the Anthropic list has pages.
         :kf #(when (:has_more %) (:last_id %)))
        (into [] cat)))
 
-(defn- model-entries [connection]
-  (if (:responses connection) (catalog-entries connection) (page-entries connection "/models")))
-
 (defn models
   "Returns the sorted model IDs that the endpoint lists."
   [connection]
-  (sort (keep :id (model-entries connection))))
+  (sort (keep :id (page-entries connection (:list connection)))))
 
 (defn listing
   "The entries of the model list as the endpoint sends them. path can ask for an order."
@@ -309,7 +297,7 @@
   An extended model list adds :efforts, the levels that the model accepts, and
   :persistent? for a model with persistent reasoning."
   [connection]
-  (->> (model-entries connection)
+  (->> (page-entries connection (:list connection))
        (filter (fn [{:keys [id]}] (and (string? id) (not (str/blank? id)))))
        (group-by :id)
        (into (sorted-map))
@@ -321,9 +309,11 @@
                    persistent? (assoc :persistent? true)))))))
 
 (defn persistent?
-  "Whether this model can work with persistent reasoning here. Asks the endpoint."
-  [{:keys [responses] :as connection} model]
-  (boolean (when responses (some #(and (= model (:id %)) (:persistent? %)) (catalog connection)))))
+  "Whether this model can work with persistent reasoning here, which only the
+  Responses API has. Asks the endpoint."
+  [connection model]
+  (boolean (when (= :openai-responses (:protocol (connection-for connection model)))
+             (some #(and (= model (:id %)) (:persistent? %)) (catalog connection)))))
 
 (defn- next-line
   "Reads one line of body on the calling thread, or returns nil at its end.
@@ -569,7 +559,7 @@
   :long-cache? asks the provider to keep the prompt for an hour, where the protocol
   offers that. It is for a chat that often waits longer than some minutes."
   [{:keys [connection model effort deadline emit observe tool long-cache? output-limit] :as request} messages]
-  (let [connection (if deadline (:responses connection) (connection-for connection model))
+  (let [connection (connection-for connection model)
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
