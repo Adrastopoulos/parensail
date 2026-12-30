@@ -15,8 +15,8 @@
   (:import [java.io BufferedReader Closeable File InputStream IOException RandomAccessFile]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.nio.file CopyOption FileAlreadyExistsException Files LinkOption OpenOption Path StandardCopyOption
-            StandardOpenOption]
+           [java.nio.file CopyOption DirectoryIteratorException FileAlreadyExistsException Files LinkOption NoSuchFileException
+            OpenOption Path StandardCopyOption StandardOpenOption]
            [java.nio.file.attribute BasicFileAttributes FileAttribute PosixFilePermissions]
            [java.security MessageDigest]
            [java.util HexFormat]))
@@ -71,13 +71,36 @@
       (throw (ex-info (str "Session storage must be a directory, not a link: " dir) {})))
     dir))
 
+(defn- attributes ^BasicFileAttributes [^Path path]
+  ;; Another process deletes a session without a save when it closes.
+  (try (Files/readAttributes path BasicFileAttributes no-follow)
+       (catch NoSuchFileException _ nil)))
+
+(defn- unreadable [dir e]
+  (ex-info (str "Unable to read the saved sessions in " dir ": " e ". Check that it is a directory that you can open.") {} e))
+
+(defn- entries
+  "Returns the :file and the attributes :found of each entry of a storage directory
+  whose name matches the pattern. A directory that does not exist has none. Throws
+  if it cannot be read, so that nobody takes its sessions for lost."
+  [^File dir pattern]
+  (try (with-open [paths (Files/newDirectoryStream (.toPath dir))]
+         (vec (for [^Path path paths
+                    :when (re-matches pattern (str (.getFileName path)))
+                    :let [found (attributes path)]
+                    :when found]
+                {:file (.toFile path) :found found})))
+       (catch NoSuchFileException _ [])
+       (catch IOException e (throw (unreadable dir e)))
+       ;; The stream has its own exception for a failure after the start.
+       (catch DirectoryIteratorException e (throw (unreadable dir (.getCause e))))))
+
 (defn- stores
   "Returns the store of each workspace below root."
-  [^File root]
-  (filter (fn [^File file]
-            (and (re-matches #"[0-9a-f]{64}" (.getName file))
-                 (Files/isDirectory (.toPath file) no-follow)))
-          (.listFiles root)))
+  [root]
+  (for [{:keys [file ^BasicFileAttributes found]} (entries root #"[0-9a-f]{64}")
+        :when (.isDirectory found)]
+    file))
 
 (defn- private! [^File file mode create]
   (let [permissions (PosixFilePermissions/fromString mode)
@@ -321,22 +344,18 @@
         (.close file)
         (unlock! lock-path lock)))))
 
-(defn- attributes ^BasicFileAttributes [^File file]
-  ;; Another process deletes a session without a save when it closes.
-  (try (Files/readAttributes (.toPath file) BasicFileAttributes no-follow)
-       (catch IOException _ nil)))
-
 (defn- files
-  "Returns the saved sessions in stores, newest first, without reading them."
-  [stores]
-  (sort-by (juxt (comp - :updated-at) :id :file)
-           (for [^File dir stores
-                 ^File file (.listFiles dir)
-                 :let [[_ id] (re-matches #"(\p{XDigit}{8}(?:-\p{XDigit}{4}){3}-\p{XDigit}{12})\.jsonl"
-                                          (.getName file))
-                       found (when id (attributes file))]
-                 :when (and found (.isRegularFile found) (pos? (.size found)))]
-             {:id id :file file :updated-at (.toMillis (.lastModifiedTime found))})))
+  "Returns the saved sessions in stores, newest first, without reading them. With
+  the `id-prefix` of a session, only those that match. The others can then have
+  attributes that cannot be read."
+  ([stores] (files stores ""))
+  ([stores prefix]
+   (let [pattern (re-pattern (str "(?=" prefix ")\\p{XDigit}{8}(?:-\\p{XDigit}{4}){3}-\\p{XDigit}{12}\\.jsonl"))]
+     (sort-by (juxt (comp - :updated-at) :id :file)
+              (for [dir stores
+                    {:keys [^File file ^BasicFileAttributes found]} (entries dir pattern)
+                    :when (and (.isRegularFile found) (pos? (.size found)))]
+                {:id (str/replace (.getName file) ".jsonl" "") :file file :updated-at (.toMillis (.lastModifiedTime found))})))))
 
 (defn- metadata [{:keys [id updated-at]} {:keys [title model interrupted?]}]
   {:id id :model model :title title :updated-at updated-at :interrupted? (boolean interrupted?)})
@@ -390,9 +409,12 @@
                            (str prefix (subs blank (count prefix)))))
       prefix)))
 
-(defn- find-file [files selector scope]
+(defn- find-file [stores selector scope]
   (let [prefix (id-prefix selector)
-        matches (when prefix (filter #(str/starts-with? (:id %) prefix) files))
+        ;; Report a store we cannot list only if no other store has a match.
+        matches (when prefix
+                  (let [{readable true others false} (group-by File/.canRead stores)]
+                    (or (seq (files readable prefix)) (files others prefix))))
         ids (distinct (map :id matches))]
     (cond
       (empty? matches) (throw (ex-info (str "No session" scope " matches " (pr-str selector) ".") {:not-found true}))
@@ -404,14 +426,14 @@
       :else (first matches))))
 
 (defn- find-anywhere [settings selector]
-  (find-file (files (stores (root settings))) selector ""))
+  (find-file (stores (root settings)) selector ""))
 
 (defn- find-session [{:keys [global-resume?] :as settings} selector]
   (cond
     (= :latest selector) (or (first (filter (comp :title summary) (files [(storage-directory settings)])))
                              (throw (ex-info "No saved session in this workspace." {:not-found true})))
     global-resume? (find-anywhere settings selector)
-    :else (find-file (files [(storage-directory settings)]) selector " in this workspace")))
+    :else (find-file [(storage-directory settings)] selector " in this workspace")))
 
 (defn locate
   "Returns the `all-recent` metadata of the one session of any workspace whose ID

@@ -4,7 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.session.history :as history])
-  (:import [java.io Closeable File RandomAccessFile]
+  (:import [java.io Closeable File IOException RandomAccessFile]
            [java.nio.file Files FileVisitOption LinkOption Path]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
            [java.security MessageDigest]
@@ -243,6 +243,46 @@
                   [a (:workspace old) "Fix the é bug" false]
                   [legacy-id nil "Fix the é bug" false]]
                  (listed))))))))
+
+(deftest storage-that-cannot-be-read-is-an-error-and-not-an-empty-list
+  (with-three-dirs
+    (fn [{:keys [^File state-dir] :as old} new _]
+      (let [everywhere (dissoc old :workspace)
+            mode! #(Files/setPosixFilePermissions (.toPath ^File %1) (PosixFilePermissions/fromString %2))
+            fails? (fn [use] (is (instance? IOException (try (use) nil (catch Exception e (ex-cause e))))))]
+        (testing "a file in the place of the directory"
+          (spit state-dir "")
+          (fails? #(history/all-recent everywhere))
+          (io/delete-file state-dir))
+        (journal! old legacy-id legacy-text)
+        (create new next-turn)
+        ;; Without the right to list it, or without the right to enter it.
+        (doseq [dir [state-dir (store old)], mode ["---------" "-wx------" "r--------"]]
+          (testing (str dir " " mode)
+            (mode! dir mode)
+            ;; An administrator can read everything.
+            (when-not (= "root" (System/getProperty "user.name"))
+              (run! fails? [#(history/all-recent everywhere) #(history/all-recent old) #(history/locate new legacy-id)])
+              (when (= dir (store old)) (fails? #(history/recent old))))
+            (mode! dir "rwx------")))
+        (is (= 2 (count (history/all-recent everywhere))))))))
+
+(deftest a-chat-can-be-resumed-when-another-store-cannot-be-read
+  (with-three-dirs
+    (fn [old new third]
+      (let [id (create new next-turn)
+            mode! #(Files/setPosixFilePermissions (.toPath ^File (store old)) (PosixFilePermissions/fromString %))]
+        (run! #(journal! % legacy-id legacy-text) [old third])
+        (try
+          (doseq [mode ["---------" "rw-------"]]
+            (mode! mode)
+            (doseq [selector [id (subs id 0 8)]]
+              (is (= id (:id (history/locate third selector))))
+              (is (= next-turn (resume (anywhere third) selector))))
+            (when (and (= mode "rw-------") (not= "root" (System/getProperty "user.name")))
+              (testing "a visible copy still counts even when its attributes cannot be read"
+                (is (instance? IOException (try (resume (anywhere new) legacy-id) nil (catch Exception e (ex-cause e))))))))
+          (finally (mode! "rwx------")))))))
 
 (deftest a-moved-session-keeps-its-id-lock-and-store
   (with-three-dirs
