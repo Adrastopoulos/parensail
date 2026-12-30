@@ -68,6 +68,30 @@
           (is (= ["after" "end start"] (mapv slurp [a b])))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest edits-in-an-added-directory-complete-and-remain-reviewable
+  (let [parent (.getCanonicalFile (.toFile (Files/createTempDirectory "file-added" (make-array FileAttribute 0))))
+        [root added] (mapv #(doto (io/file parent %) .mkdir) ["root" "added"])
+        [a b c] (mapv #(io/file added %) ["a" "b" "c"])
+        source #(pr-str (str %))]
+    (try
+      (run! #(spit % "draft") [a b])
+      (with-open [worker (repl/start root {:dirs [(str added)]})]
+        (let [cell #(repl/text (repl/evaluate worker %))
+              batch #(cell (format "(mapv :changed (file/edit {%s [[\"draft\" \"ready\"]] %s [[\"%s\" \"ready\"]]}))"
+                                   (source a) (source b) %))]
+          (is (str/includes? (batch "absent") "Error:"))
+          (is (= ["draft" "draft"] (mapv slurp [a b])))
+          (is (= "[true true]" (batch "draft")))
+          (is (= ["ready" "ready"] (mapv slurp [a b])))
+          (is (= "true" (cell (format "(:changed (file/write %s \"new\"))" (source c)))))
+          (is (= "new" (slurp c)))
+          (is (= "[:modified :modified :created]" (cell "(mapv :status (file/changes))")))
+          (is (= "[true true true]"
+                 (cell "(mapv #(some? (re-find #\"(?m)^\\+(ready|new)$\" (file/changes (:path %)))) (file/changes))")))
+          (is (str/includes? (cell "(file/write (:path (first (file/changes))) \"no\")") "Error:"))
+          (is (= "ready" (slurp a)))))
+      (finally (run! io/delete-file (reverse (file-seq parent)))))))
+
 (deftest two-far-apart-changes-remain-reviewable-without-workspace-snapshots
   (let [root (.toFile (Files/createTempDirectory "review" (make-array FileAttribute 0)))
         events (atom []) file (io/file root "item")]
