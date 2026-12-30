@@ -7,6 +7,7 @@ Start a chat, go on with it later, and follow several.
 | Start | What the line is |
 |---|---|
 | `/` | A command, such as `/model`. `/help` lists all, also in `parensail repl`. A path such as `/usr/bin/env` still begins a message |
+| `!` | A shell line, such as `!git status`. It runs outside the sandbox with your rights and without a question. The agent gets the end of its output with your next message. Esc stops it |
 | `(` | Clojure, in the REPL that the agent uses |
 
 Words of a command are separated by spaces, and quotes keep words together: `/recall "rounding error" 40`. A message, a goal, a rule or a title at the end of a command needs no quotes.

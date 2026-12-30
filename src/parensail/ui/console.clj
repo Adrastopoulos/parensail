@@ -180,6 +180,29 @@
           problem (term/error! ui problem)
           :else (term/message! ui (str "→  " result)))))
 
+(defn- lazy-options [load!]
+  (let [options (delay
+                  (let [result (promise)
+                        show #(when-let [{:keys [ui]} @app] (% ui))]
+                    (future
+                      (try (deliver result (vec (load!)))
+                           (catch clojure.lang.ExceptionInfo e
+                             (deliver result [])
+                             (show #(term/error! % (ex-message e)))))
+                      (show term/refresh!))
+                    result))]
+    #(deref (force options) 0 [])))
+
+(defn- refresh-files! [{:keys [files]}]
+  (reset! files (lazy-options #(client/call! :candidates))))
+
+(defn- shell! [{:keys [ui bench] :as app} line]
+  (let [{:keys [exit out]} (client/shell! line)]
+    (when-not (str/blank? out) (term/message! ui (str/trimr out)))
+    (when-not (= 0 exit) (term/note! ui (str "exit " exit)))
+    (refresh-files! app)
+    ((:workspace! bench))))
+
 (defn- send-now!
   "Sends a draft, if there is one, and all messages that wait. They end the reply
   that the model is writing."
@@ -236,6 +259,8 @@
       ;; Without a model, there is nobody to send a message to.
       (or direct? (= :form kind)) (do (term/echo! ui input)
                                       (interaction/form! app #(evaluate! app (str/trim input))))
+      (= :shell kind) (do (term/echo! ui input)
+                          (interaction/form! app #(shell! app text)))
       :else (do (term/echo! ui input) (send! app input)))
     nil))
 
@@ -248,19 +273,6 @@
     ;; For a terminal that does not tell Ctrl+Enter from Enter.
     (str/blank? input) (interaction/send-now! app)
     :else (submit-line! app input)))
-
-(defn- lazy-options [load!]
-  (let [options (delay
-                  (let [result (promise)
-                        show #(when-let [{:keys [ui]} @app] (% ui))]
-                    (future
-                      (try (deliver result (vec (load!)))
-                           (catch clojure.lang.ExceptionInfo e
-                             (deliver result [])
-                             (show #(term/error! % (ex-message e)))))
-                      (show term/refresh!))
-                    result))]
-    #(deref (force options) 0 [])))
 
 (defn- directory-picker []
   (let [active (volatile! nil)]
@@ -285,9 +297,6 @@
           :model-details (fn [id]
                            (str (when (= id (:model @state)) "current  ")
                                 (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))})))))
-
-(defn- refresh-files! [{:keys [files]}]
-  (reset! files (lazy-options #(client/call! :candidates))))
 
 (defn- refresh-options!
   "One snapshot per editable line, never a directory read on redraw."

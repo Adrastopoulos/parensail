@@ -66,7 +66,8 @@
   (is (= [:form "(+ 1 2)"] (commands/parse "  (+ 1 2) ")))
   (doseq [input ["exit" "quit"]] (is (= [:command "/quit"] (commands/parse input))))
   (doseq [input ["/model" "/model a/b" "/nothing" "/btw one\ntwo"]] (is (= [:command input] (commands/parse (str " " input " ")))))
-  (doseq [input ["fix it (now)" "[1 2]" "'(1 2)" "exit code" "/Users/me/notes.txt says what?" "/usr/bin/x" "// a comment" "say /model"]]
+  (is (= [:shell "git log | head"] (commands/parse " !git log | head ")))
+  (doseq [input ["fix it (now)" "[1 2]" "'(1 2)" "exit code" "stop!" "/Users/me/notes.txt says what?" "/usr/bin/x" "// a comment" "say /model"]]
     (is (= [:message input] (commands/parse input)))))
 
 (deftest words-of-a-command-line-become-its-arguments

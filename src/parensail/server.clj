@@ -443,6 +443,10 @@
       :evaluate (fn [code]
                   (when (= :ask (:mode @(:policy (session)))) (confirm! server (str "Evaluate in workspace:\n" code)))
                   (binding [session/*lane* "person"] (session/evaluate! (session) code)))
+      ;; Only the console offers this. The agent has host/run, which asks.
+      :shell (fn [line]
+               (confirm! server (str "Run outside the sandbox, with the rights of your account?\n" line))
+               (session/shell! (session) line))
       :helpers (fn [] (session/helpers! (session)))
       :invoke (fn [name & args]
                 (when-not (operator-operations name) (throw (ex-info "Unavailable operation." {})))

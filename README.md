@@ -6,7 +6,7 @@ Most coding agents give the model a list of tools. Parensail gives it one: a per
 
 ## What is different
 
-- **One REPL that you share.** A line that starts with `(` runs as code in the REPL of the model. Both of you see the same definitions.
+- **One REPL that you share.** A line that starts with `(` runs as code in the REPL of the model. Both of you see the same definitions. A line that starts with `!` runs in your shell, and one that starts with `/` is a command such as `/model`.
 - **It can rebuild itself while it runs.** Ask it to change its commands, its terminal or its agent loop. `/live` shows the changes, `/live undo` takes the last one back, and `/live save` keeps them. If a change breaks a turn, the last working version returns.
 - **The operating system draws the line.** Code of the model runs in a sandbox. It can write only in your project and in a temporary home, and it has no network.
 - **Approvals that code cannot fake.** The part of Parensail that can change never decides about access. What leaves the sandbox needs a key press from you, or a permission that you gave before.

@@ -136,7 +136,7 @@
       (type! "/quit\r")
       @running)))
 
-(deftest a-command-runs-and-a-wrong-one-names-the-nearest-without-reaching-the-model
+(deftest commands-and-shell-lines-run-without-reaching-the-model
   ;; The model has one answer, so a line that reached it would take that away.
   (with-app {} [(answer "The only answer.")] (fn [_])
     (fn [type! shows! running]
@@ -145,6 +145,8 @@
       (shows! "There is no command /modle. Do you mean /model?")
       (type! "/trace quiet\r")
       (shows! "Trace: quiet")
+      (type! "!echo from the $((40 + 2))nd shell; exit 3\r")
+      (shows! "from the 42nd shell" "exit 3")
       (type! "/usr/bin/env is what?\r")
       (shows! "The only answer.")
       (type! "/quit\r")

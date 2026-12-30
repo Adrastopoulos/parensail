@@ -50,12 +50,14 @@
 
 (defn parse
   "What a line is, with its text: a :form after an opening parenthesis, a :command after a
-  slash, and otherwise a :message. A first word with a second slash is a path, and so begins a message."
+  slash, a :shell line after an exclamation mark, which the text leaves out, and otherwise
+  a :message. A first word with a second slash is a path, and so begins a message."
   [input]
   (let [line (str/trim input)]
     (cond
       (#{"exit" "quit"} line) [:command "/quit"]
       (form? line) [:form line]
+      (str/starts-with? line "!") [:shell (str/trim (subs line 1))]
       (re-find #"\A/[^\s/]*(?:\s|\z)" line) [:command line]
       :else [:message input])))
 
