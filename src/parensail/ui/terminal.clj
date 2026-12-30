@@ -324,10 +324,12 @@
                                              (theme/ansi row))))))
   (refresh! ui))
 
-(defn prompt! [{:keys [^LineReader input] :as ui}]
+(defn prompt!
+  "Reads a line. A draft is there from the start, for JLine empties its buffer first."
+  [{:keys [^LineReader input] :as ui} & [draft]]
   (let [^Character mask nil]
     (try
-      (.readLine input "" nil mask nil)
+      (.readLine input "" nil mask ^String (not-empty draft))
       (catch UserInterruptException e
         ;; Ctrl+C clears the composer, not the user's work. Like other input,
         ;; an unsent draft stays in JLine memory only, never in the journal.
