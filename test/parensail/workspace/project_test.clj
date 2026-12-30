@@ -91,6 +91,28 @@
         (is (thrown? clojure.lang.ExceptionInfo (project/search dir bad))))
       (finally (io/delete-file link true) (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest search-tells-when-it-skips-what-it-cannot-read
+  (let [root (.toFile (Files/createTempDirectory "unreadable" (make-array FileAttribute 0)))
+        file (io/file root "app.py")
+        folder (doto (io/file root "folder") .mkdir)
+        hit (fn [path] {:path path :line 1 :column 1 :excerpt "needle"})]
+    (try
+      (is (zero? (:exit (sh "git" "init" "--quiet" :dir root))))
+      ;; Git warns about this pattern, but skips no file.
+      (spit (io/file root ".gitattributes") "!pattern text\n")
+      (spit file "needle")
+      (.setReadable file false)
+      (is (= {:matches [] :truncated? true} (project/search root "needle")))
+      (.setReadable file true)
+      (spit (io/file folder "b.py") "needle")
+      (.setReadable folder false)
+      (is (= {:matches [(hit "app.py")] :truncated? true} (project/search root "needle")))
+      (.setReadable folder true)
+      (is (= {:matches [(hit "app.py") (hit "folder/b.py")] :truncated? false} (project/search root "needle")))
+      (finally
+        (.setReadable folder true)
+        (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest source-exports-complete-real-files-without-following-directory-links
   (let [root (.toFile (Files/createTempDirectory "source" (make-array FileAttribute 0)))
         dir (doto (io/file root "workspace") .mkdir)
