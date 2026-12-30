@@ -241,14 +241,19 @@
   "An entry of the extended model catalog, which also has the effort levels. It has
   two modes rather than effort levels: ultra and persistent."
   [{:keys [slug supported_reasoning_levels] :as entry}]
-  (let [levels (map #(or (:effort %) %) supported_reasoning_levels)]
-    (assoc entry :id slug
-           ::efforts (vec (remove #{"ultra" "persistent"} levels))
-           ::persistent? (boolean (some #{"persistent"} levels)))))
+  (let [levels (keep #(let [level (or (:effort %) %)] (when (string? level) level)) supported_reasoning_levels)]
+    (cond-> (assoc entry :id slug)
+      supported_reasoning_levels (assoc ::efforts (vec (remove #{"ultra" "persistent"} levels)))
+      (some #{"persistent"} levels) (assoc ::persistent? true))))
 
 (def no-list "What an address says that has no model list." "Provider did not return a model list.")
 
-(defn- page-entries [connection path]
+(defn- listed-model? [{:keys [id]}]
+  (and (string? id) (not (str/blank? id))))
+
+(defn listing
+  "All model entries in the order of the service, with a usable ID."
+  [{path :list :as connection}]
   (->> (iteration
         (fn [cursor]
           (with-open [body (open connection
@@ -256,23 +261,18 @@
                                              (str (if (str/includes? path "?") "&" "?") "after_id=" (URLEncoder/encode ^String cursor StandardCharsets/UTF_8))))
                                  nil)]
             (let [page (read-json body)]
-              (when-not (and (map? page) (or (contains? page :data) (sequential? (:models page))))
+              (when-not (or (sequential? (:data page)) (sequential? (:models page)))
                 (throw (ex-info no-list {})))
               page)))
-        :vf #(or (:data %) (map catalog-entry (filter map? (:models %))))
+        :vf #(if (sequential? (:data %)) (:data %) (map catalog-entry (filter map? (:models %))))
         ;; Only the Anthropic list has pages.
         :kf #(when (:has_more %) (:last_id %)))
-       (into [] cat)))
+       (into [] (comp cat (filter listed-model?)))))
 
 (defn models
-  "Returns the sorted model IDs that the endpoint lists."
+  "Returns the sorted, distinct model IDs that the endpoint lists."
   [connection]
-  (sort (keep :id (page-entries connection (:list connection)))))
-
-(defn listing
-  "The entries of the model list as the endpoint sends them. path can ask for an order."
-  [connection path]
-  (filterv (comp string? :id) (page-entries connection path)))
+  (sort (distinct (map :id (listing connection)))))
 
 (defn fetch
   "The JSON of another address below the base of the connection. A body makes it a POST."
@@ -297,8 +297,7 @@
   An extended model list adds :efforts, the levels that the model accepts, and
   :persistent? for a model with persistent reasoning."
   [connection]
-  (->> (page-entries connection (:list connection))
-       (filter (fn [{:keys [id]}] (and (string? id) (not (str/blank? id)))))
+  (->> (listing connection)
        (group-by :id)
        (into (sorted-map))
        (mapv (fn [[id [{::keys [efforts persistent?]} :as entries]]]
@@ -306,7 +305,7 @@
                  (cond-> {:id id}
                    (seq windows) (assoc :context-window (apply min windows))
                    efforts (assoc :efforts efforts)
-                   persistent? (assoc :persistent? true)))))))
+                   (and persistent? (= :openai-responses (:protocol (connection-for connection id)))) (assoc :persistent? true)))))))
 
 (defn persistent?
   "Whether this model can work with persistent reasoning here, which only the

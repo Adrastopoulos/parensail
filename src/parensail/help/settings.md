@@ -48,9 +48,11 @@ A service that speaks more than one protocol, such as a gateway, has `:routes` f
                     {:models "gpt-*" :protocol :openai-responses}]}}
 ```
 
-`*` stands for any characters, and the first route that matches holds. All other models, and the model list, use the `:protocol` of the service. A route can have a `:base-url` of its own on the same host.
+`*` matches any characters. The first matching route wins. The model list and all other models use the service protocol. A route shares the service sign-in, so its `:base-url` can change the path but not the scheme, host or port.
 
 `:list` is the address of the model list below `:base-url`, if it is not `/models`. A gateway can have a second list at `"/models?client_version="`. It also tells the context window and the effort levels of each model, and which models have persistent reasoning. `--persist` uses that for a model with the protocol `:openai-responses`.
+
+If you used `:responses-url`, remove it. Put that address in `:base-url` on the `:openai-responses` route for those models. Set `:list` to `"/models?client_version="` if your gateway offers that list.
 
 ## MCP servers
 
