@@ -28,9 +28,7 @@
     (when (and (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" program)
                (not (open-ended program))
                (seq words)
-               (not-any? far-reaching words)
-               ;; git/push asks about what matters in a push.
-               (not (and (= "git" program) (#{"push" "remote" "submodule" "filter-branch"} (first words)))))
+               (not-any? far-reaching words))
       (into [program] words))))
 
 (defn- address [url]
@@ -39,9 +37,9 @@
 (defn scopes
   "What a person can allow besides this one action: :session, and maybe :wide.
   Each is a :grant and a :label."
-  [{:keys [mcp tool outside-sandbox hook GET search cell operator? save-definitions widen control continue push login agent add-dir same-project?] :as action}]
+  [{:keys [mcp tool outside-sandbox GET search cell operator? save-definitions widen control continue login agent add-dir same-project?] :as action}]
   (cond
-    (or cell operator? save-definitions widen control continue push login) nil
+    (or cell operator? save-definitions widen control continue login) nil
     mcp (let [server (name mcp)]
           (cond-> {:wide {:grant {:mcp mcp} :label (str "every tool of " server)}}
             tool (assoc :session {:grant {:mcp mcp :tool tool} :label (str server " " tool)})
@@ -49,7 +47,6 @@
     outside-sandbox (let [prefix (command-prefix outside-sandbox)]
                       (cond-> {:session {:grant action :label "this exact command"}}
                         prefix (assoc :wide {:grant {:prefix prefix} :label (str (str/join " " prefix) " …")})))
-    hook {:session {:grant {:hook hook} :label (str "the " hook " hook of this project")}}
     agent {:wide {:grant {:agents true} :label "agents"}}
     (:peer action) {:session {:grant {:peer (:peer action)} :label "messages to this chat"}}
     search {:session {:grant action :label "this search"}
@@ -70,7 +67,7 @@
     (:agents grant) (contains? action :agent)
     (:searches grant) (contains? action :search)
     (:worktrees grant) (and (contains? action :add-dir) (:same-project? action))
-    (or (:mcp grant) (:hook grant) (:peer grant)) (= grant (select-keys action (keys grant)))
+    (or (:mcp grant) (:peer grant)) (= grant (select-keys action (keys grant)))
     :else (= grant action)))
 
 (defn- trusted
@@ -134,13 +131,10 @@
     (cond
       (:cell action) (or (not= mode :ask) (true? (approve action)))
       (= mode :read-only) false
-      ;; The core decided that this push only adds commits to a task branch.
-      (and (:push action) (:routine? action) (not= mode :ask)) true
       (and (:search action) (= :off search)) (throw (ex-info "Web search is disabled for this session." {}))
       (and (:search action) (= :on search)) true
-      ;; Only the person selects this mode. A push that can remove or publish the
-      ;; work of others still needs an answer. A sign-in needs the person anyway.
-      (and (= mode :full) (not (:push action)) (not (:login action))) true
+      ;; Only the person selects this mode. A sign-in needs them anyway.
+      (and (= mode :full) (not (:login action))) true
       (some #(covers? % action) grants) true
       (and (:outside-sandbox action) (contains? commands (:outside-sandbox action))) true
       ;; This is a tool error, not a user refusal: a background task can still

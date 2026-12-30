@@ -5,7 +5,7 @@
             [parensail.commands :as commands]
             [parensail.ui.terminal :as term]))
 
-(defn- line [{:keys [mcp tool prefix hook address outside-sandbox agents worktrees add-dir searches] :as grant}]
+(defn- line [{:keys [mcp tool prefix address outside-sandbox agents worktrees add-dir searches] :as grant}]
   (cond
     searches "web searches"
     agents "agents"
@@ -13,7 +13,6 @@
     add-dir add-dir
     mcp (str (name mcp) " · " (or tool "every tool"))
     prefix (str (str/join " " prefix) " …")
-    hook (str hook " hook on the host")
     address (str address " · every page")
     outside-sandbox (command-line/text outside-sandbox)
     :else (pr-str grant)))
@@ -41,7 +40,7 @@
 
 (def command
   {:repl? true :args "[:workspace|:full|:auto|:ask|:reset|:keep|:forget]"
-   :help "Show or change approvals. Full still enforces policy and asks about sign-ins and sensitive pushes. Keep saves approvals for this project"
+   :help "Show or change approvals. Full asks only to sign in. Your command policy counts in each mode. Keep saves approvals for this project"
    :suggest (fn [_ part] (commands/matching part [:workspace :full :auto :ask :reset :keep :forget]))
    :run (fn ([{:keys [session]}] (facts session))
           ([_ mode]

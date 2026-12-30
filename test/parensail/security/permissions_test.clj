@@ -43,13 +43,12 @@
     (is (thrown-with-msg? Exception #"read-only"
                           (permissions/change! (permissions/policy {:read-only? true}) :auto)))))
 
-(deftest full-access-asks-only-about-a-push-that-is-not-routine-and-ends-on-reset
+(deftest full-access-ends-on-reset
   (let [policy (permissions/policy {:interactive? true :full true})
         request #(permissions/authorize! policy (constantly false) %)
         host {:outside-sandbox ["/bin/sh" "-c" "true"]}]
     (doseq [action [host {:GET "https://example.org"} {:mcp :server :tool "update"} {:agent "review" :model "m"} {:search "x"}]]
       (is (true? (request action))))
-    (is (false? (request {:push "main" :routine? false})))
     (permissions/change! policy :reset)
     (is (false? (request host)))
     ;; A flag for one run is stricter than the settings file.
@@ -128,13 +127,13 @@
       (is (not (typed? url)) url))))
 
 (deftest programs-that-run-their-arguments-have-no-prefix
-  (doseq [argv [["sh" "-c" "x"] ["python3" "run"] ["/tmp/tool" "run"] ["./tool" "run"] ["git" "push" "origin"] ["git" "-c" "a=b" "commit"]
+  (doseq [argv [["sh" "-c" "x"] ["python3" "run"] ["/tmp/tool" "run"] ["./tool" "run"] ["git" "-c" "a=b" "commit"]
                 ["git" "config" "x"] ["gh" "api" "user"] ["acme" "auth" "token"] ["acme" "vault" "secrets"] ["npx" "tool"] ["curl" "x"] ["tool"]
                 ;; The agent can write the scripts that these run.
                 ["npm" "run" "build"] ["npm" "install"] ["cargo" "build"]]]
     (is (nil? (permissions/command-prefix argv)) (str argv)))
-  (is (= [["git" "commit"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo"]]
-         (map permissions/command-prefix [["git" "commit" "-m" "x"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo" "branch"]]))))
+  (is (= [["git" "commit"] ["git" "push" "origin"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo"]]
+         (map permissions/command-prefix [["git" "commit" "-m" "x"] ["git" "push" "origin" "main"] ["gh" "pr" "create"] ["wt-slot" "claim" "repo" "branch"]]))))
 
 (deftest kept-approvals-return-in-a-later-session-of-the-same-project-only
   (let [root (.toFile (Files/createTempDirectory "kept" (make-array FileAttribute 0)))

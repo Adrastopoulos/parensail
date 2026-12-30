@@ -294,74 +294,15 @@
     (when-not (zero? exit) (fail! (str "Git: " (str/trim (str out stdout)))))
     stdout))
 
-(defn- remote-state
-  "The remote's default branch and the commit of one branch, from the server. The
-  local copy of these refs is writable in the sandbox."
-  [workspace remote branch]
-  (let [ref (str "refs/heads/" branch)]
-    (reduce (fn [state line]
-              (let [[value name] (str/split line #"\t")]
-                (cond (and (= name "HEAD") (str/starts-with? value "ref: refs/heads/")) (assoc state :default (subs value 16))
-                      (= name "HEAD") (assoc state :head value)
-                      (= name ref) (assoc state :commit value)
-                      :else state)))
-            {} (lines (contact workspace "ls-remote" "--symref" remote "HEAD" ref)))))
-
-(def ^:private pre-push
-  ;; The hook reads the refs from its input, as Git would give them.
-  "printf '%s\\n' \"$1\" > \"$HOME/refs\" && git hook run --ignore-missing --to-stdin=\"$HOME/refs\" pre-push -- \"$2\" \"$3\"")
-
-(defn- run-pre-push! [{:keys [workspace approve] :as session} remote url refs on-host?]
-  (if on-host?
-    (let [file (doto (File/createTempFile "parensail-refs" nil) (spit (str refs "\n")))]
-      (try
-        (host/approve! approve {:hook "pre-push" :cwd workspace})
-        (let [{:keys [exit err stdout]} (execute workspace ["git" "hook" "run" "--ignore-missing" (str "--to-stdin=" file)
-                                                            "pre-push" "--" remote url])]
-          (when-not (zero? exit) (fail! (str "Not pushed. The pre-push hook failed:\n" (str/trim (str stdout err))))))
-        (finally (.delete file))))
-    (let [{:keys [exit out err]} (host/project (dissoc session :progress!) "/bin/sh" "-c" pre-push "sh" refs remote url)]
-      (when-not (zero? exit)
-        (fail! (str "Not pushed. The pre-push hook failed in the sandbox:\n" (str/trim (str out err))
-                    "\nCorrect what it reports. Only if it failed because the sandbox is offline, use {:host-hook true}."))))))
-
-(def ^:private none (apply str (repeat 40 "0")))
-
 (defn push!
-  "Pushes one branch to the branch of the same name. A new commit on a task
-  branch needs no consent. The default branch and a rewritten branch do."
-  [{:keys [approve] :as session} {:strs [branch remote force host-hook dir]}]
-  (when-not (every? #(or (nil? %) (string? %)) [branch remote]) (fail! "Give :branch and :remote as text."))
+  "Runs git push with the user's credentials and hooks. It asks like each other command
+  outside the sandbox. :force stops at commits on the remote that nobody has fetched."
+  [session {:strs [branch remote force dir]}]
   (let [workspace (host/directory session dir)
-        session (assoc session :workspace workspace)
-        _ (check-config! workspace (some-> (:dirs session) deref))
         remote (remote! workspace remote)
-        branch (or branch (output workspace "symbolic-ref" "--quiet" "--short" "HEAD")
-                   (fail! "Not on a branch. Give :branch."))
-        ref (str "refs/heads/" branch)
-        _ (when-not (output workspace "check-ref-format" "--branch" branch) (fail! "Invalid branch name."))
-        commit (or (output workspace "rev-parse" "--verify" "--quiet" (str ref "^{commit}")) (fail! "No such branch."))
-        {:keys [default head] before :commit} (remote-state workspace remote branch)
-        rewrite? (boolean (and before (not (zero? (:exit (git workspace "merge-base" "--is-ancestor" before commit))))))
-        shared? (contains? (into #{"main" "master"} (some-> default list)) branch)
-        ;; This can differ from the URL that the server's state came from.
-        url (output workspace "remote" "get-url" "--push" remote)]
-    (cond
-      (= before commit) {:pushed false :branch branch :commit commit :note "The remote already has this commit."}
-      (and rewrite? (not force))
-      (fail! "The remote branch has commits that this branch does not. Use (git/fetch) and rebase, or ask with {:force true}.")
-      :else
-      (do
-        (host/approve! approve {:push branch :remote remote :url url :commit commit :before before
-                                :rewrite? rewrite? :routine? (not (or shared? rewrite?))
-                                ;; Compare with commits that the server named.
-                                :changes (output workspace "log" "--oneline" "--no-decorate" "-20"
-                                                 (if-let [base (or before head)] (str base ".." commit) commit))})
-        (run-pre-push! session remote url (str ref " " commit " " ref " " (or before none)) (true? host-hook))
-        (contact workspace "push" "--no-verify" "--porcelain"
-                 (str "--force-with-lease=" ref ":" (or before ""))
-                 remote (str (when rewrite? "+") commit ":" ref))
-        {:pushed true :branch branch :commit commit :remote remote}))))
+        branch (or branch (output workspace "symbolic-ref" "--quiet" "--short" "HEAD") (fail! "Not on a branch. Give :branch."))]
+    (apply host/run (assoc session :workspace workspace)
+           (concat ["git" "push"] (when force ["--force-with-lease"]) [remote branch]))))
 
 (defn fetch!
   "Updates the local copy of a configured remote's branches."
@@ -466,8 +407,7 @@
 
 (defn operations [session]
   {"git/push"
-   {:usage (str "(git/push) or (git/push {:branch name :remote name :force true}) pushes commits with the user's credentials."
-                " Task branches need no approval; the default branch and rewritten history do. Runs the pre-push hook."
+   {:usage (str "(git/push) or (git/push {:branch name :remote name :force true}) runs git push outside the sandbox, with --force-with-lease for :force."
                 " For an added directory, give its path as :dir.")
     :invoke (fn ([] (push! session {})) ([options] (push! session options)))}
    "git/fetch"
