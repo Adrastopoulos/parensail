@@ -55,6 +55,7 @@
     help (println (if (= "" command) (options/help) (options/help command)))
     version (show-version!)
     (= "help" command) (show-page! topic)
+    (= "bridge" command) ((requiring-resolve 'parensail.protocol.workspace/serve!) opts)
     (= "status" command) (show-status! brief?)
     (and (= "chats" command) saved) (println (term/display (launch/saved-chats opts)))
     (= "chats" command) (show-chats!)

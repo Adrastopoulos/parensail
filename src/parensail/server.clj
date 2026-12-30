@@ -87,7 +87,8 @@
 (defn- event!
   "Shows an event. A notice from before the interface starts waits for it, and one
   from after its end is printed when the terminal is free."
-  [{:keys [peer unsent said]} event]
+  [{:keys [peer unsent said current]} event]
+  (when current (a2a/changed! (:post (:settings @current)) event))
   (let [notice? (= :notice (:type event))]
     (if-let [{:keys [link]} @peer]
       (do (when notice? (swap! said #(vec (take-last 20 (conj % (:text event))))))
@@ -206,6 +207,14 @@
 (defn- model-window [{:keys [windows]} settings]
   #(or (config/context-window settings %) (get @windows %)))
 
+(defn- publish! [{:keys [peer settings current]} {:keys [id] :as session}]
+  (when-let [post (:post settings)]
+    (a2a/serve! post (assoc session :desktop!
+                            (fn [op {:keys [text]}]
+                              (let [{:keys [link ready?]} @peer]
+                                (when (and ready? link (identical? session @current))
+                                  (true? (link/call! link :desktop id op text)))))))))
+
 (defn- open! [{:keys [settings] :as server} options]
   (let [opened (session/open-session (merge settings options))]
     (watch! server opened)
@@ -281,7 +290,7 @@
     (let [opened (open! server (cond-> (assoc (dissoc (:settings old) :fork :source) :resume id)
                                  fork? (assoc :fork (:id old) :source ((:fork-snapshot old)))))]
       (reset! current opened)
-      (when-let [post (:post settings)] (a2a/serve! post opened))
+      (publish! server opened)
       (reset! labels {})
       ((:close! old))
       {:from (:id old) :id (:id opened)})))
@@ -300,7 +309,7 @@
       (watch! server moved)
       (session/warm! moved)
       (reset! current moved)
-      (when-let [post (:post (:settings server))] (a2a/serve! post moved))
+      (publish! server moved)
       (:workspace options))))
 
 (defn- resume-line [{:keys [id state store settings]}]
@@ -362,7 +371,7 @@
     (let [session (session/renew! @current (assoc settings :model-window (model-window server settings)))]
       (watch! server session)
       (reset! current session)
-      (when-let [post (:post (:settings server))] (a2a/serve! post session))
+      (publish! server session)
       (reset! offered nil)
       (session/set-model! session model)
       (session/set-effort! session effort)))
@@ -404,6 +413,7 @@
   (let [session (session/renew! @current {:hooks hooks})]
     (watch! server session)
     (reset! current session)
+    (publish! server session)
     (reset! offered nil)
     (event! server {:type :notice :text (str "Loaded your hooks again: " (str/join ", " (:hooks session)) ".")})))
 
@@ -649,6 +659,7 @@
     (let [session (session/renew! @current {:image image :hooks (:hooks settings)})]
       (watch! server session)
       (reset! current session)
+      (publish! server session)
       (reset! self server)
       (reset! offered nil)
       (image/update! image note))))
@@ -674,7 +685,9 @@
                                (.execute inputs #(attach! @server source))))
                 :on-size (fn [size] (when-let [{:keys [link]} @peer] (link/tell! link :size size)))
                 :on-colors (fn [colors] (when-let [{:keys [link]} @peer] (link/tell! link :colors colors)))
-                :on-pause (fn [on?] (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
+                :on-pause (fn [on?]
+                            (a2a/changed! (:post (:settings @server)) {:type :question})
+                            (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
                 :find-file (links/finder #(when-let [{:keys [settings dirs]} (some-> (:current @server) deref)]
                                             (cons (:workspace settings) @dirs)))
                 :on-open (fn [file] (Thread/startVirtualThread #(open-file! @server file)))
@@ -707,7 +720,7 @@
       (reset! (:current app) (open! app {}))
       (cut-off! app)
       (when-let [text (search/advise! settings)] (event! app {:type :notice :text text}))
-      (when post (a2a/serve! post @(:current app)))
+      (publish! app @(:current app))
       (glass/type-ahead! glass)
       (glass/start! glass #(deliver finished :exit))
       ;; Beside this, so that the person can leave before the interface opens.

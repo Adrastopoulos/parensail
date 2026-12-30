@@ -37,7 +37,7 @@
 (defn- checked [{:keys [functions memory] :as hooks}]
   (check! (map? hooks) "Its last value must be a map.")
   (doseq [[k v] (dissoc hooks :functions :memory)]
-    (check! (#{:beside :before-call :on-cell :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
+    (check! (#{:activity :beside :before-call :on-cell :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
     ;; compose keeps the observers of cells apart, so that one that hangs holds up only itself.
     (check! (or (fn? v) (and (= :on-cell k) (vector? v) (seq v) (every? fn? v))) (pr-str k) " must be a function."))
   (check-stores! memory)
@@ -284,7 +284,8 @@
           (run! #(.join ^Thread % (long farewell-ms)) threads))))))
 
 (def ^:private combine
-  {:before-call first-refusal :on-cell #(into [] (mapcat (fn [f] (if (fn? f) [f] f))) %) :on-message tell-each :on-waiting tell-each :beside beside-each})
+  {:before-call first-refusal :on-cell #(into [] (mapcat (fn [f] (if (fn? f) [f] f))) %) :on-message tell-each :on-waiting tell-each :beside beside-each
+   :activity (fn [readers] (fn [context] (into [] (mapcat #(% context)) readers)))})
 
 (defn- union [k parts]
   (let [entries (keep k parts)
@@ -297,6 +298,7 @@
   "One map of hooks from several independent ones, for the last value of the hooks file.
   Every function for the same event stays active, in the order of the maps:
 
+  :activity                Each reader adds rows to the operator's view.
   :before-call             The first refusal counts. A check that fails refuses the call.
   :on-cell                 Starts in order and ends in reverse order. One that fails or
                            hangs does not keep the others from their start or their

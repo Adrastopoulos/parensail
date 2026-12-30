@@ -143,6 +143,7 @@
                          (.put keys handled)
                          @handled
                          (and (console/rests?) (console/alive?))))
+             :desktop (work console/desktop!)
              :controls (fn [] (console/usages))
              :control (fn [name args] (console/control! name args))
              :define (work (fn [name source]

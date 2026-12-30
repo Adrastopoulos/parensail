@@ -4,6 +4,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [parensail.protocol.a2a :as a2a]
+            [parensail.protocol.a2a.inbox :as inbox]
             [parensail.session.activity :as activity]
             [parensail.agent.loop :as agent]
             [parensail.session.attachment :as attachment]
@@ -572,7 +573,7 @@
   (let [{:keys [model]} @state]
     {:context #(:context @state) :update! #(swap! state update :context %) :job compaction
      :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
-     :notice? #(or (= background-news %) (goal/prompt? %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
+     :notice? #(or (= background-news %) (goal/prompt? %) (inbox/notification? %)) :asked #(some-> (:post settings) a2a/asked)
      :on-cut #(tell-cut! session model %)
      :summarize (activity/beside (:meter session) [] #(ask {:observe %}))}))
 
@@ -721,7 +722,7 @@
   "A turn is over. Without anything that goes on by itself, the chat waits for the
   person. A turn for another agent has given its answer to that one."
   [{:keys [state background hooks-run wakes?]} prompt error]
-  (when (and wakes? (not (a2a/notification? (str (:content (attachment/content prompt))))))
+  (when (and wakes? (not (inbox/notification? (str (:content (attachment/content prompt))))))
     (let [{:keys [messages]} @state]
       (hooks/waits! hooks-run
                     (if error
