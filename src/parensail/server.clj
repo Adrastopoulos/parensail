@@ -300,7 +300,7 @@
       (str "parensail "
            (when (and (or (:switched? settings) (:directory settings)) (not (re-find #"[\p{C}]" dir)))
              (str "-C '" (str/replace dir "'" "'\\''") "' "))
-           "--resume " (subs id 0 8)))))
+           "resume " (subs id 0 8)))))
 
 (defn- reload! [session]
   (when-not (session/reloadable? session)
@@ -652,7 +652,7 @@
                 :on-input (fn [text]
                             (image/person-present! (:image @server))
                             (.execute inputs #(type! @server text)))
-                :on-attach (when-not (= :repl (:action settings))
+                :on-attach (when-not (:direct? settings)
                              (fn [source]
                                (image/person-present! (:image @server))
                                (.execute inputs #(attach! @server source))))
@@ -672,10 +672,10 @@
         base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "") :early (atom {:text "" :opened? false}) :touched (atom false) :said (atom [])
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
-              :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}
+              :interface (assoc (select-keys settings [:direct? :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}
         live (image/open settings (wiring server base))
         app (assoc base :image live)
-        post (when-not (or (= :repl (:action settings)) (:read-only? settings) (:budget settings) (false? (:peers settings)))
+        post (when-not (or (:direct? settings) (:read-only? settings) (:budget settings) (false? (:peers settings)))
                (a2a/open settings #(event! base %)))
         settings (assoc settings :post post :image live :interactive? true :background? (not (:budget settings))
                         :model-window (model-window base settings)

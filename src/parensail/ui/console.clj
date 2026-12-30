@@ -356,9 +356,8 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? colors draft attachments note again? touched? resume welcome message] :as options}]
-  (let [direct? (= :repl action)
-        terminal (term/virtual 80 24)
+  [{:keys [direct? inline? mouse? colors draft attachments note again? touched? resume welcome message] :as options}]
+  (let [terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
                                :status #(client/git-status %) :catalog #(client/catalog)})
         ui (term/open terminal #(suggestions %) #(shortcut! %) (:view bench)

@@ -53,16 +53,16 @@ jobs:
           cli="$HOME/.local/bin/parensail"
           "$cli" --help
           # Editor-launched clients do not inherit a shell package manager's PATH.
-          test "$(PATH=/usr/bin:/bin "$cli" --eval '(+ 40 2)')" = 42
-          test "$("$cli" --eval '(spit "answer" "42") (slurp "answer")')" = '"42"'
+          test "$(PATH=/usr/bin:/bin "$cli" eval '(+ 40 2)')" = 42
+          test "$("$cli" eval '(spit "answer" "42") (slurp "answer")')" = '"42"'
           test "$(cat answer)" = 42
-          test "$("$cli" --read-only --eval '(slurp "answer")')" = '"42"'
-          if "$cli" --read-only --eval '(spit "answer" "changed")'; then
+          test "$("$cli" --read-only eval '(slurp "answer")')" = '"42"'
+          if "$cli" --read-only eval '(spit "answer" "changed")'; then
             echo 'Read-only session wrote to the project' >&2
             exit 1
           fi
           test "$(cat answer)" = 42
-          test "$(printf '(def n 41)\n(inc n)\n(exit)\n' | "$cli" --repl | tail -1)" = 42
-          test "$("$cli" --auto --eval '(:exit (project/run "clojure" "-Sdescribe"))')" = 0
+          test "$(printf '(def n 41)\n(inc n)\n(exit)\n' | "$cli" repl | tail -1)" = 42
+          test "$("$cli" --auto eval '(:exit (project/run "clojure" "-Sdescribe"))')" = 0
           cd "$GITHUB_WORKSPACE"
-          test "$("$cli" --auto --eval '(:exit (project/run "clojure" "-Srepro" "-M:test" "-n" "parensail.commands-test"))')" = 0
+          test "$("$cli" --auto eval '(:exit (project/run "clojure" "-Srepro" "-M:test" "-n" "parensail.commands-test"))')" = 0

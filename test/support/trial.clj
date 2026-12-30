@@ -7,6 +7,7 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.launch :as launch]
             [parensail.main :as main]
             [parensail.platform :as platform]
             [parensail.protocol.acp]
@@ -122,7 +123,7 @@
                         :providers {:trial {:protocol :openai-chat :base-url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/v1")}}}))
   (with-redefs [platform/confined (partial recorded caches)
                 process/terminate! let-end!
-                main/terminal? (constantly true)
+                launch/terminal? (constantly true)
                 glass/connect connect]
     (main/start "--config" (str config) "--provider" "trial" "--model" "trial"))
   (.stop server 0)

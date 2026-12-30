@@ -88,7 +88,7 @@
         (is (some #(str/includes? % "Early question") seen))
         (is (not (str/includes? (peek seen) "Starting…"))))
       (type! "(exit)\r")
-      (is (str/includes? (str @running) "--resume")))))
+      (is (str/includes? (str @running) "parensail resume")))))
 
 (deftest a-person-can-leave-while-the-live-process-does-not-start
   (let [process (promise)]

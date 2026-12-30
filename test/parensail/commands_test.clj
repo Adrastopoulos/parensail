@@ -33,7 +33,7 @@
     (is (str/includes? detail "(model [\"id\"])"))
     (is (str/includes? detail (choices "model")))
     (is (not (str/includes? detail "models")))
-    (is (thrown-with-msg? Exception #"No function" (commands/help chat "mod")))))
+    (is (thrown-with-msg? Exception #"no function" (commands/help chat "mod")))))
 
 (deftest a-suggestion-is-a-complete-call-and-code-gets-none
   (let [rows #(commands/completions chat % {:models (constantly ["a" "b\"c"]) :model "a"})]
@@ -58,7 +58,7 @@
 
 (deftest direct-repl-excludes-chat-functions-and-arguments
   (is (seq (commands/completions direct "(sta" {})))
-  (is (thrown-with-msg? Exception #"No function" (commands/help direct "model")))
+  (is (thrown-with-msg? Exception #"no function" (commands/help direct "model")))
   (doseq [prefix ["(mod" "(model " "(resume "]]
     (is (empty? (commands/completions direct prefix {})))))
 

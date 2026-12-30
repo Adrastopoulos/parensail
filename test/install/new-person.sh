@@ -23,16 +23,16 @@ cd "$home/a project"
 parensail=$home/.local/bin/parensail
 person "$parensail" --version
 
-if ! person "$parensail" --eval 1 > "$home/said" 2>&1; then
+if ! person "$parensail" eval 1 > "$home/said" 2>&1; then
     # The first start on Linux says what the sandbox needs, in one command.
     cat "$home/said"
     grep -o 'sudo sh -c .*' "$home/said" > "$home/prepare.sh"
     sh -e "$home/prepare.sh" > "$home/log" 2>&1 || { cat "$home/log" >&2; exit 1; }
 fi
 
-want 42 "$(person "$parensail" --eval '(+ 40 2)')"
-want '"42"' "$(person "$parensail" --eval '(spit "answer" "42") (slurp "answer")')"
-if person "$parensail" --eval '(slurp "https://example.org")' > /dev/null 2>&1; then echo 'The sandbox has a network.' >&2; exit 1; fi
+want 42 "$(person "$parensail" eval '(+ 40 2)')"
+want '"42"' "$(person "$parensail" eval '(spit "answer" "42") (slurp "answer")')"
+if person "$parensail" eval '(slurp "https://example.org")' > /dev/null 2>&1; then echo 'The sandbox has a network.' >&2; exit 1; fi
 # Without a model, a script is told what to do.
 if echo hello | person "$parensail" > "$home/said" 2>&1; then exit 1; fi
 cat "$home/said"

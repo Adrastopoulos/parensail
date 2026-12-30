@@ -13,7 +13,9 @@
             [parensail.protocol.a2a.sdk :as sdk]
             [parensail.protocol.a2a.tasks :as tasks]
             [parensail.protocol.link :as link]
-            [parensail.main :as main]
+            [parensail.launch :as launch]
+            [parensail.options :as options]
+            [parensail.script :as script]
             [parensail.session.media :as media]
             [parensail.setup :as setup]
             [support.pictures :refer [base64 huge-png picture]]
@@ -256,8 +258,8 @@
         (fn [connection requests]
           (let [trace (java.io.StringWriter.)
                 stdout (binding [*err* trace]
-                         (with-out-str (#'main/script (assoc settings :connection connection :prompt "Give the number only."
-                                                             :verbose true :yes true) nil)))]
+                         (with-out-str (script/run! (assoc settings :connection connection :prompt "Give the number only."
+                                                           :verbose true :yes true) nil)))]
             (is (= "7\n" stdout))
             (is (str/includes? (str trace) "(+ 3 4)"))
             (is (= "7" (:content (peek (get-in @requests [1 :body :messages])))))))))))
@@ -267,16 +269,16 @@
     (fn [root settings]
       (io/copy red (io/file root "a.png"))
       (io/copy blue (io/file root "b.jpg"))
-      (let [options (#'main/parse ["--image" (str root "/a.png") "--image" (str root "/b.jpg") "Compare" "them"])]
+      (let [options (options/parse ["--image" (str root "/a.png") "--image" (str root "/b.jpg") "Compare" "them"])]
         (is (= "Compare them" (:prompt options)))
         (http/with-provider :openai-chat [(answer "Different.")]
           (fn [connection requests]
-            (#'main/script (merge settings options {:connection connection}) nil)
+            (script/run! (merge settings options {:connection connection}) nil)
             (is (= [red-url blue-url] (urls (first @requests))))
             (is (thrown-with-msg? Exception #"No image file"
-                                  (#'main/script (assoc settings :connection connection :prompt "x" :image-files [(str root "/none.png")]) nil)))
+                                  (script/run! (assoc settings :connection connection :prompt "x" :image-files [(str root "/none.png")]) nil)))
             (is (= 1 (count @requests)))))
-        (is (thrown-with-msg? Exception #"Incompatible" (#'main/run {:image-files ["a.png"] :eval "1"})))))))
+        (is (thrown-with-msg? Exception #"needs a prompt" (launch/run! {:command "" :image-files ["a.png"]})))))))
 
 (defn- by-request
   "The terminal also asks for the model list, at any time."
@@ -322,7 +324,7 @@
                   (is (await! (shown? "Second answer.")))
                   (is (= "Only text" (:content (last (get-in (second (prompts @all-requests)) [:body :messages])))))
                   (send! "(exit)\r")
-                  (is (str/includes? (str (deref running 10000 nil)) "--resume")))))))))))
+                  (is (str/includes? (str (deref running 10000 nil)) "parensail resume")))))))))))
 
 (defn- with-app
   "Runs the terminal app with a model that gives these replies. A reply of :crash
@@ -351,7 +353,7 @@
                 (is (shows? "❯"))
                 (f type! shows? all-requests)
                 (type! "(exit)")
-                (is (str/includes? (str (deref running 10000 nil)) "--resume"))))))))))
+                (is (str/includes? (str (deref running 10000 nil)) "parensail resume"))))))))))
 
 (deftest work-goes-on-by-itself-after-the-interface-crashes
   (with-files
@@ -393,11 +395,11 @@
 
 (deftest a-chat-with-a-first-message-needs-the-message-a-terminal-and-no-budget
   (let [run (fn [terminal? & args]
-              (with-redefs-fn {#'main/terminal? (constantly terminal?)
-                               #'main/work (fn [opts] (select-keys opts [:chat :prompt :resume]))
+              (with-redefs-fn {#'launch/terminal? (constantly terminal?)
+                               #'launch/work (fn [opts] (select-keys opts [:chat :prompt :resume]))
                                #'setup/needed? (constantly false)}
-                #(#'main/run (#'main/parse args))))]
-    (is (= {:chat true :prompt "Fix it" :resume "abc"} (run true "--chat" "--resume" "abc" "Fix" "it")))
-    (is (thrown-with-msg? Exception #"Expected a prompt" (run true "--chat")))
+                #(launch/run! (options/parse args))))]
+    (is (= {:chat true :prompt "Fix it" :resume "abc"} (run true "--chat" "resume" "abc" "Fix" "it")))
+    (is (thrown-with-msg? Exception #"needs a prompt" (run true "--chat")))
     (is (thrown-with-msg? Exception #"needs a terminal" (run false "--chat" "Fix it")))
-    (is (thrown-with-msg? Exception #"Incompatible" (run true "--chat" "--persist" "1h" "Fix it")))))
+    (is (thrown-with-msg? Exception #"contradict" (run true "--chat" "--persist" "1h" "Fix it")))))

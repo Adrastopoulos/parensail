@@ -126,9 +126,9 @@
                                         (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
                       (not provider) (env "PARENSAIL_API_KEY"))]
     (when (str/blank? base-url)
-      (throw (ex-info (str "No model service is set. `parensail --setup` asks for one, or name it in "
+      (throw (ex-info (str "No model service is set. `parensail setup` asks for one, or name it in "
                            (default-file) " or PARENSAIL_BASE_URL.") {})))
     (when (and api-key-env (str/blank? api-key))
-      (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `parensail --setup`.") {})))
+      (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `parensail setup`.") {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
       codex-url (assoc :codex-url codex-url))))
