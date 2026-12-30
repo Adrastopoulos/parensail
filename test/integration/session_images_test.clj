@@ -219,7 +219,7 @@
     (fn [root _]
       (let [red-file (io/file root "my shot.png")
             told (atom [])
-            server {:peer (atom {:link :link :ready? true}) :early (atom {:text "" :opened? true}) :staged (atom {}) :labels (atom {})
+            server {:peer (atom {:link :link :ready? true}) :early (atom {:text "" :opened? true}) :said (atom []) :staged (atom {}) :labels (atom {})
                     :current (atom {:state (atom {:messages [{:role "user" :content "[Image 4]" :images [{}]}]})})}
             attach! (fn [text]
                       (reset! told [])

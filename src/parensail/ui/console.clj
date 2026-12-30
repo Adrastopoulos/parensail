@@ -338,6 +338,13 @@
   (changed!)
   true)
 
+(defn rests?
+  "Whether another process can go on from here with the saved chat and the draft."
+  []
+  (if-let [{:keys [ui] :as app} @app]
+    (and (interaction/rests? app) (nil? @(:inspector ui)))
+    false))
+
 (defn- read-loop [{:keys [ui] :as app} draft]
   (loop [draft draft]
     (refresh-options! app)
@@ -349,7 +356,7 @@
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
-  [{:keys [action inline? mouse? colors draft attachments note again? resume welcome message] :as options}]
+  [{:keys [action inline? mouse? colors draft attachments note again? touched? resume welcome message] :as options}]
   (let [direct? (= :repl action)
         terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
@@ -359,7 +366,7 @@
                        :paint! #(client/tell! :frame %) :print! #(client/tell! :print %)
                        :copy! #(client/copy! %) :repaint! #(client/tell! :repaint)
                        :defect! (fn [^Throwable e] (client/tell! :defect (str (.getSimpleName (class e)) ": " (ex-message e))))})
-        new? (and welcome (not again?) (empty? (:messages @client/current)))
+        new? (and welcome (not touched?) (empty? (:messages @client/current)))
         opened (assoc (interaction/begin ui options) :bench bench :direct? direct?
                       :starters (atom (when new? (for [[text why] (:starters welcome)] [text why {:open text}])))
                       :recent (atom nil) :files (atom nil) :directories (atom nil))
@@ -371,7 +378,7 @@
     (when (and (or resume again?) (not direct?) (seq (:messages session)))
       ((:discover! bench))
       ;; After a restart of this process the session, with its REPL, continues.
-      (if again? (restore-screen! ui (:messages session)) (resume-info ui session)))
+      (if (and again? touched?) (restore-screen! ui (:messages session)) (resume-info ui session)))
     (when-let [problem (:problem (:live session))] (term/error! ui problem))
     (when-let [skipped (seq (:skipped (:live session)))]
       (term/note! ui (str "Saved live changes skipped, because the release changed below them: " (str/join ", " skipped))))
