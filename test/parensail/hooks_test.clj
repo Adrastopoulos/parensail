@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.jobs :as jobs]
             [parensail.config :as config]
+            [parensail.agent.goal :as goal]
             [parensail.hooks :as hooks]
             [support.http :as http]
             [parensail.image :as image]
@@ -201,7 +202,7 @@
 (deftest every-namespace-of-the-repl-is-closed-to-the-functions-of-a-hooks-file
   (with-hooks {} []
     (fn [s _ _]
-      (doseq [space (set (map #(first (str/split % #"/")) (filter #(str/includes? % "/") (keys (session/functions s)))))]
+      (doseq [space (set (map #(first (str/split % #"/")) (filter #(str/includes? % "/") (concat (keys (session/functions s)) (keys (goal/operations nil))))))]
         (is (contains? @#'hooks/taken space) space)))))
 
 (deftest the-example-holds-helpers-while-the-budget-runs-dry
