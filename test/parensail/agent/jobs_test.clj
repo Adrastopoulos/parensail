@@ -93,6 +93,18 @@
             (Thread/sleep 2500)
             (is (not (jobs/news? table)) "A stopped job says nothing.")))))))
 
+(deftest news-come-in-the-order-in-which-they-happened
+  (let [table (jobs/open (constantly nil))
+        ids (mapv str (range 12))]
+    (doseq [id ids]
+      (if (even? (parse-long id))
+        (jobs/note! table {:id id :text (str "News " id ".")})
+        (do (jobs/add! table {:id id :kind :command :label (str "make " id)})
+            (jobs/end! table id {:state :finished :exit 0}))))
+    (is (= ids (jobs/ready table)))
+    (is (= ids (map #(or (second (re-find #"^News (\d+)" %)) (second (re-find #"\(make (\d+)\)" %))) (str/split (jobs/news! table) #"\n\n"))))
+    (is (not (jobs/news? table)))))
+
 (deftest the-operator-can-read-pages-without-triggering-or-consuming-a-turn
   (with-room {}
     (fn [s _ ready]

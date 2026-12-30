@@ -10,13 +10,13 @@
 
 (defn- phase
   "What the ledger should have about an entry of the table, or nil."
-  [{:keys [kind state pending? stopping?]}]
+  [{:keys [kind state stopping?]} news?]
   (when (#{:cell :command} kind)
     (cond (or stopping? (= :running state)) :running
-          pending? :ended)))
+          news? :ended)))
 
-(defn- save! [{:keys [ledger saved]} id {:keys [kind label] :as entry}]
-  (let [now (phase entry)]
+(defn- save! [{:keys [ledger background saved]} id {:keys [kind label] :as entry}]
+  (let [now (phase entry (jobs/news? background id))]
     ;; What ends together with this process did not end by itself.
     (when-not (or (= now (@saved id)) (process/shutting-down?))
       (case now

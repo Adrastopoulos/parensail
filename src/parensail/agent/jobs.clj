@@ -17,7 +17,11 @@
 (def ^:private log-news "What the model gets of a log without asking, in bytes." 4000)
 (def ^:private report-news "The same of a text that was written for it." 16000)
 
-(defn open [event!] (atom {:generation 0 :entries {} :notes (array-map) :event! event!}))
+(defn open
+  "A table with :entries by ID, and with the :news that the model has not heard, in the
+  order in which they came: :id and :text, or for an entry that ended only its :id."
+  [event!]
+  (atom {:generation 0 :entries {} :news [] :event! event!}))
 
 (defn connect!
   "Sends the events of a table to the session that has it now."
@@ -25,6 +29,15 @@
   (swap! jobs assoc :event! event!))
 
 (defn new-id [] (subs (str (random-uuid)) 0 8))
+
+(defn- without
+  "The table without the news of these IDs."
+  [table & ids]
+  (update table :news #(filterv (comp not (set ids) :id) %)))
+
+(defn- with-news [table {:keys [id] :as item}] (update (without table id) :news conj item))
+
+(defn- news-of? [{:keys [news]} id] (boolean (some #(= id (:id %)) news)))
 
 ;; Waiting. The monitor of the table tells of every change that can matter.
 
@@ -81,31 +94,32 @@
   [jobs id offset collect?]
   (when-not (or (nil? offset) (nat-int? offset)) (throw (ex-info "Give an offset within the output, from 0." {:argument true})))
   (locking jobs
-    (let [{:keys [state output errors pending?] :as entry} (entry! jobs id)
+    (let [{:keys [state output errors] :as entry} (entry! jobs id)
           value (merge (summary entry)
                        (when output (if offset (output/page output offset page-size) {:out (output/excerpt output page-size)})))]
       (if (= state :running)
         (if-let [progress (progress-text entry)] (assoc value :progress progress) value)
-        (do (when (and pending? collect?) (swap! jobs update-in [:entries id] dissoc :pending?))
+        (do (when collect? (swap! jobs without id))
             (cond-> value (not (str/blank? errors)) (assoc :err errors)))))))
 
 ;; News for the model
 
-(defn news? [jobs]
-  (let [{:keys [notes entries]} @jobs]
-    (boolean (or (seq notes) (some :pending? (vals entries))))))
+(defn news?
+  "Whether there are news, or news about this ID."
+  ([jobs] (boolean (seq (:news @jobs))))
+  ([jobs id] (news-of? @jobs id)))
 
 (defn told?
   "Whether a job has ended and the model has heard of it. One that the table no
   longer has is old."
   [jobs id]
-  (let [{:keys [state pending?]} (get-in @jobs [:entries id])]
-    (and (not= :running state) (not pending?))))
+  (let [table @jobs]
+    (and (not= :running (get-in table [:entries id :state])) (not (news-of? table id)))))
 
-(defn heard!
-  "The model has the end of a job from elsewhere, so it is no news."
+(defn untell!
+  "The model has this from elsewhere, or need not hear it any more."
   [jobs id]
-  (swap! jobs update :entries #(if (% id) (update % id dissoc :pending?) %))
+  (swap! jobs without id)
   nil)
 
 (defn closed?
@@ -121,8 +135,8 @@
 (defn ready
   "The IDs of the news that nobody has told the model, and that wake it."
   [jobs]
-  (let [{:keys [notes entries]} @jobs]
-    (into (vec (keys notes)) (keep (fn [[id entry]] (when (and (:pending? entry) (not (gentle entry))) id))) entries)))
+  (let [{:keys [news entries]} @jobs]
+    (into [] (comp (remove #(and (nil? (:text %)) (gentle (entries (:id %))))) (map :id)) news)))
 
 (defn- tell-event! [jobs id text]
   (when-let [event! (:event! @jobs)] (event! {:type :job-ready :id id :wake? true :text text})))
@@ -130,18 +144,14 @@
 (defn note!
   "One notice for the model, which code of the core made. It waits for the next
   result or prompt. The same id again replaces a notice that the model has not got."
-  [jobs {:keys [id text]}]
-  (locking jobs (swap! jobs update :notes assoc id text) (signal! jobs)))
+  [jobs notice]
+  (locking jobs (swap! jobs with-news (select-keys notice [:id :text])) (signal! jobs)))
 
 (defn tell!
   "The same, and wakes the chat if it rests."
   [jobs {:keys [id] :as notice}]
   (note! jobs notice)
   (tell-event! jobs id nil))
-
-(defn untell! [jobs id]
-  (swap! jobs update :notes dissoc id)
-  nil)
 
 (defn- seconds [{:keys [started ended]}]
   (when (and started ended) (str " after " (quot (- ended started) 1000000000) " s")))
@@ -170,18 +180,18 @@
   gives it to the model beside a prompt or a result, never as words of the person."
   [jobs]
   (locking jobs
-    (let [[{:keys [notes entries]}] (swap-vals! jobs #(-> % (assoc :notes (array-map))
-                                                          (update :entries update-vals (fn [entry] (dissoc entry :pending?)))))
-          ended (sort-by :ended (filter :pending? (vals entries)))]
-      (not-empty (str/join "\n\n" (concat (map report ended) (vals notes)))))))
+    (let [[{:keys [news entries]}] (swap-vals! jobs assoc :news [])]
+      (not-empty (str/join "\n\n" (for [{:keys [id text]} news] (or text (report (entries id)))))))))
 
 ;; Entries
 
-(defn- room [entries]
+(defn- room
+  "The entries of a table with space for one more."
+  [{:keys [entries] :as table}]
   ;; Do not retain output forever or discard an unread notification to make space.
   (if (< (count entries) entry-limit)
     entries
-    (if-let [old (first (sort-by :started (remove #(or (:pending? %) (= :running (:state %))) (vals entries))))]
+    (if-let [old (first (sort-by :started (remove #(or (news-of? table (:id %)) (= :running (:state %))) (vals entries))))]
       (dissoc entries (:id old))
       entries)))
 
@@ -223,7 +233,7 @@
   [jobs {:keys [id label] :as entry}]
   (let [entry (merge {:id (or id (new-id)) :state :running :started (System/nanoTime)} entry
                      {:label (subs label 0 (min 200 (count label)))})]
-    (swap! jobs update :entries #(assoc (room %) (:id entry) entry))
+    (swap! jobs #(assoc % :entries (assoc (room %) (:id entry) entry)))
     (when (and (= :running (:state entry)) (:output entry)) (watch-silence! jobs (:id entry)))
     entry))
 
@@ -238,8 +248,9 @@
                       (let [entry (get-in @jobs [:entries id])]
                         (when (= :running (:state entry))
                           (let [final (-> entry (dissoc :progress :stop! :kill!) (merge (with-text result id)))
-                                final (assoc final :pending? (not (or quiet? (= :silent (gentle final)))) :ended (System/nanoTime))]
-                            (swap! jobs #(-> % (assoc-in [:entries id] final) (update :notes dissoc (str "silent-" id))))
+                                final (assoc final :ended (System/nanoTime))]
+                            (swap! jobs #(cond-> (without (assoc-in % [:entries id] final) (str "silent-" id))
+                                           (not (or quiet? (= :silent (gentle final)))) (with-news {:id id})))
                             (signal! jobs)
                             final))))]
      (when-let [event! (:event! @jobs)]
@@ -255,8 +266,8 @@
   Returns [] after ms, if there is a limit, or at once when the person has a message
   for the turn."
   [jobs ids ms]
-  (let [found (fn [] (let [{:keys [entries notes]} @jobs]
-                       (filterv #(or (contains? notes %) (not= :running (get-in entries [% :state]))) ids)))]
+  (let [found (fn [] (let [table @jobs]
+                       (filterv #(or (news-of? table %) (not= :running (get-in table [:entries % :state]))) ids)))]
     (wait-for! jobs #(or (pressing? jobs) (seq (found))) (if ms (timer ms) (constantly nil)))
     (found)))
 
@@ -353,9 +364,9 @@
   entry is :stopping? until its work has ended."
   [jobs entries]
   (let [ended (System/nanoTime)
-        quiet #(-> % (cond-> (= :running (:state %)) (assoc :state :stopped :ended ended :stopping? true)) (dissoc :pending? :progress :stop! :kill!))
+        quiet #(-> % (cond-> (= :running (:state %)) (assoc :state :stopped :ended ended :stopping? true)) (dissoc :progress :stop! :kill!))
         stops (do (swap! jobs (fn [now]
-                                (reduce (fn [now {:keys [id]}] (-> now (update-in [:entries id] quiet) (update :notes dissoc (str "silent-" id)))) now entries)))
+                                (reduce (fn [now {:keys [id]}] (without (update-in now [:entries id] quiet) id (str "silent-" id))) now entries)))
                   (signal! jobs)
                   ;; At the same time, because each can take a moment to end.
                   (mapv (fn [{:keys [stop!] :as entry}] [entry (future (when stop! (stop!)))]) entries))
@@ -379,7 +390,7 @@
   later. Returns the entries that did not react."
   [jobs close?]
   (let [state (locking jobs
-                (swap! jobs #(cond-> (assoc (update % :generation inc) :notes (array-map)) close? (assoc :closed? true))))]
+                (swap! jobs #(cond-> (assoc (update % :generation inc) :news []) close? (assoc :closed? true))))]
     (end-all! jobs (vals (:entries state)))))
 
 (defn- start-command! [{:keys [commands approve command-timeout-seconds] :as session} args]
