@@ -10,7 +10,7 @@
 ;; A load of 1 is all that a request can have: four fifths of the window, or all
 ;; images. These notes begin at 70% of the window.
 (def ^:private prepare-at 7/8)
-(def ^:private tail-share "The newest messages that a cut leaves as they are." 1/10)
+(def ^:private usual-tail "The share of a request that the newest messages have which a cut leaves as they are." 1/10)
 
 (def ^:private often
   "More cuts than this within calm-ms are a fault: the notes cost more than the work."
@@ -30,7 +30,7 @@
 (defn- tail-start
   "Where the newest messages begin that a cut keeps. They always include the last
   message of the assistant, with the results of its calls."
-  [{:keys [capacity] :as env} messages]
+  [{:keys [capacity tail-share] :or {tail-share usual-tail} :as env} messages]
   (let [capacity (capacity (context/size messages))
         latest (or (last (keep-indexed (fn [i {:keys [role]}] (when (= "assistant" role) i)) messages)) 0)]
     (loop [i (dec (count messages)), total nil, start latest]
@@ -180,6 +180,29 @@
   "Ends the notes in progress. Call it when the chat closes."
   [job]
   (when-let [^Thread thread (:thread @job)] (.interrupt thread)))
+
+(defn cut-now!
+  "Cuts between two turns, because the person asks for it. The model writes the notes
+  while this waits. Only its last answer stays as it is. instructions are the words of
+  the person about the notes, or nil. env is that of `keep-in-window`. Without the notes
+  nothing changes."
+  [{:keys [context update! summarize job on-cut] :as env} tool system messages instructions]
+  (let [before (context)
+        env (assoc env :tail-share 0)]
+    (when-not (> (tail-start env messages) (:through before 0))
+      (throw (ex-info "There is nothing to summarize yet." {})))
+    ;; Notes in progress tell less than the ones that follow.
+    (when-let [^Thread thread (:thread @job)]
+      (.interrupt thread)
+      (.join thread 5000))
+    (let [request (str notes-request (when instructions (str "\n\nThe user asked for these notes now, and wrote about them:\n" instructions)))
+          {:keys [content]} (summarize tool (conj (context/view (into [system] messages) before) {:role "user" :content request}))]
+      (when (str/blank? content) (throw (ex-info "The model wrote no summary, so nothing changed. Try again." {})))
+      (let [after (-> (cut env messages (assoc before :next {:summary content :covers (count messages)}))
+                      ;; This cut is no sign that the window is too small.
+                      (assoc :cuts (vec (:cuts before))))]
+        (update! (constantly after))
+        (when on-cut (on-cut after))))))
 
 (defn keep-in-window
   "The :compact, :complete and :checkpoint! of one turn of an agent loop. messages is

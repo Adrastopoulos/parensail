@@ -15,7 +15,7 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
-           [java.util.concurrent LinkedBlockingQueue]
+           [java.util.concurrent LinkedBlockingQueue TimeUnit]
            [org.jline.terminal Size]
            [org.jline.terminal.impl LineDisciplineTerminal]))
 
@@ -58,8 +58,10 @@
         ;; A change of the screen is an event, so nothing here has to look again and again.
         shows! (fn [& texts]
                  (loop [seen []]
-                   (let [{:keys [frame starting]} (.take screens)
+                   (let [{:keys [frame starting] :as screen} (.poll screens 60 TimeUnit/SECONDS)
                          shown (plain (str/join "\n" (cons starting (:rows frame))))]
+                     (when-not screen
+                       (throw (ex-info (str "The screen never showed " (pr-str texts) ". It shows:\n" (peek seen)) {})))
                      (if (every? #(str/includes? shown %) texts) (conj seen shown) (recur (conj seen shown))))))]
     (try
       (http/with-provider :openai-chat (model answers)
@@ -137,17 +139,23 @@
       @running)))
 
 (deftest control-forms-and-shell-lines-run-without-reaching-the-model
-  ;; The model has one answer, so a line that reached it would take that away.
-  (with-app {} [(answer "The only answer.")] (fn [_])
+  ;; A line that reached the model would take the answer to the next one away.
+  (with-app {} [(answer "The only answer.") (answer "Notes.")] (fn [_])
     (fn [type! shows! running]
       (shows! "Ask anything")
       (type! "(help \"modle\")\r")
       (shows! "There is no page and no function \"modle\".")
-      (type! "(trace :quiet)\r")
-      (shows! "Trace: quiet")
+      (type! "(trace :full)\r")
+      (shows! "Trace: full")
       (type! "(shell \"echo from the $((40 + 2))nd shell; exit 3\")\r")
       (shows! "from the 42nd shell" "exit 3")
+      (type! "(shell \"echo beg$((40 + 2))un; sleep 600\")\r")
+      (shows! "beg42un")
+      (type! "\033")
+      (shows! "Stopped.")
       (type! "/usr/bin/env is what?\r")
       (shows! "The only answer.")
+      (type! "(compact \"Keep the path.\")\r")
+      (shows! "are now a summary")
       (type! "(exit)\r")
       @running)))

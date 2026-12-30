@@ -545,6 +545,8 @@
                    (session/receive! (session) #(boolean (and link (link/closed? link)))))
                  nil)
       :aside (fn [question] (session/aside! (session) question))
+      ;; :compact is what a turn asks for.
+      :summarize (fn [instructions] (session/compact! (session) instructions))
       :update (fn []
                 (try (update! server)
                      ;; Nothing was replaced, so no later interface may go on because of it.

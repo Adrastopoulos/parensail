@@ -181,6 +181,47 @@
               (is (= 1 (count (filter #(str/includes? % "refused the request as too long") @notices))))
               (finally ((:close! s))))))))))
 
+(deftest a-person-can-have-the-summary-now-with-their-instructions
+  (let [answer (fn [text] (http/sse {:choices [{:delta {:content text} :finish_reason "stop"}]} "[DONE]"))
+        notices (atom [])]
+    (http/with-provider :openai-chat [(answer "First.") (answer "Second.") (answer "") (answer "The port is 4711.") (answer "Third.")]
+      (fn [connection requests]
+        (let [s (session/open-session {:connection connection :workspace "." :model "m" :interactive? true
+                                       :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
+              sent #(:messages (:body (nth @requests %)))
+              context #(:context @(:state s))]
+          (try
+            (is (thrown-with-msg? Exception #"nothing to summarize" (session/compact! s nil)))
+            (session/prompt! s "Which port?")
+            (session/prompt! s "Why?")
+            (is (thrown? Exception (session/compact! s nil)) "the model writes nothing")
+            (is (nil? (:text (context))) "a failure changes nothing")
+            (session/compact! s "Keep the port.")
+            (is (= (sent 1) (vec (take (count (sent 1)) (sent 3)))) "the request has the start that the provider knows")
+            (is (str/ends-with? (:content (peek (sent 3))) "Keep the port."))
+            (is (thrown-with-msg? Exception #"nothing to summarize" (session/compact! s nil)))
+            (is (some #(str/includes? % "are now a summary") @notices))
+            (session/prompt! s "Go on")
+            (let [[_ summary & others] (sent 4)]
+              (is (str/includes? (:content summary) "The port is 4711."))
+              (is (str/includes? (:content summary) "Which port?") "the words of the person stay")
+              (is (= ["Second." "Go on"] (map :content others))))
+            (is (= 6 (count (:messages @(:state s)))) "the chat itself keeps everything")
+            (finally ((:close! s)))))))))
+
+(deftest a-stopped-summary-leaves-the-chat-as-it-was
+  (let [asked (promise) go (promise) ended (promise)
+        messages (into [] (mapcat #(exchange % 100)) (range 3))
+        {:keys [held turn]} (chat {})
+        env {:context #(deref held) :update! #(swap! held %) :job (atom nil) :capacity (constantly 10000)
+             :summarize (fn [_ _] (deliver asked true) @go {:content "Late."})}
+        thread (Thread/startVirtualThread #(deliver ended (try (compaction/cut-now! env nil system messages nil) (catch InterruptedException e e))))]
+    @asked
+    (.interrupt thread)
+    (is (instance? InterruptedException @ended))
+    (is (nil? @held))
+    (is (= (into [system] messages) (sent (turn messages) messages)))))
+
 ;; A whole session
 
 (defn- notes? [{:keys [body]}]
