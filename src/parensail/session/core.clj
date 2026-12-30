@@ -554,14 +554,51 @@
 (def ^:private background-news
   "Background notification, not a new instruction. Use what ended to continue only the requested work.")
 
-(defn- turn! [{:keys [event! state settings operations paths images measured compaction refused] :as session} prompt time-budget]
+(defn- asker
+  "A function that makes a :complete from what is special about a request to the model of
+  this chat."
+  [{:keys [state settings images]}]
+  (let [{:keys [model effort]} @state
+        request {:connection (:connection settings) :model model :effort effort
+                 :price (config/price settings model) :long-cache? (not (:prompt settings)) :emit (constantly nil)}]
+    (fn [special]
+      (let [complete (provider/completer (merge request special))]
+        (fn [tool messages] (complete tool (media/for-model images messages)))))))
+
+(defn- window
+  "What `compaction` has to know about this chat, in a turn and between two turns."
+  [{:keys [state settings images measured compaction] :as session} ask]
+  (let [{:keys [model]} @state]
+    {:context #(:context @state) :update! #(swap! state update :context %) :job compaction
+     :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
+     :notice? #(or (= background-news %) (goal/prompt? %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
+     :on-cut #(tell-cut! session model %)
+     :summarize (activity/beside (:meter session) [] #(ask {:observe %}))}))
+
+(defn compact!
+  "Replaces the messages of the chat with a summary now. Runs on the regular turn lane.
+  instructions tell what the summary must keep, or are nil."
+  [{:keys [state settings event!] :as session} instructions]
+  (when-not (:connection settings) (throw (ex-info "A summary needs a model." {})))
+  (when-not (or (nil? instructions) (string? instructions)) (throw (ex-info "Write the instructions as text." {})))
+  (let [{:keys [start]} (start-here session)]
+    (event! {:type :status :text "Summarizing"})
+    (compaction/cut-now! (window session (asker session))
+                         ;; The same start as in a turn, which the provider has in its cache.
+                         (cond-> (agent/tool (functions session)) start (assoc :description (:description start)))
+                         {:role "system" :content (:system start agent/instructions)}
+                         (:messages @state) instructions)
+    ;; The next request is new for the provider anyway, so it takes the current facts.
+    (swap! state update :context dissoc :start :told)
+    (checkpoint! session {:usage nil})
+    nil))
+
+(defn- turn! [{:keys [event! state settings operations paths images measured refused] :as session} prompt time-budget]
   (reset! refused #{})
   (let [settings (cond-> settings
                    ;; A message of the person can change what they want.
                    (:steer! settings) (update :steer! (fn [steer!] #(when-let [input (steer!)] (reset! refused #{}) input))))
-        complete (fn [request]
-                   (let [complete (provider/completer request)]
-                     (fn [tool messages] (complete tool (media/for-model images messages)))))
+        ask (asker session)
         {:keys [messages model effort restarted? interrupted? pending]} @state
         policy (:policy session)
         sent (attachment/content prompt)
@@ -578,8 +615,6 @@
                   (event! event))
         facts (volatile! nil)
         heard? (volatile! false)
-        request {:connection (:connection settings) :model model :effort effort
-                 :price (config/price settings model) :long-cache? (not (:prompt settings)) :emit (constantly nil)}
         params (assoc (select-keys settings [:workspace :scratch-origin :read-only? :executables :guidance :steer!])
                       :functions (functions session) :session-id (:id session) :history? (boolean (:store session))
                       :git? (:git? @(:location session))
@@ -596,25 +631,22 @@
                                     (event! {:type :status :text "Thinking"})))
         in-window (fn [prompt]
                     (compaction/keep-in-window
-                     {:messages (conj messages (merge {:role "user"} (attachment/content prompt)))
-                      :context #(:context @state) :update! #(swap! state update :context %) :job compaction
-                      :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
-                      :notice? #(or (= background-news %) (goal/prompt? %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
-                      :on-cut #(tell-cut! session model %)
+                     (assoc
+                      (window session ask)
+                      :messages (conj messages (merge {:role "user"} (attachment/content prompt)))
                       :complete (cuttable session
-                                          (complete (assoc request :until end :deadline (when persistent? end)
-                                                           :meter (:meter session) :measured measured :observe observe
-                                                           :emit (fn [text]
-                                                                   (some-> @(:request session) ^StringBuilder (:text) (.append ^String text))
-                                                                   (event! {:type :delta :text text})))))
-                      :summarize (activity/beside (:meter session) [] #(complete (assoc request :observe %)))
+                                          (ask {:until end :deadline (when persistent? end)
+                                                :meter (:meter session) :measured measured :observe observe
+                                                :emit (fn [text]
+                                                        (some-> @(:request session) ^StringBuilder (:text) (.append ^String text))
+                                                        (event! {:type :delta :text text}))}))
                       :checkpoint! (fn [all]
                                      (keep-facts! session @facts)
                                      ;; The first save has the prompt that told of a fresh REPL, and comes
                                      ;; before a cell runs. A restart after it is news for the next turn.
                                      (checkpoint! session (cond-> {:messages (subvec all 1) :pending nil :pending-images nil}
                                                             (not @heard?) (assoc :restarted? false)))
-                                     (vreset! heard? true))}))]
+                                     (vreset! heard? true)))))]
     (when persistent? (event! {:type :notice :text (str "Persistent reasoning · up to " limit)}))
     ;; A crash can leave a prompt or a complete tool round, never a half-pair.
     ;; Restoring a session never runs code or submits a prompt automatically.

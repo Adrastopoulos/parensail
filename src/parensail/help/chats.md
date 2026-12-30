@@ -46,4 +46,4 @@ The agent says when it is reached, and then the check decides: a shell line that
 
 `/persist 8h GOAL` works without you until the goal is reached or the time is over. What needs an answer from you does not run then.
 
-When a chat gets long, a summary replaces its older messages for the model. The full conversation stays saved, and `/recall TEXT` searches it.
+When a chat gets long, a summary replaces its older messages for the model. `/compact` does that at once, and `/compact INSTRUCTIONS` tells what the summary must keep. The full conversation stays saved, and `/recall TEXT` searches it.
