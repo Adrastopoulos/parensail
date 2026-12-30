@@ -34,7 +34,7 @@ jobs:
           mkdir -p dist build/parensail
           bin/build build/parensail
           tar -czf "dist/parensail-$PLATFORM.tar.gz" -C build parensail
-          (cd dist && shasum -a 256 *.tar.gz > SHA256SUMS && ls -l)
+          (cd dist && shasum -a 256 "parensail-$PLATFORM.tar.gz" > SHA256SUMS)
           du -sh build/parensail build/parensail/*
       - name: Take Java, Clojure and Git away from this machine
         run: |
@@ -59,10 +59,32 @@ jobs:
           compression-level: 0
           retention-days: 5
 
+  notes:
+    name: Write release notes
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the release is on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: orhun/git-cliff-action@96de27f7b5a0b661dc22515bbb238c84cae38576
+        with:
+          version: v2.14.2
+          args: --no-exec --use-branch-tags --current --output notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 5
+
   release:
     name: Draft the release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, notes]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -75,11 +97,17 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Write the checksums
-        run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: |
+          test -s dist/notes.md
+          cd dist
+          sha256sum parensail-{linux-arm64,linux-x64,macos-arm64}.tar.gz > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
       - name: Draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --notes "Not written yet." --title "Parensail ${GITHUB_REF_NAME#v}"
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --notes-file dist/notes.md --title "Parensail ${GITHUB_REF_NAME#v}"

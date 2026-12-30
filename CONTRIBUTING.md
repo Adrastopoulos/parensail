@@ -40,9 +40,9 @@ Run these before you commit. `bin/check [NAMESPACE ...]` does the first three or
 ## Commits
 
 - Make one change in each commit, and keep unrelated cleanup out.
-- Write an imperative title of at most 72 characters that says what the user gets, for example `Continue a chat after the interface restarts`. Add a body if the reason is not obvious.
-- Rebase instead of merging.
-- If you cannot push to `main`, open a pull request. GitHub runs all tests and the installer.
+- Open a pull request for one change. GitHub checks the title, code, tests and installer. Rebase on `main` before merging.
+- Write a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) title of at most 72 characters. Say what changes, for example `fix(chat): keep the draft when the interface restarts` or `feat(cli): list open chats`. Use `!` for an incompatible change and end the description with `BREAKING CHANGE:` and the steps to upgrade.
+- Squash the pull request with its title and description. The title goes into the release notes.
 
 ## Prose
 
@@ -55,11 +55,11 @@ These rules apply to messages, help texts, docstrings, comments and commits.
 
 ## Release
 
-The last of the three numbers changes for repairs only and the middle one for something new or different; 1.0 comes when settings and hooks are a promise. Chats of every release open in all later ones, and `test/samples` guards that.
+[git-cliff](https://git-cliff.org/) reads the commits since the last release. A feature or an incompatible change advances the middle number before 1.0. Other changes advance the last number. Chats of every release open in all later ones, and `test/samples` guards that.
 
-1. Push a tag such as `v0.1.0`. No file has the number. The workflow [Release](.github/workflows/release.yml) builds each platform, uses the result on a machine without Java, Clojure and Git, and makes a draft.
-2. Write three to five plain sentences into the draft: what is new, and what is different for the person.
-3. Publish it with `gh release edit v0.1.0 --draft=false --latest`. From then on `site/install` finds it.
+1. From a full clone at the current `main`, check that the tests passed. Run `bin/release` with git-cliff 2.14.2 and Git signing set up. It computes the version, signs the tag and pushes it.
+2. [Release](.github/workflows/release.yml) builds and installs each archive on a clean machine, signs the build provenance and makes a draft with notes from the commits. Check the upgrade instructions and the three archives.
+3. Publish the draft as the latest release. `site/install` finds it and GitHub checks the public installation on all three platforms.
 
 To take back a bad release, mark the one before as the latest with `gh release edit v0.1.0 --latest`, or if there is none, turn it into a draft again with `gh release edit v0.1.0 --draft`. Installed copies stay as they are until the next release, so publish a repair soon.
 
