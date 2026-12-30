@@ -30,12 +30,12 @@ Rules are written as in [Claude Code](https://code.claude.com/docs/en/permission
 
 `Bash` is a command outside the sandbox, and `Edit(//directory/**)` another directory to write in. A rule that denies comes first, then one that asks, then one that allows. The first two count with `--full` too.
 
-This entry of the settings counts everywhere. `(permissions :allow "Bash(npm test *)")` saves a rule for the project, as do `:ask` and `:deny`. `(permissions :forget "Bash(npm test *)")` removes it, and `(permissions)` lists all.
+This entry of the settings counts everywhere. `/permissions allow Bash(npm test *)` saves a rule for the project, as do `ask` and `deny`. `/permissions forget Bash(npm test *)` removes it, and `/permissions` lists all.
 
 ## Allow more from the start
 
 - `--allow RULE` and `--deny RULE` add a rule for one start.
-- `--read PATH` lets the sandbox read one more file or directory. `(allow-read "path")` does the same in a chat.
+- `--read PATH` lets the sandbox read one more file or directory. `/allow-read PATH` does the same in a chat.
 - `--tool FILE` adds a program that you trust to the sandbox.
 
 `:executables` and `:home-paths` in the settings do the last two for every chat.

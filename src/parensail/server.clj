@@ -112,7 +112,7 @@
           (let [seconds (when end (quot (- end (System/nanoTime)) 1000000000))]
             (cond
               (> tries continue-limit) (do (goal/pause! (:goals @current) "")
-                                           (event! server {:type :notice :text "This task was cut off several times. Use (continue) to go on."}))
+                                           (event! server {:type :notice :text "This task was cut off several times. Use /continue to go on."}))
               ;; The next turn for the goal looks at what this one has done.
               (goal/active? (:goals @current)) (goal/announce-again! (:goals @current))
               (or (nil? seconds) (pos? seconds)) (link/tell! link :event (cond-> {:type :continue} seconds (assoc :seconds seconds))))))))))
@@ -265,7 +265,7 @@
   (let [n (jobs/running (:background @current))]
     (when (pos? n)
       (throw (ex-info (str (when reason (str reason " ")) n (if (= 1 n) " job still runs" " jobs still run") " in the background, and " what " ends "
-                           (if (= 1 n) "it" "them") ". Wait, or use (stop) first. (jobs) shows what runs.") {})))))
+                           (if (= 1 n) "it" "them") ". Wait, or use /stop first. /jobs shows what runs.") {})))))
 
 (defn- switch! [{:keys [current settings labels] :as server} selector]
   (let [old @current
@@ -576,7 +576,7 @@
 
 (defn- show-status! [glass {:keys [definitions saved? evaluated?]}]
   (glass/banner! glass (when (or evaluated? (and (seq definitions) (not saved?)))
-                         "Live code changed · (live) · Ctrl+\\ to restore")))
+                         "Live code changed · /live · Ctrl+\\ to restore")))
 
 (defn- start-interface!
   "Runs for each new image, before anything else uses it."

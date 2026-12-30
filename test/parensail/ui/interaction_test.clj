@@ -64,7 +64,7 @@
         (is (true? (deref ready 4000 false)))
         (interaction/enqueue! app "later" :follow-up #(swap! ran conj :message))
         (interaction/enqueue! app "model" :command #(swap! ran conj :command))
-        (is (= "(queue \"later\")" (interaction/dequeue! app)))
+        (is (= "/queue later" (interaction/dequeue! app)))
         (is (nil? (interaction/dequeue! app)))
         (deliver go true)
         (.shutdown runner)

@@ -19,4 +19,4 @@
           (cond-> [["Read this project and explain what it does and how it works." nil]]
             (commits? workspace) (conj ["What did the last commits change, and why?" nil])
             true (conj ["Find one thing here that is worth fixing, and show me before you change it." nil])))
-        ["Put ⛵ in front of my input line, live in your own code." "(live :undo) takes it back"]))
+        ["Put ⛵ in front of my input line, live in your own code." "/live undo takes it back"]))

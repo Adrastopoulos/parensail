@@ -19,10 +19,10 @@ Rules are Markdown files in `.agents/rules`, of a project or of your home. The f
 - `:functions` are new functions for the model and you.
 - `:memory` connects a store of facts, for example of a team.
 
-[`examples/hooks.clj`](https://github.com/gabeql/parensail/blob/main/examples/hooks.clj) says what each one gets and returns, and [`examples/shared-memory.clj`](https://github.com/gabeql/parensail/blob/main/examples/shared-memory.clj) does so for a store. `(reload)` reads the file again.
+[`examples/hooks.clj`](https://github.com/gabeql/parensail/blob/main/examples/hooks.clj) says what each one gets and returns, and [`examples/shared-memory.clj`](https://github.com/gabeql/parensail/blob/main/examples/shared-memory.clj) does so for a store. `/reload` reads the file again.
 
 ## Live changes
 
 Ask for a change to the commands, the terminal or the agent loop, and the agent makes it while the chat goes on. If a turn fails with it, the last version that completed a turn returns.
 
-`(live)` shows the changes, `(live :undo)` takes back the last one, `(live :save)` keeps them for later chats, and `(live :reset)` returns to the release. `--clean` starts without them.
+`/live` shows the changes, `/live undo` takes back the last one, `/live save` keeps them for later chats, and `/live reset` returns to the release. `--clean` starts without them.

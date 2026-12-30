@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[\"path\"]" :help "Show tracked edits and new files, or inspect one file"
+  {:rest 0 :args "[PATH]" :help "Show tracked edits and new files, or inspect one file"
    :run (fn [_ & [path]] (client/call! :diff path))
    :show (fn [{:keys [ui]} {:keys [patch untracked]}]
            (when (and (str/blank? patch) (empty? untracked)) (term/note! ui "No changes."))

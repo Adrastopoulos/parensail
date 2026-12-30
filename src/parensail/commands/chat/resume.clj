@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[\"id or title\"]"
+  {:rest 0 :args "[ID|TITLE]"
    :help "List or filter saved sessions from all directories; arrows select, Enter opens here"
    :lane :setting-idle
    :suggest (fn [{:keys [recent]} part]

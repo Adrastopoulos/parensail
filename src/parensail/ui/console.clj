@@ -24,7 +24,7 @@
 
 (defn registry
   "Every command of the running image by name, with commands that were added live.
-  A namespace parensail.commands.SECTION.NAME that defines command adds (NAME)."
+  A namespace parensail.commands.SECTION.NAME that defines command adds /NAME."
   [direct?]
   (commands/registry
    (for [ns (all-ns)
@@ -43,14 +43,14 @@
       ;; what it asks for or proposes comes last.
       (let [{:keys [source truncated?]} (markdown/preview content)]
         (when (seq source) (screen/append! screen :user source))
-        (when truncated? (term/note! ui (str "… (recall " index ")"))))
+        (when truncated? (term/note! ui (str "… /recall " index))))
       (do (screen/append! screen :reply content)
           (reset! (:reply screen) content))))
   (term/images! ui message))
 
 (defn- restore-screen! [ui messages]
   ;; Never play back effects, system instructions, tool arguments or hidden
-  ;; reasoning. The rest of the journal stays available via (recall n).
+  ;; reasoning. The rest of the journal stays available via /recall N.
   (let [messages (vec messages)
         spoken? (fn [{:keys [role content images skipped?]}]
                   (and (not skipped?) (#{"user" "assistant"} role) (or (seq images) (not (str/blank? content)))))
@@ -73,7 +73,7 @@
     (when-let [before (:worked-in @state)]
       (when-not (= before (:workspace settings))
         (let [path (ribbon/path before)]
-          (term/note! ui (str "This chat worked in " path " before. (cd " (pr-str path) ") goes back there.")))))
+          (term/note! ui (str "This chat worked in " path " before. /cd " path " goes back there.")))))
     (when request (term/trace! ui "  Unfinished  " request))))
 
 (defn- load-session!
@@ -140,7 +140,7 @@
 (defn- later!
   "Calls a function when neither the agent nor the person evaluates anything."
   [app name args]
-  (interaction/enqueue! app (str "(" name ")") :command
+  (interaction/enqueue! app (str "/" name) :command
                         (fn []
                           (interaction/settle-forms! app)
                           (let [context (assoc (context app) :busy? false)]
@@ -159,7 +159,7 @@
 (defn usages
   "The help of each function that controls the application, by name."
   []
-  (into {} (map (fn [{:keys [name help] :as command}] [name (str (commands/usage command) " " help)]))
+  (into {} (map (fn [{:keys [name args help]}] [name (str (controls/usage name args) " " help)]))
         (vals (registry (:direct? @app)))))
 
 (defn control!
@@ -215,21 +215,28 @@
 (defn- send! [app text]
   (interaction/enqueue! app text :steer #(client/prompt! text)))
 
+(defn- command!
+  "Runs a command line. It needs neither the REPL, which can be busy or still starting,
+  nor another key, because the person typed it."
+  [{:keys [ui direct?] :as app} line]
+  (let [registry (registry direct?)
+        [name args] (commands/call registry line)
+        {:keys [lane beside? echo-on-run?]} (registry name)]
+    (when-not (and (seq args) echo-on-run?) (term/echo! ui line))
+    (if beside?
+      (interaction/beside! app #(typed! app name args))
+      (let [done (interaction/form! app #(typed! app name args))]
+        ;; The next line belongs to the session that this one opens.
+        (when (#{:idle :setting-idle} lane) @done)))))
+
 (defn- submit-line! [{:keys [ui direct?] :as app} input]
-  (let [[kind line] (commands/parse input)
-        form? (or direct? (= :form kind))
-        [name args] (when form? (controls/call line))
-        command (when name ((registry direct?) name))]
-    (when-not (and (seq args) (:echo-on-run? command)) (term/echo! ui input))
+  (let [[kind text] (commands/parse input)]
     (cond
-      (:beside? command) (interaction/beside! app #(typed! app name args))
-      ;; A whole call is the person's own request, so it needs neither the REPL,
-      ;; which can be busy or still starting, nor another key.
-      command (let [done (interaction/form! app #(typed! app name args))]
-                ;; The next line belongs to the session that this one opens.
-                (when (#{:idle :setting-idle} (:lane command)) @done))
-      form? (interaction/form! app #(evaluate! app line))
-      :else (send! app input))
+      (= :command kind) (command! app text)
+      ;; Without a model, there is nobody to send a message to.
+      (or direct? (= :form kind)) (do (term/echo! ui input)
+                                      (interaction/form! app #(evaluate! app (str/trim input))))
+      :else (do (term/echo! ui input) (send! app input)))
     nil))
 
 (defn submit!
@@ -384,7 +391,7 @@
       (term/note! ui (str "Saved live changes skipped, because the release changed below them: " (str/join ", " skipped))))
     (when note (term/note! ui note))
     (when new? (term/prose! ui (:note welcome)))
-    ;; Text from the command line is always for the model, also when it starts with (.
+    ;; Text from the command line is always for the model, also when it starts with / or (.
     (when (and message (not again?))
       (term/echo! ui message)
       (send! opened message))

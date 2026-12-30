@@ -34,7 +34,7 @@
   [context id profile]
   (let [target (target id profile)
         ask (fn [f]
-              (try (or (f) (throw (ex-info (str "You are not signed in to " (name id) ". Use (setup) or (login " (pr-str (name id)) ").") {})))
+              (try (or (f) (throw (ex-info (str "You are not signed in to " (name id) ". Use /setup or /login " (name id) ".") {})))
                    (catch clojure.lang.ExceptionInfo e
                      (throw (if (:temporary (ex-data e)) (ex-info (ex-message e) {:transient true} e) e)))))]
     {:token #(ask (fn [] (oauth/token context target)))

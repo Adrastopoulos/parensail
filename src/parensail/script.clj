@@ -56,7 +56,7 @@
                        (print text)
                        (when-not (str/ends-with? text "\n") (println))
                        (flush))))
-        :else (doseq [line (take-while #(and % (not= "(exit)" (second (commands/parse %)))) (repeatedly read-line))
+        :else (doseq [line (take-while #(and % (not= "/quit" (second (commands/parse %)))) (repeatedly read-line))
                       :when (not (str/blank? line))]
                 (println (term/display (repl/text (session/evaluate! session line))))))
       (finally

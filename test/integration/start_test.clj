@@ -87,7 +87,7 @@
         (is (some #(str/includes? % "Starting… program loaded") seen))
         (is (some #(str/includes? % "Early question") seen))
         (is (not (str/includes? (peek seen) "Starting…"))))
-      (type! "(exit)\r")
+      (type! "/quit\r")
       (is (str/includes? (str @running) "parensail resume")))))
 
 (deftest a-person-can-leave-while-the-live-process-does-not-start
@@ -113,7 +113,7 @@
       (shows! "half a thought more" "MARKED m")
       (type! "\003")
       (shows! "Ask anything")
-      (type! "(exit)\r")
+      (type! "/quit\r")
       @running)))
 
 (deftest saved-changes-wait-for-the-end-of-a-turn
@@ -123,15 +123,29 @@
         (is (not-any? #(str/includes? % "MARKED") (shows! "Slow answer.")))
         ;; The new interface shows the same chat.
         (shows! "Question" "Slow answer." "MARKED m")
-        (type! "(exit)\r")
+        (type! "/quit\r")
         @running))))
 
 (deftest saved-changes-that-fail-leave-the-release-with-a-note
   (with-app {:changes [(change "parensail.ui.ribbon/safe" "(def safe (throw (ex-info \"Broken\" {})))")]}
     [(answer "Still here.")] (fn [_])
     (fn [type! shows! running]
-      (shows! "safe: Broken" "(live :undo) brings them back")
+      (shows! "safe: Broken" "/live undo brings them back")
       (type! "Are you there?\r")
       (shows! "Still here.")
-      (type! "(exit)\r")
+      (type! "/quit\r")
+      @running)))
+
+(deftest a-command-runs-and-a-wrong-one-names-the-nearest-without-reaching-the-model
+  ;; The model has one answer, so a line that reached it would take that away.
+  (with-app {} [(answer "The only answer.")] (fn [_])
+    (fn [type! shows! running]
+      (shows! "Ask anything")
+      (type! "/modle x\r")
+      (shows! "There is no command /modle. Do you mean /model?")
+      (type! "/trace quiet\r")
+      (shows! "Trace: quiet")
+      (type! "/usr/bin/env is what?\r")
+      (shows! "The only answer.")
+      (type! "/quit\r")
       @running)))

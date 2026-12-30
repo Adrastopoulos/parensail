@@ -349,7 +349,7 @@
         (when (or (not= generation (:generation @background)) (:closed? @background) (Thread/interrupted))
           (throw (InterruptedException.)))
         (let [entry (add! background entry)]
-          (event! {:type :notice :text (str "Job " id " started · (jobs \"" id "\")")})
+          (event! {:type :notice :text (str "Job " id " started · /jobs " id)})
           (.start thread)
           (summary entry))))))
 

@@ -80,7 +80,7 @@
         git (when (and branch (> room 24))
               (str (theme/clip (safe branch) (min 32 (quot room 2))) (when (pos? (or changed 0)) (str " ±" changed))))
         room (- room (if git (+ 3 (theme/columns git)) 0))
-        here (if scratch? (if (>= room 20) "Scratch · (cd \"dir\")" "Scratch") (directory dir (max 1 room)))
+        here (if scratch? (if (>= room 20) "Scratch · /cd DIR" "Scratch") (directory dir (max 1 room)))
         left (joined (cond-> [[(if (pos? room) (theme/clip here room) "") :muted]] git (conj [git :muted])))
         gap (max 0 (- width (wide left) (wide right)))]
     (apply theme/line theme (concat [["  "]] left [[(.repeat " " (int gap))]] right))))

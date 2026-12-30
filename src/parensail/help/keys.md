@@ -7,7 +7,7 @@ The keys in a chat. What a question or a panel offers, it shows itself.
 | Enter | Sends. A turn that runs gets the message with its next step |
 | Ctrl+Enter | Sends now, and cuts off the reply that is being written. Enter on an empty line does the same |
 | Alt+Enter | New line |
-| Tab | Completes |
+| Tab | Completes a command, its argument or a file |
 | Ctrl+Q | Queues a separate turn. Alt+Up takes it back |
 | Esc | Closes a view or stops the turn |
 | Ctrl+C | Clears the draft and stops the turn |

@@ -18,7 +18,7 @@
     (str id "  " (name state) (when exit (str " (exit " exit ")")) "  " label)))
 
 (def command
-  {:repl? true :args "[id [offset]]" :help "Show agents and commands, or the output of one job. (stop-job \"id\") stops it"
+  {:repl? true :numbers #{1} :args "[ID [OFFSET]]" :help "Show agents and commands, or the output of one job. /stop-job ID stops it"
    :run (fn ;; The rows of agents tell more than their entries in the table of jobs.
           ([_] (into (vec (agents)) (remove #(= :agent (:kind %))) (client/call! :jobs)))
           ([_ id] (client/call! :job-result id nil))
@@ -26,5 +26,5 @@
    :show (fn [{:keys [ui]} found]
            (term/message! ui (if (map? found)
                                (let [{:keys [id out progress next]} found]
-                                 (str (line found) "\n" (or out progress) (when next (str "\nMore: (jobs " (pr-str id) " " next ")"))))
+                                 (str (line found) "\n" (or out progress) (when next (str "\nMore: /jobs " id " " next))))
                                (if (seq found) (str/join "\n" (map line found)) "No jobs."))))})

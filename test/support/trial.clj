@@ -95,12 +95,12 @@
                                        (.halt (Runtime/getRuntime) 1))
                          :else (do (Thread/sleep 20) (recur (dec n))))))]
     (await! "trial" 0)
-    (doseq [[line wanted] [["(+ 40 2)" "42"] ["What is wrong with total.py?" "checked with"] ["(status)" "Model"]]
+    (doseq [[line wanted] [["(+ 40 2)" "42"] ["What is wrong with total.py?" "checked with"] ["/status" "Model"]]
             :let [from (count (text))]]
       (doseq [c line] (glass/typed! glass (str c)))
       (glass/typed! glass "\r")
       (await! wanted from))
-    (glass/typed! glass "(exit)\r")))
+    (glass/typed! glass "/quit\r")))
 
 (defn- connect
   "A terminal without a window. Building the real one loads its classes."

@@ -6,7 +6,7 @@
   (str n " " noun (when-not (= 1 n) "s")))
 
 (defn changes-heading
-  "Heading for (changes). Counts describe only retained entries."
+  "Heading for /changes. Counts describe only retained entries."
   [items omitted]
   (let [shown (count items)
         exits (keep :exit items)]
@@ -16,7 +16,7 @@
          " · " (count (remove zero? exits)) " nonzero")))
 
 (defn change-list
-  "The retained rows of (changes). A file event has path, line, added, removed;
+  "The retained rows of /changes. A file event has path, line, added, removed;
   a command event has command and exit."
   [items]
   (str/join "\n" (for [{:keys [path line added removed command exit]} items]
@@ -25,7 +25,7 @@
                      (str "exit " exit "  " command)))))
 
 (defn token-summary
-  "Token usage for (context). Unreported fields are absent, not zero."
+  "Token usage for /context. Unreported fields are absent, not zero."
   [counts]
   (str/join " · " (for [[key label] [[:input "input"] [:output "output"]
                                      [:cache-read "cache read"] [:cache-write "cache write"]]
@@ -59,7 +59,7 @@
     (cond-> {:mark (cond stopped? :stopped running :running failed :bad (false? failed) :good :else :open)
              :title (or title (str "clj " code))
              :detail (cond stopped? result
-                           running (str "goes on · (jobs \"" running "\")")
+                           running (str "goes on · /jobs " running)
                            failed (when-not below? (first lines))
                            change (str (:path change) ":" (:line change))
                            command command

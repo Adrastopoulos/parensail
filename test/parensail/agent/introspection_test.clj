@@ -75,8 +75,8 @@
                    ["src/parensail/commands/access/tools.clj" "parensail.commands.access.tools/command" "call"]))
     ;; The terminal process loads this namespace only on demand, by a quoted name.
     (is (= #{["src/parensail/launch.clj" "parensail.launch/work" "quoted"]} (uses "parensail.protocol.acp/serve!")))
-    (is (contains? (uses "app/exit") ["src/parensail/builtins.clj" "parensail.builtins/all" "registry"]))
-    (is (= (uses "app/exit") (uses "parensail.commands.session.exit/command")))
+    (is (contains? (uses "app/quit") ["src/parensail/builtins.clj" "parensail.builtins/all" "registry"]))
+    (is (= (uses "app/quit") (uses "parensail.commands.session.quit/command")))
     (is (contains? (uses "project/run")
                    ["src/parensail/capabilities.clj" "parensail.capabilities/operations" "string"]))))
 
@@ -120,7 +120,7 @@
     (is (= [["[definition offset]"] (:doc (meta #'introspection/source-page)) "src/parensail/agent/introspection.clj"
             (:line (meta #'introspection/source-page)) nil]
            [arglists doc path line source])))
-  (is (= ["app/cd" "(app/cd dir)" "parensail.commands.session.cd/command"]
+  (is (= ["app/cd" "(app/cd DIR)" "parensail.commands.session.cd/command"]
          ((juxt :command :usage :name) (call "self/doc" "app/cd"))))
   (is (= (get-in functions ["project/run" :usage]) (:usage (call "self/doc" "project/run"))))
   (is (= (:usage (functions "sh")) (:usage (call "self/doc" "sh"))))
@@ -168,7 +168,7 @@
                        (if next (recur (str text source) next) (str text source))))")))
       (is (= (:total (call "self/references" "parensail.ui.editor/create"))
              (run "(:total (self/references \"parensail.ui.editor/create\"))")))
-      (is (= "(app/cd dir)" (run "(:usage (self/doc \"app/cd\"))"))))))
+      (is (= "(app/cd DIR)" (run "(:usage (self/doc \"app/cd\"))"))))))
 
 (defn- jar! [file text]
   (with-open [out (JarOutputStream. (io/output-stream file))]

@@ -2,7 +2,7 @@
 
 The settings file, and what each entry does.
 
-The file is `~/.config/parensail/config.edn`. The first start writes it with a model service and web search. `(setup)` in a chat and `parensail setup` change the services later, and keep your comments and all other entries. An option on the command line wins over the file.
+The file is `~/.config/parensail/config.edn`. The first start writes it with a model service and web search. `/setup` in a chat and `parensail setup` change the services later, and keep your comments and all other entries. An option on the command line wins over the file.
 
 ```clojure
 {:provider :work
@@ -20,7 +20,7 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 | `:provider` `:model` `:effort` | Choose the service, the model and the reasoning effort |
 | `:providers` | The model services, see below |
 | `:context-windows` | `{"model-id" 128000}`, for a model whose service does not tell its window |
-| `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `(status)` then shows what a chat costs |
+| `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `/status` then shows what a chat costs |
 | `:mcp` | MCP servers, see below |
 | `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. Entries in `:mcp` win |
 | `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for web searches. `true` allows reading pages only |
@@ -59,5 +59,5 @@ If you used `:codex-url`, remove it. Put that address in `:base-url` on the `:op
 Parensail speaks the [Model Context Protocol](https://modelcontextprotocol.io). A server with `:command` runs with the rights of your account.
 
 - `:token-env` names a variable with a bearer token, and `:api-key-env` one for the header `x-api-key`. `:headers` maps a header to a shell command that prints its value.
-- `(login "name")` signs in to a server with OAuth. One without automatic registration takes `:oauth {:client-id "…" :client-secret-env "NAME" :scope "a b" :port 3000}`.
+- `/login NAME` signs in to a server with OAuth. One without automatic registration takes `:oauth {:client-id "…" :client-secret-env "NAME" :scope "a b" :port 3000}`.
 - `:trust true` runs all tools of a server without asking, and `:trust ["tool"]` those that it names. `:enabled false` skips the server.

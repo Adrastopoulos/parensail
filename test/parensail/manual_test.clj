@@ -21,7 +21,7 @@
       (is (= (str page "\n") (with-out-str (is (= 0 (main/start "help" topic))))))
       (when (manual/page topic) (is (str/starts-with? ((:run help/command) {:registry registry} topic) page))))))
 
-(deftest the-manual-and-the-readme-name-only-options-commands-and-functions-that-exist
+(deftest the-manual-and-the-readme-name-only-options-and-commands-that-exist
   (let [page (str (options/page) (str/join (map :args (vals registry))))]
     (doseq [[name text] (conj (map (juxt identity manual/page) manual/topics) ["README" (slurp "README.md")])
             :let [text (str/replace text #"\]\([^)]*\)" "")]]
@@ -31,9 +31,10 @@
           (is (or (str/includes? page option) (str/includes? page (str/replace option #"^--(no-)?" "--[no-]"))) option))
         (doseq [[_ command] (re-seq #"`parensail ([a-z]+)" text)]
           (is (some #(= command (:name %)) options/commands) command))
-        ;; (mcp …) is a function that a hook gets.
-        (doseq [[_ function] (remove #(= "mcp" (second %)) (re-seq #"`\(([a-z]+(?:-[a-z]+)*)(?=[ )])" text))]
-          (is (contains? registry function) function))))))
+        (doseq [[_ command] (re-seq #"`/([a-z]+(?:-[a-z]+)*)(?=[ `])" text)]
+          (is (contains? registry command) command))
+        (doseq [[_ function] (re-seq #"`\(([a-z]+(?:-[a-z]+)*)(?=[ )])" text)]
+          (is (not (contains? registry function)) (str function " is a command, so the page says /" function)))))))
 
 (deftest a-page-that-does-not-exist-is-an-error-with-the-way-to-the-list
   (let [said (java.io.StringWriter.)]

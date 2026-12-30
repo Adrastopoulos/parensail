@@ -44,7 +44,7 @@
         closed? (atom false)
         models (atom nil)
         known #(some-> ^CompletableFuture @models (.getNow nil))
-        ;; A passive lookup is tried once. An explicit (models) can recover
+        ;; A passive lookup is tried once. An explicit /models can recover
         ;; from a transient failure, without a retry on every key or redraw.
         load! (fn [explicit?]
                 (locking models

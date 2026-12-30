@@ -2,7 +2,14 @@
 
 Start a chat, go on with it later, and follow several.
 
-`parensail` opens a chat in the current directory. A line that starts with `(` runs as Clojure in the REPL that the agent uses. Any other line is a message. `(help)` lists the functions that control Parensail.
+`parensail` opens a chat in the current directory. What you type is a message, unless it starts with one of these:
+
+| Start | What the line is |
+|---|---|
+| `/` | A command, such as `/model`. `/help` lists all, also in `parensail repl`. A path such as `/usr/bin/env` still begins a message |
+| `(` | Clojure, in the REPL that the agent uses |
+
+Words of a command are separated by spaces, and quotes keep words together: `/recall "rounding error" 40`. A message, a goal, a rule or a title at the end of a command needs no quotes.
 
 In your home directory or above, a chat works in a private scratch folder instead. Files there stay.
 
@@ -10,7 +17,7 @@ In your home directory or above, a chat works in a private scratch folder instea
 
 - `parensail resume` opens the latest chat of this directory, and `parensail resume ID` any chat.
 - `parensail chats --saved` lists the saved chats of all directories.
-- In a chat, `(resume)` changes to another one and `(new-chat)` starts an empty one.
+- In a chat, `/resume` changes to another one and `/new` starts an empty one.
 
 A resumed chat has its conversation, but not the definitions of the REPL and not its approvals.
 
@@ -31,11 +38,11 @@ Open chats can send each other messages. Ask the agent for it.
 A goal keeps the agent at work, turn after turn, until it is reached:
 
 ```
-(goal "--check \"bin/test\" --hours 8 The new parser replaces the old one")
+/goal --check "bin/test" --hours 8 The new parser replaces the old one
 ```
 
-The agent says when it is reached, and then the check decides: a shell line that must end with 0, or a Clojure form that must be true. Without a check, its word counts. `(goal)` shows where it stands, as does the status line. Esc pauses, `(goal "resume")` goes on, and `(goal "clear")` forgets it. A goal stops after 50 turns, or `--turns N`. It survives a restart. It changes no permission, so a question waits for you.
+The agent says when it is reached, and then the check decides: a shell line that must end with 0, or a Clojure form that must be true. Without a check, its word counts. `/goal` shows where it stands, as does the status line. Esc pauses, `/goal resume` goes on, and `/goal clear` forgets it. A goal stops after 50 turns, or `--turns N`. It survives a restart. It changes no permission, so a question waits for you.
 
-`(persist "8h" "goal")` works without you until the goal is reached or the time is over. What needs an answer from you does not run then.
+`/persist 8h GOAL` works without you until the goal is reached or the time is over. What needs an answer from you does not run then.
 
-When a chat gets long, a summary replaces its older messages for the model. The full conversation stays saved, and `(recall "text")` searches it.
+When a chat gets long, a summary replaces its older messages for the model. The full conversation stays saved, and `/recall TEXT` searches it.

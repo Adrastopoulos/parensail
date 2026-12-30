@@ -67,7 +67,7 @@
 
 (defn change! [policy mode]
   (when-not (#{:ask :workspace :auto :full :reset} mode)
-    (throw (ex-info "Use (permissions :workspace), :full, :auto, :ask or :reset." {})))
+    (throw (ex-info "Use /permissions workspace, full, auto, ask or reset." {})))
   (when (and (= :read-only (:mode @policy)) (not= mode :reset))
     (throw (ex-info "This is a read-only session." {})))
   (swap! policy

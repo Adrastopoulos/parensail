@@ -1,4 +1,4 @@
-;; The model services that (setup) offers. Another entry needs no other code.
+;; The model services that /setup offers. Another entry needs no other code.
 ;; :key-env    the variable in which people keep their key
 ;; :key-page   where a person makes one
 ;; :local?     a server on this computer, offered while it answers

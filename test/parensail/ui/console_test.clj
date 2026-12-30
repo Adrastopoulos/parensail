@@ -46,7 +46,7 @@
         (is (= ["▌ Go" "" "  ✓ One" "  ✓ Two" "" "  Done."] (str/split-lines (str printed))))))))
 
 (deftest a-suggestion-goes-into-the-line-and-none-returns-after-the-first-character
-  (let [starters (fn [] (atom [["Explain this" nil {:open "Explain this"}] ["Show it live" "(live :undo) takes it back" {:open "Show it live"}]]))]
+  (let [starters (fn [] (atom [["Explain this" nil {:open "Explain this"}] ["Show it live" "/live undo takes it back" {:open "Show it live"}]]))]
     (reset! client/current {:state (atom {}) :web-results (atom [])})
     (try
       (with-screen {:suggest #(console/suggestions %) :cols 80}
@@ -66,7 +66,7 @@
             (send! "x")
             (is (await! #(not (str/includes? (shown app) "Explain this"))))
             (send! "\177")
-            (is (await! #(str/includes? (shown app) "❯ Ask anything · (")) (shown app))
+            (is (await! #(str/includes? (shown app) "❯ Ask anything · /")) (shown app))
             (is (not (str/includes? (shown app) "Explain this")))
             (send! "\r")
             (is (= "" (deref line 3000 :timeout)) "Enter on an empty line works as always"))))

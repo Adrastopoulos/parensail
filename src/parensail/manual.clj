@@ -1,6 +1,6 @@
 (ns parensail.manual
   "The pages of the manual. Each is a Markdown file in parensail/help: its title, then a
-  line that says what it is about. The command line and (help) show them, and GitHub does."
+  line that says what it is about. The command line and /help show them, and GitHub does."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]))
 

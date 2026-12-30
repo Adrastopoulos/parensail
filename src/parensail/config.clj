@@ -118,7 +118,7 @@
                    :base-url (env "PARENSAIL_BASE_URL")})
         effort (or (:effort opts) (env "PARENSAIL_EFFORT") (:effort profile) (:effort config))]
     (when (= "persistent" effort)
-      (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use --persist TIME or (persist \"8h\" \"goal\")." {})))
+      (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use --persist TIME or /persist 8h GOAL in a chat." {})))
     (assoc config
            :settings-file (settings-file (:config opts))
            :guidance-dir (default-dir)

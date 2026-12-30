@@ -258,7 +258,7 @@
   [saved {:keys [name config]} {:keys [issuer]}]
   (when (and (:issuer saved) (not= issuer (:issuer saved)) (or (:client-secret config) (:client-secret-env config)))
     (throw (ex-info (str name " now uses the authorization server " (discovery/host issuer) " instead of " (discovery/host (:issuer saved))
-                         ". If you expect this, use (logout \"" name "\") and sign in again.") {}))))
+                         ". If you expect this, use /logout " name " and sign in again.") {}))))
 
 (defonce ^:private ^ConcurrentHashMap signing-in (ConcurrentHashMap.))
 

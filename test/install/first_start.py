@@ -62,13 +62,13 @@ def main(program, home):
         ("Which service", "another"), ("Address of", f"127.0.0.1:{server.server_address[1]}"),
         ("How do you sign in", ""), ("Which API", ""), ("Which model", ""), ("Ask anything", "hello"), ("Hello from new-2.", "(+ 40 2)"),
         # The same chat goes on with a service that the person adds.
-        ("42", "(setup)"), ("Models and services", "add"), ("Which service", "another"),
+        ("42", "/setup"), ("Models and services", "add"), ("Which service", "another"),
         ("Address of", f"127.0.0.1:{server.server_address[1]}"), ("How do you sign in", ""), ("Which API", ""),
-        ("Which model", "old-1"), ("from now on", ""), ("Added", "again"), ("Hello from old-1.", "(exit)")])
+        ("Which model", "old-1"), ("from now on", ""), ("Added", "again"), ("Hello from old-1.", "/quit")])
     print(f"The chat with two services ended {time.time() - started:.1f} seconds after the first start.")
     pid, terminal = start(program, home)
     os.write(terminal, b"(* 6 1111)\r")
-    converse(pid, terminal, [("6666", "(exit)")])
+    converse(pid, terminal, [("6666", "/quit")])
     print("A second start got what was typed before it had the terminal.")
 
 

@@ -18,7 +18,7 @@
     (with-open [term (terminal/virtual 80 24)]
       (let [registry (commands/registry builtins/all false)
             suggest #(commands/completions registry % {:models (constantly ["other" "example-1"]) :model "example-1"
-                                                       :recent recent
+                                                       :recent recent :directories {"" ["docs"] "docs/" ["old"]}
                                                        :files files})
             ui (terminal/open term suggest shortcut! nil
                               {:inline? true :paint! (constantly nil) :print! #(.append output (str % "\n"))})]
@@ -37,6 +37,7 @@
                      {:role "user" :content "inspect twice"}
                      {:role "tool" :content "overwrite the draft"}
                      {:role "user" :content " (permissions :full)"}
+                     {:role "user" :content "/permissions full"}
                      {:role "user" :content "hidden\033[2J"}]]
         (editor/restore-prompts! (:input ui) history "ask me first")
         (send! "\033[A!\r")
@@ -68,23 +69,29 @@
 (deftest tab-completes-functions-and-model-names-without-submitting-them
   (with-console
     (fn [ui send!]
-      (send! "(sta\t\r")
-      (is (= "(status)" (terminal/prompt! ui)))
-      (send! "(model exa\t\r")
-      (is (= "(model \"example-1\")" (terminal/prompt! ui))))))
+      (send! "/sta\t\r")
+      (is (= "/status" (terminal/prompt! ui)))
+      (send! "/model exa\t\r")
+      (is (= "/model example-1" (terminal/prompt! ui))))))
 
 (deftest enter-on-a-prefix-does-not-run-a-function-or-lose-a-required-argument
   (with-console
     (fn [ui send!]
-      (doseq [[input expected] [["(ex\033[D\033[C\r\025keep working" "keep working"]
-                                ["(stop" "(stop)"]
-                                ["(sta\r" "(status)"]
-                                ["(allow\r\"two words\")" "(allow-read \"two words\")"]
-                                ["(mo\rex\t" "(model \"example-1\")"]
-                                ["(model\r" "(model \"example-1\")"]
-                                ["(model\roth" "(model \"other\")"]
-                                ["(model\r\033[B" "(model \"other\")"]
-                                ["(model \"unlisted-2\")" "(model \"unlisted-2\")"]
+      (doseq [[input expected] [["/qui\033[D\033[C\r\025keep working" "keep working"]
+                                ["/stop" "/stop"]
+                                ["/sta\r" "/status"]
+                                ["/allow\rtwo words" "/allow-read two words"]
+                                ["/mo\rex\t" "/model example-1"]
+                                ["/model\r" "/model example-1"]
+                                ["/model\roth" "/model other"]
+                                ["/model\r\033[B" "/model other"]
+                                ["/model unlisted-2" "/model unlisted-2"]
+                                ["/cd do\r" "/cd docs/"]
+                                ["/cd docs/" "/cd docs/"]
+                                ["/cd docs/\t" "/cd docs/old/"]
+                                ["/btw what does @lib/first.clj do?" "/btw what does @lib/first.clj do?"]
+                                ["/btw explain @lib/first" "/btw explain @lib/first"]
+                                ["/unknown thing" "/unknown thing"]
                                 ["(count (models))" "(count (models))"]
                                 ["/tmp/a.txt is what?" "/tmp/a.txt is what?"]]]
         (send! (str input "\r"))
@@ -93,8 +100,8 @@
 (deftest menu-navigation-commits-only-selected-commands-and-keeps-file-mentions-in-the-draft
   (with-console
     (fn [ui send!]
-      (send! "(tr\t\033[B\033[B\r")
-      (is (= "(trace :full)" (terminal/prompt! ui)))
+      (send! "/tr\t\033[B\033[B\r")
+      (is (= "/trace full" (terminal/prompt! ui)))
       (send! "Check @lib\033[B\rand fix it\r")
       (is (= "Check @lib/second.clj and fix it" (terminal/prompt! ui))))))
 
@@ -102,15 +109,15 @@
   (with-console
     (fn [ui send!]
       (let [older (:id (second invoices))
-            chosen (str "(resume \"" older "\")")
+            chosen (str "/resume " older)
             submit (fn [keys] (send! (str keys "\r")) (terminal/prompt! ui))]
-        (is (= "(resume)" (submit "(resume")))
-        (is (= "(resume \"ABCDEF01\")" (submit "(resume \"ABCDEF01\")")))
-        (is (= "(resume \"unmatched title\")" (submit "(resume \"unmatched title\")")))
-        (doseq [keys ["(resume  INVOICE rounding  \033[B" "(resume \"INVOICE rounding\033[B" "(resume ABCDEF01\033[A"
-                      "(resume \"invoice rounding\033[B\t\t"
+        (is (= "/resume" (submit "/resume")))
+        (is (= "/resume \"ABCDEF01\"" (submit "/resume \"ABCDEF01\"")))
+        (is (= "/resume unmatched title" (submit "/resume unmatched title")))
+        (doseq [keys ["/resume  INVOICE rounding  \033[B" "/resume \"INVOICE rounding\033[B" "/resume ABCDEF01\033[A"
+                      "/resume \"invoice rounding\033[B\t\t"
                       ;; The marked row fills the line first. A second Enter runs it.
-                      "(resume ABCDEF01-4321\r" "(resume \"rounding fix\r"]]
+                      "/resume ABCDEF01-4321\r" "/resume rounding fix\r"]]
           (is (= chosen (submit keys)) keys))))))
 
 (deftest resume-can-select-an-older-session-beyond-the-first-page
@@ -119,8 +126,8 @@
                          :updated-at 3000 :title "Newer"}) invoices)]
     (with-catalog (constantly items)
       (fn [ui send!]
-        (send! "(resume \033[A\r")
-        (is (= (str "(resume \"" (:id (last items)) "\")") (terminal/prompt! ui)))))))
+        (send! "/resume \033[A\r")
+        (is (= (str "/resume " (:id (last items))) (terminal/prompt! ui)))))))
 
 (deftest a-stream-commits-each-formatted-block-once-without-losing-the-next-prompt
   (with-console
@@ -142,7 +149,7 @@
   (with-picker nil (constantly []) (fn [action] (case action :chat? true :dequeue "last request" nil))
     (fn [ui send!]
       (send! "say \"done\" next\021")
-      (is (= "(queue \"say \\\"done\\\" next\")" (terminal/prompt! ui)))
+      (is (= "/queue say \"done\" next" (terminal/prompt! ui)))
       (send! "\033[1;3A!\r")
       (is (= "last request!" (terminal/prompt! ui)))
       (send! "new\033[1;3A draft\r")

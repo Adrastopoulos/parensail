@@ -189,7 +189,7 @@
 (defn steer!
   "Takes the corrections that the person sent since the agent's last action."
   [{:keys [^ThreadPoolExecutor runner] :as app}]
-  ;; A command that waits, such as (cd), changes what a later message is about. If
+  ;; A command that waits, such as /cd, changes what a later message is about. If
   ;; the model is already finishing, the executor runs the messages as new turns.
   (let [items (filter #(= :steer (:kind %)) (take-while #(not= :command (:kind %)) (queue app)))
         parts (vec (for [item items :when (.remove (.getQueue runner) item)] (:label item)))]
@@ -227,7 +227,7 @@
   (when-let [item (last (filter #(#{:steer :follow-up} (:kind %)) (queue app)))]
     (when (.remove (.getQueue runner) item)
       (tell-waiting! app)
-      (if (= :follow-up (:kind item)) (str "(queue " (commands/quoted (:label item)) ")") (:label item)))))
+      (if (= :follow-up (:kind item)) (commands/line "queue" (:label item)) (:label item)))))
 
 (defn send-now!
   "Sends the messages that wait to the turn that runs, without waiting for the
@@ -294,7 +294,7 @@
   What went to the background goes on."
   [{:keys [^ThreadPoolExecutor runner active form asides] :as app}]
   (run! #(.interrupt ^Thread %) @asides)
-  ;; (stop) is a form too, and must not interrupt itself.
+  ;; /stop runs as a form too, and must not interrupt itself.
   (when-let [^Thread thread @form]
     (when-not (identical? thread (Thread/currentThread)) (.interrupt thread)))
   (locking active

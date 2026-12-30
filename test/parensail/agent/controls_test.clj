@@ -6,16 +6,13 @@
             [parensail.repl.host :as repl]
             [parensail.session.core :as session]))
 
-(deftest only-a-whole-line-with-literal-arguments-is-the-persons-own-call
-  (doseq [[line expected] {"(status)" ["status" []]
-                           " (app/model \"a b\") ; note" ["model" ["a b"]]
-                           "(permissions :full)" ["permissions" ["full"]]
-                           "(open 2 100)" ["open" [2 100]]
-                           "(x {:a [1 nil true]})" ["x" [{:a [1 nil true]}]]}]
-    (is (= expected (controls/call line)) line))
-  (doseq [line ["(cd dir)" "(cd (str \"/\" \"x\"))" "(status) (exit)" "(status" "(user/status)" "((status))" "status" "()"
-                "(cd #=(+ 1 2))" "(cd @x)" "(cd 'x)" "(cd #inst \"2026-01-01\")"]]
-    (is (nil? (controls/call line)) line)))
+(deftest code-calls-a-command-with-keywords-and-can-reach-each-of-them
+  (is (= "(live [:save|:undo|:reset])" (controls/usage "live" "[save|undo|reset]")))
+  (is (= "(persist TIME GOAL)" (controls/usage "persist" "TIME GOAL")))
+  (is (= "(app/new)" (controls/usage "new" nil)) "new alone is a special form of Clojure")
+  (with-open [worker (repl/start "." {})]
+    (repl/offer! worker (controls/functions {"new" "(app/new)"} {:ask! (constantly true) :run! (fn [name args] [name args])}))
+    (is (= "[\"new\" []]" (repl/evaluate worker "(app/new)")))))
 
 (defn- offered [asked ran answer]
   (controls/functions {"models" "(models) list" "permissions" "(permissions [mode])" "status" "(status)" "cd" "(cd dir)" "diff" "(diff)"}

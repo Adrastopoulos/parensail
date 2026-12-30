@@ -234,8 +234,8 @@
     (link/tell! peer :input "\r")
     (await! #(= [draft] (:prompts @script)) "The changed terminal does not submit typed text with Enter.")
     (await! (shows? trial-answer) "The changed terminal does not show the answer.")
-    (link/tell! peer :input "(exit)\r")
-    (await! #(= :exit (:finished @script)) "The changed terminal cannot run (exit).")))
+    (link/tell! peer :input "/quit\r")
+    (await! #(= :exit (:finished @script)) "The changed terminal cannot run /quit.")))
 
 (defn- interface-options [script peer]
   {:calls {:prompt (fn [text _]
@@ -408,7 +408,7 @@
         (leave-changes! image)
         (swap! state #(-> % (assoc :entries [] :proven [] :falls []) (update :versions conj entries)))
         (when on-note (on-note (str "Running the release, because the live changes do not work: " reason
-                                    "\n(live :undo) brings them back.")))
+                                    "\n/live undo brings them back.")))
         (changed! image)
         (when (and start! (or (nil? running) (link/closed? (:link running))))
           (try (running! image)
@@ -591,8 +591,8 @@
     (let [{:keys [entries proven]} @state
           target (if (= choice :release) [] proven)
           note (if (= entries target) "Restarted Parensail's live code."
-                   (if (= choice :release) "Running the release without live changes. (live :undo) brings them back."
-                       "Returned to the last version that completed a turn. (live :undo) brings the change back."))]
+                   (if (= choice :release) "Running the release without live changes. /live undo brings them back."
+                       "Returned to the last version that completed a turn. /live undo brings the change back."))]
       (stop-image! image)
       (swap! state #(cond-> (assoc % :entries target :proven target :falls [])
                       (not= entries target) (update :versions conj entries)))
@@ -674,7 +674,7 @@
        (let [{:keys [versions evaluated? entries]} @state]
          (cond
            (seq versions) (replace-all! image (peek versions) (pop versions))
-           (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run (live :reset) after this turn.")
+           (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run /live reset after this turn.")
            ;; A definition that failed to load also leaves code behind.
            evaluated? (replace-all! image entries versions)
            :else (fail "No live change to undo."))))))

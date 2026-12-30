@@ -322,7 +322,7 @@
                   (send! (str "Only text\033[200~" root "/red.png\033[201~\177\177\r"))
                   (is (await! (shown? "Second answer.")))
                   (is (= "Only text" (:content (last (get-in (second (prompts @all-requests)) [:body :messages])))))
-                  (send! "(exit)\r")
+                  (send! "/quit\r")
                   (is (str/includes? (str (deref running 10000 nil)) "parensail resume")))))))))))
 
 (defn- with-app
@@ -351,7 +351,7 @@
                     type! #(glass/typed! @current (str % "\r"))]
                 (is (shows? "❯"))
                 (f type! shows? all-requests)
-                (type! "(exit)")
+                (type! "/quit")
                 (is (str/includes? (str (deref running 10000 nil)) "parensail resume"))))))))))
 
 (deftest work-goes-on-by-itself-after-the-interface-crashes
@@ -373,7 +373,7 @@
                           :crash
                           (cells "(do (file/write \"done.txt\" \"x\") (goal/end :reached \"I wrote it.\"))") (answer "Now it is.")]
         (fn [type! shows? all-requests]
-          (type! "(goal \"--check \\\"test -f done.txt\\\" Write done.txt\")")
+          (type! "/goal --check \"test -f done.txt\" Write done.txt")
           (is (shows? "Goal reached"))
           (is (.exists (io/file (:workspace settings) "done.txt")))
           (let [turns (map #(str (:content (last (get-in % [:body :messages])))) (prompts @all-requests))]

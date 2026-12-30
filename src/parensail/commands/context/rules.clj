@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[name]" :help "List the rules in this workspace or read one"
+  {:args "[NAME]" :help "List the rules in this workspace or read one"
    :suggest (fn [{:keys [rules]} part] (commands/matching part (keys rules)))
    :run (fn ([{:keys [session]}] (mapv (fn [[id text]] {:name id :description text}) (:rules session)))
           ([{:keys [session]} id]

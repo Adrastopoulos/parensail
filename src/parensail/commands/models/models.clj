@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[\"filter\"]" :help "List available models and known context windows"
+  {:rest 0 :args "[FILTER]" :help "List available models and known context windows"
    :run (fn [{:keys [session bench]} & [part]]
           (let [current (:model @(:state session))]
             (vec (for [id ((:list! bench)) :when (str/includes? (str/lower-case id) (str/lower-case (or part "")))

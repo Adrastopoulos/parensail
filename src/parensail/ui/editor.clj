@@ -16,7 +16,7 @@
 (defn- choices [suggest line]
   (let [options (suggest line)]
     ;; Without a line, these are for a person who is new here.
-    (when (or (= "" line) (commands/form? line) (str/includes? line "@"))
+    (when (or (= "" line) (commands/command? line) (str/includes? line "@"))
       (filterv (fn [[value]] (and (string? value) (not (re-find #"[\p{C}]" value)))) options))))
 
 (defn- selection [selected line options]
@@ -73,8 +73,8 @@
                    (if (= line (:line @selected))
                      (when-let [i (selection selected line items)] (nth items i))
                      (first items))))
-        ;; A row of a function replaces the whole line, either to go on typing its
-        ;; arguments or as a complete call. A file replaces only its mention.
+        ;; A row of a command replaces the whole line, either to go on typing its
+        ;; arguments or as a complete command. A file replaces only its mention.
         insert! (fn [line [value _ {:keys [open closed]}] call?]
                   (let [^String text (cond
                                        (and closed (or call? (not open))) closed
@@ -95,7 +95,9 @@
     (bind! keys ["\033[5~"] #(shortcut! :back))
     (bind! keys ["\033[6~"] #(shortcut! :forward))
     (bind! keys ["\t"] #(let [line (str buf)]
-                          (when-let [item (choice line)] (insert! line item false))
+                          (when-let [[_ _ {:keys [open]} :as item] (choice line)]
+                            ;; A directory in full leads to the first one in it.
+                            (insert! line (if (= line open) (or (second (options)) item) item) false))
                           (vreset! selected nil)))
     (escape! reader keys #(if (seq (options))
                             (vreset! selected {:dismissed (str buf)})
@@ -118,28 +120,30 @@
               (when (and (not (str/blank? line)) (= :message (first (commands/parse line)))
                          (true? (shortcut! :chat?)))
                 (.clear buf)
-                (.write buf (str "(queue " (commands/quoted line) ")"))
+                (.write buf ^String (commands/line "queue" line))
                 (.callWidget reader LineReader/ACCEPT_LINE))))
     (bind! keys ["\r"]
            #(let [line (str buf)
-                  form? (commands/form? line)
                   arrow? (= line (:line @selected))
-                  [_ _ {:keys [closed needs? exact? pick?]} :as item] (when (or form? arrow? (= "" line)) (choice line))]
+                  [_ _ {:keys [closed needs? exact? pick?]} :as item] (when (or arrow? (= "" line) (commands/command? line)) (choice line))
+                  ;; A file is only a part of the line, so Enter alone does not take it.
+                  item (when (or arrow? closed (= "" line)) item)]
               (cond
                 (true? (shortcut! :accept)) nil
 
                 item
                 ;; An implicit match completes the name, never runs a partial
-                ;; (exit), (stop) or approval. A list to pick from needs no arrow
+                ;; /quit, /stop or approval. A list to pick from needs no arrow
                 ;; key first. A required argument is still to be typed.
                 (let [call? (boolean (and closed (not needs?)))]
                   (insert! line item call?)
-                  (vreset! selected nil)
+                  ;; The next Enter runs what is in the line now, and no other row.
+                  (vreset! selected (when call? {:dismissed (str buf)}))
                   (when (and call? (or arrow? exact? pick?)) (.callWidget reader LineReader/ACCEPT_LINE)))
 
                 ;; A refreshed-away selection must not submit the draft.
                 arrow? (vreset! selected nil)
-                (and form? (commands/unfinished? line)) (.write buf "\n")
+                (and (commands/form? line) (commands/unfinished? line)) (.write buf "\n")
                 :else (.callWidget reader LineReader/ACCEPT_LINE))))
     (.put (.getWidgets reader) LineReader/CALLBACK_INIT
           (reify Widget (apply [_] (vreset! selected nil) true)))))

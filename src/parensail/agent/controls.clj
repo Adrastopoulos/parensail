@@ -1,20 +1,12 @@
 (ns parensail.agent.controls
-  "The functions that control the application, such as (model \"id\"). The REPL has
+  "The functions that control the application, such as (app/model \"id\"). The REPL has
   them, and the agent shares the REPL, so a call from there does not show that the
   person wants it. One that widens access, or that replaces or ends the session,
-  then needs their key. A call that is a whole line of the prompt is the person's
-  own, and does not go through the REPL."
-  (:require [clojure.edn :as edn]
-            [clojure.data.json :as json]
+  then needs their key. A command such as /model ID is the person's own, and does not
+  go through the REPL."
+  (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [clojure.walk :as walk])
-  (:import [java.io PushbackReader StringReader]))
-
-(defn- literal? [value]
-  (cond
-    (map? value) (every? literal? (mapcat identity value))
-    (vector? value) (every? literal? value)
-    :else (or (nil? value) (string? value) (keyword? value) (number? value) (boolean? value))))
+            [clojure.walk :as walk]))
 
 (defn plain
   "Data as it crosses between the REPL and the application: a keyword arrives as
@@ -22,17 +14,13 @@
   [value]
   (walk/keywordize-keys (json/read-str (json/write-str value))))
 
-(defn call
-  "The name and arguments of a line that is one call with literal arguments, such
-  as (model \"id\"). Nil for any other Clojure, which has to be evaluated."
-  [line]
-  (let [in (PushbackReader. (StringReader. line))
-        options {:eof ::end :default (fn [_ _] ::other)}
-        [form more] (try [(edn/read options in) (edn/read options in)] (catch RuntimeException _ nil))]
-    (when (and (seq? form) (= ::end more) (symbol? (first form))
-               (contains? #{nil "app"} (namespace (first form)))
-               (every? literal? (rest form)))
-      [(name (first form)) (plain (vec (rest form)))])))
+(defn usage
+  "How code calls the function of a command. args are those of the command line, where a
+  word in small letters is a keyword here."
+  [name args]
+  ;; The bare name of a special form of Clojure cannot be a function.
+  (str "(" (when (special-symbol? (symbol name)) "app/") name
+       (when args (str " " (str/replace args #"\b[a-z]+\b" ":$0"))) ")"))
 
 (defn- free?
   "Whether a call from the REPL needs no key. Any function that this does not name
@@ -40,7 +28,7 @@
   those while they run, and this namespace is part of the core."
   [name [arg]]
   (case name
-    ("btw" "cells" "changes" "context" "diff" "effort" "help" "jobs" "memory" "model" "models" "open" "recall" "recent"
+    ("btw" "cells" "changes" "context" "diff" "effort" "help" "jobs" "mcp" "memory" "model" "models" "open" "recall" "recent"
            "rules" "skills" "sources" "status" "stop" "stop-job" "tools" "trace") true
     ("live" "login" "queue") (nil? arg)
     "permissions" (contains? #{nil "ask" "reset" "forget"} arg)
@@ -49,7 +37,7 @@
 
 (def ^:private person-only
   "Functions that no code can call, whoever would allow it."
-  {"setup" "Only the person can open the setup, with (setup) as a line of its own."})
+  {"setup" "Only the person can open the setup, with /setup."})
 
 (defn functions
   "What a worker offers, by name. usages has the help of each function. run! calls

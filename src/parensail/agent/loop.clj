@@ -55,7 +55,7 @@
                     "\nPersonal command policy applies even in full access. Respect refusals.")
                   (when shared?
                     (str "\nThe user types Clojure in this same REPL, so definitions are shared both ways. Namespace app has the functions that control"
-                         " Parensail, such as (app/models) and (app/status), also under their bare names. Use them only when the user asks."))
+                         " Parensail, such as (app/models) and (app/status), also under their bare names. Use them only when the user asks. The user types them as commands, such as /status."))
                   (when (seq helpers) (str "\nUser definitions:\n" helpers))
                   guidance
                   (when-let [rules (get-in operations ["rule/load" :usage])] (str "\n" rules))

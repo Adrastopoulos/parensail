@@ -5,7 +5,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "id [n|\"text\"]" :required? true
+  {:rest 1 :numbers #{1} :args "ID [N|TEXT]" :required? true
    :help "View another chat without switching to it"
    :suggest (fn [{:keys [recent]} part]
               (when recent

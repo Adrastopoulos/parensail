@@ -6,13 +6,13 @@ Most coding agents give the model a list of tools. Parensail gives it one: a per
 
 ## What is different
 
-- **One REPL that you share.** A line that starts with `(` runs as code. Everything else goes to the model. Both see the same definitions.
-- **It can rebuild itself while it runs.** Ask it to change its commands, its terminal or its agent loop. `(live)` shows the changes, `(live :undo)` takes the last one back, and `(live :save)` keeps them. If a change breaks a turn, the last working version returns.
+- **One REPL that you share.** A line that starts with `(` runs as code in the REPL of the model. Both of you see the same definitions.
+- **It can rebuild itself while it runs.** Ask it to change its commands, its terminal or its agent loop. `/live` shows the changes, `/live undo` takes the last one back, and `/live save` keeps them. If a change breaks a turn, the last working version returns.
 - **The operating system draws the line.** Code of the model runs in a sandbox. It can write only in your project and in a temporary home, and it has no network.
 - **Approvals that code cannot fake.** The part of Parensail that can change never decides about access. What leaves the sandbox needs a key press from you, or a permission that you gave before.
 - **Your models.** It speaks the OpenAI Chat, OpenAI Responses and Anthropic Messages protocols, to a hosted service or to a server on your computer.
 
-It also has saved chats, side questions, background jobs, helper agents, web search, MCP servers, code navigation by language servers, skills and `AGENTS.md` files. `(help)` lists the functions.
+It also has saved chats, side questions, background jobs, helper agents, web search, MCP servers, code navigation by language servers, skills and `AGENTS.md` files. `/help` lists the commands.
 
 ## Install
 
@@ -33,7 +33,7 @@ parensail
 
 The first start asks for a model service and a model. What it finds on your computer comes first: a key in `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`, or Ollama or LM Studio while they run. You can also type a key, sign in to OpenRouter with your browser, or give any other address that speaks the API of OpenAI or Anthropic.
 
-`(setup)` in a chat adds another service, changes the model, signs in again or removes a service. Before a chat, `parensail setup` does the same. The answers are in `~/.config/parensail/config.edn`, which you can also edit yourself. `(setup)` keeps your comments and all other entries.
+`/setup` in a chat adds another service, changes the model, signs in again or removes a service. Before a chat, `parensail setup` does the same. The answers are in `~/.config/parensail/config.edn`, which you can also edit yourself. `/setup` keeps your comments and all other entries.
 
 `parensail --help` lists the commands and options, and `parensail help` the pages of [the manual](src/parensail/help).
 

@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[\"message\"]" :help "Queue a follow-up · Ctrl+Q to queue, Alt+Up to edit" :echo-on-run? true
+  {:rest 0 :args "[MESSAGE]" :help "Queue a follow-up · Ctrl+Q to queue, Alt+Up to edit" :echo-on-run? true
    :run (fn ([app] (mapv #(select-keys % [:kind :label]) (interaction/queue app)))
           ([{:keys [ui] :as app} message]
            (interaction/enqueue! app message :follow-up #(do (term/echo! ui message) (client/prompt! message)))

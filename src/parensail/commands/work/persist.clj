@@ -4,11 +4,11 @@
             [parensail.duration :as duration]))
 
 (def command
-  {:args "\"2h\" \"goal\"" :required? true :lane :idle
+  {:rest 1 :args "TIME GOAL" :required? true :lane :idle
    :help "Work unattended until finished or the time limit, with persistent reasoning if the model has it"
    :run (fn [{:keys [session start!]} limit goal]
           (when (= :ask (:mode @(:policy session))) (throw (ex-info "Unattended work requires workspace or auto mode." {})))
-          (when (str/blank? goal) (throw (ex-info "Usage: (persist \"2h\" \"goal\")" {})))
+          (when (str/blank? goal) (throw (ex-info "Usage: /persist 8h GOAL" {})))
           (let [budget (duration/parse limit)]
             (start! goal #(client/prompt! goal budget))
             nil))})

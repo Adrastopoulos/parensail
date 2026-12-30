@@ -10,8 +10,8 @@
   (into ["default"] (or known ["low" "medium" "high" "xhigh" "max"])))
 
 (def command
-  {:args "[level]" :help "Show or set reasoning effort · Shift+Tab to cycle"
-   :suggest (fn [{:keys [efforts]} part] (commands/matching part (map keyword (levels (when efforts (efforts))))))
+  {:args "[LEVEL]" :help "Show or set reasoning effort · Shift+Tab to cycle"
+   :suggest (fn [{:keys [efforts]} part] (commands/matching part (levels (when efforts (efforts)))))
    :run (fn ([{:keys [session]}] (or (:effort @(:state session)) "default"))
           ([{:keys [session bench]} level]
            (let [{:keys [model effort]} @(:state session)
@@ -20,9 +20,9 @@
                  level (if (= "cycle" level)
                          (get levels (inc (.indexOf ^java.util.List levels (or effort "default"))) "default")
                          level)]
-             (when-not (and (string? level) (re-matches #"[a-z][a-z0-9_-]*" level)) (throw (ex-info "Usage: (effort :high)" {})))
+             (when-not (and (string? level) (re-matches #"[a-z][a-z0-9_-]*" level)) (throw (ex-info "Usage: /effort high" {})))
              (when (= "persistent" level)
-               (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use (persist \"8h\" \"goal\")." {})))
+               (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use /persist 8h GOAL." {})))
              (when (and known (not (some #{level} levels)))
                (throw (ex-info (str model " accepts these effort levels: " (str/join ", " levels) ".") {})))
              (client/call! :set-effort (when-not (= level "default") level))

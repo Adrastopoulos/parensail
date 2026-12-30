@@ -3,7 +3,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "\"question\"" :required? true :beside? true
+  {:rest 0 :args "QUESTION" :required? true :beside? true
    :help "Ask on the side, also while the agent works. It knows the conversation, which stays unchanged"
    :run (fn [_ question] (client/call! :aside question))
    :show (fn [{:keys [ui args]} answer]

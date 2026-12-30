@@ -14,7 +14,7 @@
 ;; :on-waiting also gets :reason, which is "question", "done" or "failed", and :text. It is
 ;;   not called while work runs in the background.
 ;; :beside can loop and sleep. It is interrupted at the end of the chat, and starts again
-;;   after (reload) and in another directory.
+;;   after /reload and in another directory.
 ;; :functions maps "space/name" to its :usage and to :invoke, which gets the map and then
 ;;   the arguments.
 ;; :memory is in shared-memory.clj.

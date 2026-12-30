@@ -4,7 +4,7 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "[name]" :help "List the skills in this workspace or read one"
+  {:args "[NAME]" :help "List the skills in this workspace or read one"
    :suggest (fn [{:keys [skills]} part] (commands/matching part (keys skills)))
    :run (fn ([{:keys [session]}] (mapv (fn [[id text]] {:name id :description text}) (:skills session)))
           ([{:keys [session]} id]

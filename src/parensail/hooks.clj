@@ -100,7 +100,7 @@
   [{{:keys [before-call]} :hooks :keys [context] :as run} function args]
   (when before-call
     (let [{:keys [value error]} (run-limited limit-ms #(before-call (assoc context :function function :args args)))]
-      (report! run "before-call" error "It refuses every call until it works. Repair the hooks file, then use (reload).")
+      (report! run "before-call" error "It refuses every call until it works. Repair the hooks file, then use /reload.")
       (cond error "Not run. The user's hook that checks calls failed, and nothing runs without it. Tell the user, who can repair it."
             (string? value) (str "Not run. " (str/trim value))
             value "Not run. A hook of the user refuses this call."))))

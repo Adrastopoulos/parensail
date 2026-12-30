@@ -37,7 +37,7 @@
            "self/redefine!"
            {:usage (str "(self/redefine! \"parensail.agent.loop/step\" \"(defn step [session state] ...)\") replaces any function of the"
                         " agent loop, commands or terminal while they run. Start from (self/source name). The next call uses it."
-                        " \"parensail.commands.live.NAME/command\" adds the function (NAME) to this REPL, as a map of :help and"
+                        " \"parensail.commands.live.NAME/command\" adds the function (NAME) to this REPL and the command /NAME for the user, as a map of :help and"
                         " :run (fn [context & args] data); \"parensail.live.NS/f\" adds a helper."
                         " A spare copy must pass a test turn first. A change that breaks a turn is rolled back.")
             :invoke (partial image/redefine! live)}

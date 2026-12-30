@@ -34,8 +34,8 @@
         call! @(requiring-resolve 'parensail.ui.console/call!)
         app {:registry registry :settings settings :change-directory! #(reset! moved %)}]
     (try
-      (let [[[dir _ row]] (commands/completions registry "(cd two" {:directories #(workspace/directories root %)})]
-        (is (= ["two words/" "(cd \"two words/\")" "(cd \"two words/"] [dir (:closed row) (:open row)]))
+      (let [[[dir _ row]] (commands/completions registry "/cd two" {:directories #(workspace/directories root %)})]
+        (is (= ["two words/" "/cd \"two words/\"" "/cd \"two words/"] [dir (:closed row) (:open row)]))
         (is (thrown? clojure.lang.ExceptionInfo (call! (assoc app :busy? true) "cd" [dir])))
         (is (nil? @moved))
         (call! app "cd" [dir]))

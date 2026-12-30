@@ -14,7 +14,7 @@
            (when (seq stale) (str "\n    changed since: " (str/join ", " stale))))))
 
 (def command
-  {:help "Show what Parensail remembers for this project. (forget \"id\") removes one fact"
+  {:help "Show what Parensail remembers for this project. /forget ID removes one fact"
    :run (fn [_] (vec (client/call! :memories)))
    :show (fn [{:keys [ui]} facts]
            (if (seq facts)

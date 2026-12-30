@@ -26,7 +26,7 @@
               (require '[clojure.string :as str]))
             created))
         (throw (ex-info (str id " is not part of the live image. It runs in the core, which a session cannot change."
-                             " Edit the source and use (reload).") {})))))
+                             " Edit the source and use (app/reload).") {})))))
 
 (defn define!
   "Loads the forms of source in the namespace of name, which they must define."

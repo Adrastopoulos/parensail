@@ -3,7 +3,8 @@
   text and every error come from them."
   (:require [clojure.string :as str]
             [clojure.tools.cli :as cli]
-            [parensail.duration :as duration]))
+            [parensail.duration :as duration]
+            [parensail.nearest :as nearest]))
 
 (def commands
   "What parensail does, by its first word. Without one it opens a chat, or answers a prompt."
@@ -104,27 +105,17 @@
 
 ;; Parsing
 
-(defn- distance
-  "How many letters to add, remove or replace to make b from a."
-  [a b]
-  (peek (reduce (fn [row [i x]]
-                  (reduce (fn [next [j y]] (conj next (min (inc (peek next)) (inc (row (inc j))) (+ (row j) (if (= x y) 0 1)))))
-                          [(inc i)] (map-indexed vector b)))
-                (vec (range (inc (count b)))) (map-indexed vector a))))
-
-(defn- nearest [option]
-  (let [word (str/replace option #"^-+" "")
-        names (concat (map :name commands) (map #(subs (option-name (option-id %)) 2) table))
-        ;; Of two names that are as near, the one that begins like the word.
-        alike (fn [name] (count (take-while true? (map = word name))))
-        [miss _ best] (first (sort (map #(vector (distance word %) (- (alike %)) %) names)))]
-    (when (<= miss (max 2 (quot (count word) 3)))
-      (if (some #(= best (:name %)) commands) (str "the command parensail " best) (str "--" best)))))
+(defn- meant
+  "The command or option that a mistyped option stands for, as it is typed, or nil."
+  [option]
+  (when-let [best (nearest/nearest (str/replace option #"^-+" "")
+                                   (concat (map :name commands) (map #(subs (option-name (option-id %)) 2) table)))]
+    (if (some #(= best (:name %)) commands) (str "the command parensail " best) (str "--" best))))
 
 (defn- explain [error]
   (if-let [option (second (re-matches #"Unknown option: \"(.*)\"" error))]
     (str "There is no option " option "."
-         (if-let [near (nearest option)] (str " Do you mean " near "?") " `parensail help options` lists all."))
+         (if-let [near (meant option)] (str " Do you mean " near "?") " `parensail help options` lists all."))
     (str error (when-not (str/ends-with? error ".") "."))))
 
 (defn- options-of [args]

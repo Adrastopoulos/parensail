@@ -4,6 +4,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.agent.controls :as controls]
             [parensail.agent.introspection.syntax :as syntax]
             [parensail.ui.page :as page])
   (:import [clojure.lang RT]
@@ -67,7 +68,7 @@
       private? (assoc :private? true)
       (seq arglists) (assoc :arglists (vec arglists))
       doc (assoc :doc doc)
-      command (assoc :command command :usage (str "(" command (when args (str " " args)) ")"))
+      command (assoc :command command :usage (controls/usage command args))
       (and command help) (assoc :help help))))
 
 (defn- clip [text]

@@ -3,8 +3,8 @@
             [parensail.ui.terminal :as term]))
 
 (def command
-  {:args "n|\"text\" [before]" :required? true
-   :help "Read message n of this conversation, or search it, optionally before a message"
+  {:numbers #{0 1} :args "N|TEXT [BEFORE]" :required? true
+   :help "Read message N of this conversation, or search it, optionally before a message. Quotes keep words together"
    :run (fn [{:keys [session]} what & [before]]
           (let [messages (:messages @(:state session))]
             (if (integer? what)
@@ -18,4 +18,4 @@
              (do (doseq [{:keys [index role excerpt]} found]
                    (term/prose! ui (str "#" index "  " role "  " excerpt)))
                  (cond (empty? found) (term/note! ui "No matches in this conversation.")
-                       (= 10 (count found)) (term/note! ui (str "Search earlier  (recall \"text\" " (:index (peek found)) ")"))))))})
+                       (= 10 (count found)) (term/note! ui (str "Search earlier  /recall TEXT " (:index (peek found))))))))})

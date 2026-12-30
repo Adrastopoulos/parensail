@@ -290,7 +290,7 @@
   "Text from memory for the model. The person sees how much there is."
   [{:keys [event!]} {:keys [text] n :count}]
   (when text
-    (event! {:type :notice :text (str "Memory · " n (if (= 1 n) " fact" " facts") " · (memory)")})
+    (event! {:type :notice :text (str "Memory · " n (if (= 1 n) " fact" " facts") " · /memory")})
     text))
 
 (defn- background
@@ -495,7 +495,7 @@
 
 (defn- shortened [{:keys [through summary refused?]}]
   {:type :notice
-   :text (str (when refused? "The provider refused the request as too long, so I sent a shorter one. ") "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". (recall \"text\") finds their exact words.")})
+   :text (str (when refused? "The provider refused the request as too long, so I sent a shorter one. ") "Messages 1 to " through " are now " (if summary "a summary" "short quotes") ". /recall TEXT finds their exact words.")})
 
 (defn- tell-cut! [{:keys [event!]} model {:keys [too-often?] :as cut}]
   (event! (shortened cut))
@@ -700,7 +700,7 @@
   question nor the answer becomes part of it."
   [{:keys [state images aside]} question]
   (when-not (and (string? question) (not (str/blank? question)))
-    (throw (ex-info "Ask a question, such as (btw \"Where is the retry code?\")." {})))
+    (throw (ex-info "Ask a question, such as /btw Where is the retry code?" {})))
   (when-not aside (throw (ex-info "A side question needs a model." {})))
   (let [{:keys [messages pending pending-images model effort running-effort context]} @state]
     (aside {:task question :model model :effort effort :context (dissoc context :start :told)
@@ -779,7 +779,7 @@
     {:id id :model model :effort (or effort "default") :mode (:mode @policy) :saved? (boolean store)
      :workspace (:workspace settings)
      :resume (cond (not store) "History disabled"
-                   (:global-resume? settings) "Use (resume \"id\") or `parensail resume ID` from any directory. (cd \"dir\") keeps this chat, not bindings or grants."
+                   (:global-resume? settings) "Use (app/resume \"id\") or `parensail resume ID` from any directory. (app/cd \"dir\") keeps this chat, not bindings or grants."
                    :else "This client loads sessions in their original directory.")}))
 
 (defn reloadable? [{:keys [settings state store]}]
@@ -1009,7 +1009,7 @@
                                        (if (or (authorize-typed! action) (asking! #(authorize! action)))
                                          (do (cell-event! {:type :host :action action}) true)
                                          (do (some-> *cell* :denied? (vreset! (if-let [server (:login action)]
-                                                                                (str "Sign-in declined. Sign in with (login \"" server "\").")
+                                                                                (str "Sign-in declined. The user can sign in with /login " server ".")
                                                                                 "Host request declined.")))
                                              false)))))
             inspect-in (fn [workspace]

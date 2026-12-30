@@ -1,4 +1,4 @@
-(ns parensail.commands.session.exit
+(ns parensail.commands.session.quit
   (:require [parensail.ui.client :as client]))
 
 (def command

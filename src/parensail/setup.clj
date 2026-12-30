@@ -1,7 +1,7 @@
 (ns parensail.setup
   "Asks the person for a model service and a model, checks both with the service, and
   writes them to the settings file. It runs before the first chat, and later with
-  (setup). Nothing is saved before the last answer."
+  /setup. Nothing is saved before the last answer."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -18,7 +18,7 @@
 
 (def rights
   "What the person must know before the first prompt."
-  "Code runs in a sandbox, and what leaves it asks you. (permissions) changes that.")
+  "Code runs in a sandbox, and what leaves it asks you. /permissions changes that.")
 
 ;; Questions. An asker has :form! and :during!, as `glass/converse!` describes them.
 
@@ -275,7 +275,7 @@
     (let [id (if (:other? state) (plain-id (:base-url state)) (:id state))
           profile (profile id state)]
       (with-credential! context id state profile
-        #(edit/write-new! file (str ";; Settings of Parensail. (setup) changes the services. `parensail help settings` explains every entry.\n"
+        #(edit/write-new! file (str ";; Settings of Parensail. /setup changes the services. `parensail help settings` explains every entry.\n"
                                     "{:provider " id "\n :providers {" id " " (pr-str profile) "}\n"
                                     " ;; The server that searches the web, and its entry below. Any MCP server with a search tool can take its place.\n"
                                     " :web " (pr-str search/web-entry) "\n :mcp " (pr-str search/mcp-entry) "}\n")))
@@ -401,7 +401,7 @@
                          :trying {:settings {:no-history true}} :lasting (access/lasting {:settings settings}))
           config (when (.exists file) (config/read-config (str file)))]
       (cond
-        (not (.exists file)) (create! (assoc context :notes "Parensail works with a model of your choice. (setup) changes it later."))
+        (not (.exists file)) (create! (assoc context :notes "Parensail works with a model of your choice. /setup changes it later."))
         (seq (:providers config)) (change! (assoc context :config config :first? false))
         :else (let [result (add! (assoc context :config config))] (when-not (= ::back result) result))))))
 

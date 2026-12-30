@@ -43,7 +43,7 @@
    (let [local? (boolean (and directory (shares-source? directory workspace)))
          base (some-> revision (.split "-" 2) first)
          match (cond (not (and head base)) :unknown (= base head) :same-head :else :different)
-         restart (if reload? "(reload)" "a restart")]
+         restart (if reload? "(app/reload)" "a restart")]
      (assoc (dissoc application :directory)
             :revision (or revision "unknown") :workspace-head head :comparison match
             :workspace-source? local?
@@ -61,8 +61,8 @@
                          " need a separate host run, never an automatic retry.")
             :reload? (boolean reload?)
             :reload (if reload?
-                      "(reload) loads the installed release into this process. The conversation, REPL, grants and jobs stay. A release with other libraries or another JDK restarts the app instead."
-                      "(reload) is unavailable. It needs the interactive terminal launcher and a saved conversation.")
+                      "(app/reload) loads the installed release into this process. The conversation, REPL, grants and jobs stay. A release with other libraries or another JDK restarts the app instead."
+                      "(app/reload) is unavailable. It needs the interactive terminal launcher and a saved conversation.")
             :update (case mode
                       :installed (str (when (not= match :same-head)
                                         "Don't install or assume resume support from unverified code. Check the checkout first. ")

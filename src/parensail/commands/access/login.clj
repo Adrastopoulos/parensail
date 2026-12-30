@@ -8,7 +8,7 @@
    "none" "no sign-in needed" "unreachable" "no answer"})
 
 (def command
-  {:repl? true :args "[server]"
+  {:repl? true :args "[SERVER]"
    :help "List the sign-ins of your MCP servers and model services, or sign in to one through the browser"
    :run (fn ([_] (vec (client/call! :logins)))
           ([_ server] (client/call! :login server) [{:server server :state :signed-in}]))

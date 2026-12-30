@@ -205,7 +205,7 @@
 
 (defn- refusal-summary [{:keys [renew!]} status body]
   (cond (no-credit? status body) (str "The provider account has no credit (HTTP " status ")")
-        (and renew! (= 401 status)) "The provider refused the sign-in. Sign in again with (setup) (HTTP 401)"
+        (and renew! (= 401 status)) "The provider refused the sign-in. Sign in again with /setup (HTTP 401)"
         (#{401 403} status) (str "The provider refused the sign-in. Check its API key (HTTP " status ")")
         :else (str "Provider returned HTTP " status)))
 
