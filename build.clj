@@ -57,7 +57,8 @@
   (io/copy (io/file checkout "bin" "parensail") (io/file "bin" "parensail"))
   (.setExecutable (io/file "bin" "parensail") true false)
   ;; The person can need these files before the application can start.
-  (doseq [^File file (file-seq (io/file "src" "parensail" "platform")) :when (and (.isFile file) (not (str/ends-with? (str file) ".clj")))
+  (doseq [^File file (file-seq (io/file "src" "parensail" "platform")) :when (and (.isFile file) (not (str/ends-with? (str file) ".clj"))
+                                                                                       (not= "platform" (.getName (.getParentFile file))))
           :let [target (io/file "platform" (.getName (.getParentFile file)) (.getName file))]]
     (io/make-parents target)
     (io/copy file target)))

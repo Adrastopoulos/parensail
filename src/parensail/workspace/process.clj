@@ -1,7 +1,8 @@
 (ns parensail.workspace.process
   "Lifetime of the REPL and commands started by this client. A JVM shutdown
   signal can bypass application finally blocks. Stop writers before cleanup."
-  (:require [parensail.platform :as platform]
+  (:require [clojure.java.io :as io]
+            [parensail.platform :as platform]
             [parensail.platform.program :as program]
             [parensail.security.sandbox :as sandbox]
             [parensail.workspace.scratch :as scratch])
@@ -46,12 +47,7 @@
   "A process that is just starting another one finishes that before it stands still, and
   until then nobody can see the new one. So this waits until all of them do (T), or
   have ended (Z, or no line)."
-  "kill -STOP \"$@\" 2> /dev/null
-all=$(IFS=,; echo \"$*\")
-for look in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  ps -o stat= -p \"$all\" | grep -qv '^[TZ]' || exit 0
-  sleep 0.02
-done")
+  (slurp (io/resource "parensail/workspace/pause.sh")))
 
 (defn- freeze!
   "Pauses processes. After it, they have no children that nobody can see."

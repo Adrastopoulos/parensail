@@ -46,19 +46,7 @@
   Parensail was killed. It is no child of the program, which knows its children, and
   keeps none of its streams open. macOS has no command for this, and Perl is a part of
   the system."
-  ["/usr/bin/perl" "-e"
-   "setpgrp(0, 0);
-    my $program = $$;
-    if (!fork) {
-      exit if fork;
-      close STDIN; close STDOUT; close STDERR;
-      sleep 1 while kill 0, $program;
-      kill 'KILL', -$program;
-      exit;
-    }
-    wait;
-    exec { $ARGV[0] } @ARGV;
-    exit 127;"])
+  ["/usr/bin/perl" "-e" (slurp (io/resource "parensail/platform/macos/group.pl"))])
 
 (defn- confined [{:keys [root read-only? scratch write replace read executables jdk protected protect-git? pipe project-runtime? argv]}]
   (let [reads (numbered "READ" read)
@@ -85,18 +73,7 @@
             (mapcat (fn [[name value]] ["-D" (str name "=" value)]) parameters)
             ["-p" profile "--"] argv)))
 
-(def ^:private clipboard-script
-  "ObjC.import('AppKit');
-   function run(argv) {
-     const board = $.NSPasteboard.generalPasteboard;
-     let data = board.dataForType('public.png');
-     if (data.isNil()) {
-       const tiff = board.dataForType('public.tiff');
-       if (tiff.isNil()) return;
-       data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
-     }
-     data.writeToFileAtomically(argv[0], true);
-   }")
+(def ^:private clipboard-script (slurp (io/resource "parensail/platform/macos/clipboard.js")))
 
 (defn- placeholder?
   "macOS has a file for each developer tool. Without the tools, it opens a window."

@@ -6,7 +6,8 @@
   This holds for every way to start a program, also in a hook or a library, because a
   new process gets this from the one that starts it. The own standard input and output
   of this process stay open."
-  (:require [parensail.platform.program :as program])
+  (:require [clojure.java.io :as io]
+            [parensail.platform.program :as program])
   (:import [java.lang ProcessBuilder$Redirect ProcessHandle]
            [java.lang.foreign AddressLayout Arena FunctionDescriptor Linker Linker$Option MemoryLayout ValueLayout ValueLayout$OfInt
             ValueLayout$OfLong]
@@ -30,12 +31,7 @@
 (def ^:private forward
   "Passes the signals of the terminal on to the process that started this, until that
   one ends. Its input is a pipe from there, which then closes."
-  "exec 3<&0
-for signal in HUP INT QUIT WINCH; do trap \"kill -$signal $PPID\" $signal; done
-cat <&3 > /dev/null &
-echo ready
-exec > /dev/null
-while kill -0 $! 2> /dev/null; do wait $!; done")
+  (slurp (io/resource "parensail/platform/signals.sh")))
 
 (defn- keep-signals!
   "Starts the one program that keeps the terminal. It never reads from it."
