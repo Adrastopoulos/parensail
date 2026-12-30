@@ -8,6 +8,7 @@
             [parensail.agent.jobs :as jobs]
             [support.pictures :refer [base64 picture]]
             [parensail.agent.worktree :as worktree]
+            [parensail.provider :as provider]
             [support.http :as http]
             [parensail.repl.host :as repl]
             [parensail.session.activity :as activity]
@@ -271,12 +272,13 @@
       ((reply (count (said body "tool")) (:content (peek (:messages body)))) exchange))))
 
 (defn- in-chat
-  "Calls f with an open session, a function that evaluates code in it, and the events."
-  [repo agents options f]
+  "Calls f with an open session, a function that evaluates code in it, and the events.
+  :retry-waits of the options lets a failed request go out again."
+  [repo agents {:keys [retry-waits] :or {retry-waits []} :as options} f]
   (http/with-provider :openai-chat (repeat (script agents))
     (fn [connection requests]
       (let [events (atom [])
-            s (open repo connection (merge {:save? true :event! #(swap! events conj %)} options))]
+            s (open repo (assoc connection :retry-waits retry-waits) (merge {:save? true :event! #(swap! events conj %)} (dissoc options :retry-waits)))]
         (try (f s #(read-string (repl/text (session/evaluate! s %))) requests events)
              (finally ((:close! s))))))))
 
@@ -302,6 +304,41 @@
                  (testing "the second turn has the whole transcript"
                    (is (= ["Choose a color" "Blue."] (said (:body (peek @requests)) "user"))))
                  (is (= "Painted blue." (:content (last (:messages {:messages (run "(agent/read chooser)")}))))))))))
+
+(deftest an-agent-whose-provider-fails-tells-why-it-waits-and-goes-on
+  (with-repository
+    (fn [_ repo]
+      (let [up? (atom false)
+            titled (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "c" :function {:name "repl" :arguments (json/write-str {:title "Count files" :code "1"})}}]}
+                                         :finish_reason "tool_calls"}]} "[DONE]")]
+        ;; The first server error already counts as one that lasts.
+        (with-redefs [provider/doubt-ms 0]
+          (in-chat repo {"Find" (fn [n _]
+                                  (cond (zero? n) titled
+                                        (not @up?) (http/respond 529 {} "{\"error\":{\"message\":\"Overloaded\"}}")
+                                        (= 1 n) (cell "(while (not (.exists (io/file \"go\"))) (Thread/sleep 10))")
+                                        :else (answer "Found it.")))}
+                   {:retry-waits [0.05]}
+                   (fn [{:keys [background jobs]} run requests events]
+                     (let [id (run "(def a (agent/spawn {:task \"Find the bug\"})) a")
+                           doing #(:doing (first (run "(agent/list)")))
+                           told (fn [pattern] (filter #(and (= :notice (:type %)) (str/includes? (:text %) id) (re-find pattern (:text %))) @events))]
+                       (is (eventually #(< 5 (count @requests))))
+                       (is (re-find #"HTTP 529: Overloaded" (str (doing))))
+                       (is (re-find #"HTTP 529: Overloaded" (str (:progress (jobs/result background id nil false)))))
+                       (is (= :running (get-in @jobs [id :state])))
+                       (testing "the person hears once of the failure and once that it may last, and the main model of nothing"
+                         (is (= [1 1] (map (comp count told) [#"Overloaded" #"may be permanent"])))
+                         (is (empty? (told #"Esc")) "That key stops only the main agent.")
+                         (is (empty? (told #"stop-job")) "Only the console offers job controls.")
+                         (is (not (jobs/news? background)))
+                         (is (empty? (filter (comp #{:retry :usage :job-ready} :type) @events))))
+                       (reset! up? true)
+                       (is (eventually #(= "Count files" (doing))) "The reason goes away while the agent still works.")
+                       (is (= :running (get-in @jobs [id :state])))
+                       (spit (io/file repo "go") "")
+                       (is (= "Found it." (run "(agent/await a)")))
+                       (is (= [1 1] (map (comp count told) [#"Overloaded" #"may be permanent"])))))))))))
 
 (deftest a-correction-reaches-an-agent-between-two-steps
   (with-repository

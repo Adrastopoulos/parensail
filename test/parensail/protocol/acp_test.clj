@@ -40,6 +40,7 @@
   (when (and resume (not= saved-id resume)) (throw (ex-info "No such file." {:not-found true})))
   (println "a print from Clojure")
   (.println System/out "a print from Java")
+  (event! {:type :notice :text "Too early for the client"})
   (let [messages (atom (or (:messages source) (if (or resume fork) saved-messages [])))
         action {:outside-sandbox ["ls" "```\u202e"] :cwd workspace}]
     {:id (or resume (str (random-uuid)))
@@ -54,6 +55,7 @@
                   "work" (do (event! {:type :status :text "Thinking"})
                              (event! {:type :delta :text "Working "})
                              (event! {:type :delta :text "λ\n"})
+                             (event! {:type :notice :text "Agent a1 waits"})
                              (event! {:type :cell :id "a" :code "(host/run \"ls\")"})
                              (when-not (approve action)
                                (throw (ex-info "Declined." {:declined true})))
@@ -155,10 +157,11 @@
                            (answer! client (peek before) outcome)
                            [before (until! client :id "work")]))]
               (let [[before after] (turn {:outcome "selected" :optionId "y"})
-                    [hello lambda cell] (updates before)
+                    [hello lambda notice cell] (updates before)
                     {:keys [toolCall options]} (:params (peek before))
                     result (last (updates after))]
                 (is (= ["Working " "λ\n"] (map (comp :text :content) [hello lambda])))
+                (is (= ["agent_thought_chunk" "\n\nAgent a1 waits\n\n"] [(:sessionUpdate notice) (get-in notice [:content :text])]))
                 (is (= ["tool_call" "in_progress" {:code "(host/run \"ls\")"}]
                        ((juxt :sessionUpdate :status :rawInput) cell)))
                 (is (= ["allow_once" "allow_always" "allow_always" "reject_once"] (map :kind options)))
