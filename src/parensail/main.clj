@@ -29,18 +29,33 @@
     (overview/show! {:conditions #(peers/conditions {}) :question #(peers/question {} %) :answer! #(peers/answer! {} %1 %2 %3)})
     (println (term/display (overview/text (peers/conditions {}))))))
 
+(defn- brief
+  "What a chat does, without anything that a person or a model wrote. A chat answers from
+  another process, so a value of another shape is left out: it could be such text."
+  [{:keys [id state quietSeconds jobs]}]
+  (let [amount #(when (nat-int? %) %)]
+    {:id (when (and (string? id) (= id (some-> id parse-uuid str))) id)
+     :state (or (#{"idle" "works" "asks" "silent"} state) "unknown")
+     :quietSeconds (amount quietSeconds)
+     :jobs (amount jobs)
+     :waiting (= "asks" state)}))
+
+(defn- show-status! [brief?]
+  (doseq [chat (peers/conditions {})]
+    (println (json/write-str (if brief? (brief chat) chat) :escape-slash false))))
+
 (defn- show-version! []
   (let [{:keys [version revision]} (runtime/info)]
     (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))))
 
 (defn- run!
   "Runs one command line. Returns :reload if the program must start again."
-  [{:keys [command help version topic saved] :as opts}]
+  [{:keys [command help version topic saved] brief? :brief :as opts}]
   (cond
     help (println (if (= "" command) (options/help) (options/help command)))
     version (show-version!)
     (= "help" command) (show-page! topic)
-    (= "status" command) (doseq [chat (peers/conditions {})] (println (json/write-str chat :escape-slash false)))
+    (= "status" command) (show-status! brief?)
     (and (= "chats" command) saved) (println (term/display (launch/saved-chats opts)))
     (= "chats" command) (show-chats!)
     :else (launch/run! opts)))

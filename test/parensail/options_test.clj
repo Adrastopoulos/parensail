@@ -20,9 +20,9 @@
     ["--no-mouse" "--persist" "8h" "Go"] {:command "" :mouse false :budget (java.time.Duration/ofHours 8) :prompt "Go"}
     ["--allow" "Bash(make *)" "--allow" "WebSearch" "Go"] {:command "" :allow ["Bash(make *)" "WebSearch"] :prompt "Go"}
     ["chats" "--saved"] {:command "chats" :saved true}
+    ["status" "--brief"] {:command "status" :brief true}
     ["help" "web"] {:command "help" :topic "web"}
     ["eval" "--help"] {:command "eval" :help true :eval nil}))
-
 (deftest an-error-names-the-option-and-what-to-use
   (are [expected args] (re-find expected (str (apply problem args)))
     #"no option --modle.*--model\?" ["--modle" "x"]
