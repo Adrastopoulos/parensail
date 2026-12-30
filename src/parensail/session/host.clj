@@ -209,14 +209,14 @@
 
 (defn- end!
   "Ends the lane, then the address, then the chat, which gives its lock back."
-  [{:keys [lane request post chat]} ^Thread runner]
+  [{:keys [lane request post chat]} ^Thread thread]
   (try
     (locking lane
       (some-> ^Thread (:thread @lane) .interrupt)
       (swap! lane assoc :closed? true :waiting [])
       (.notifyAll ^Object lane))
     (some-> @request :decision (deliver :stop))
-    (.join runner (long end-limit-ms))
+    (.join thread (long end-limit-ms))
     (finally
       (try ((:close! @post))
            (finally (when (realized? chat) ((:close! @chat))))))))
@@ -240,7 +240,7 @@
         host {:lane (atom {:waiting [] :stopping (doto (promise) (deliver true))})
               :post (promise) :chat (promise) :finished (promise)
               :request (atom nil) :asking (ReentrantLock. true)}
-        ^Thread runner (.unstarted (Thread/ofVirtual) #(run-lane! host))
+        ^Thread thread (.unstarted (Thread/ofVirtual) #(run-lane! host))
         event! (partial event! host)
         post (a2a/open settings event!)]
     (deliver (:post host) post)
@@ -256,11 +256,11 @@
         (ledger/remove! ledger :turn "now")
         (session/warm! session)
         (a2a/serve! post (assoc session :closable true :desktop! (partial action! host)))
-        (.start runner)
+        (.start thread)
         (ready! id)
         (take-up! host)
         (let [outcome @(:finished host)]
           (when (instance? Throwable outcome) (throw outcome))
           (a2a/cancel! post "The chat was closed.")
           nil))
-      (finally (to-its-end! #(end! host runner))))))
+      (finally (to-its-end! #(end! host thread))))))

@@ -1032,7 +1032,7 @@
                                (seq open) {:text (approval/question (peek open))})))
             answer! (fn [id allow?]
                       (let [done? (boolean (and (= id (:id (question))) id ((:answer-asked! settings) id allow?)))]
-                        (when done? (event! {:type :notice :text (str (if allow? "Allowed once" "Refused") " on the screen of all chats.")}))
+                        (when done? (event! {:type :notice :text (if allow? "Allowed once." "Refused.")}))
                         done?))
             ;; A person who writes a URL wants it read.
             authorize-typed! (fn [{:keys [GET]}]

@@ -3,7 +3,6 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
-            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.desktop :as desktop]
@@ -21,11 +20,13 @@
     (loop [] (or (f) (when (< (System/nanoTime) end) (Thread/sleep 20) (recur))))))
 
 (defn- owners
-  "The processes that own a chat and were started by this one."
+  "Only the chat owner runs as a child JVM of the isolated test or bridge. The JVM
+  executable is available even when the OS cuts the class path short."
   [^ProcessHandle starter]
-  (with-open [children (.children starter)]
-    (filterv #(str/includes? (.orElse (.commandLine (.info ^ProcessHandle %)) "") "parensail.session.owner")
-             (iterator-seq (.iterator children)))))
+  (let [java (.orElseThrow (.command (.info starter)))]
+    (with-open [children (.children starter)]
+      (filterv #(= java (.orElse (.command (.info ^ProcessHandle %)) nil))
+               (iterator-seq (.iterator children))))))
 
 (defn- with-settings
   "Calls f with the :file of the settings, the :settings, a :work folder, its :root, the
@@ -96,8 +97,10 @@
               (is (empty? (owners (ProcessHandle/current)))))
             (is (= id (:id (open! work id))))
             (is (= ["one" "One."] (map :text (:messages (view! id nil nil)))))
-            (is (true? (eventually #(act "close" {}))))
-            (is (eventually #(empty? (owners (ProcessHandle/current)))))
+            (let [owner (.get (ProcessHandle/of (:pid (first (peers/open-chats settings nil)))))]
+              (is (true? (eventually #(act "close" {}))))
+              (.get (.onExit owner) 30 TimeUnit/SECONDS))
+            (is (empty? (owners (ProcessHandle/current))))
             (.close ^Closeable (history/open-session settings id))))))))
 
 (deftest a-start-that-takes-too-long-leaves-no-process
@@ -120,5 +123,5 @@
         (let [^ProcessHandle owner (eventually #(first (owners (.toHandle bridge))))]
           (is (some? owner))
           (.destroyForcibly bridge)
-          (is (some? (.get (.onExit owner) 30 TimeUnit/SECONDS)))
+          (when owner (is (some? (.get (.onExit owner) 30 TimeUnit/SECONDS))))
           (is (empty? (peers/open-chats settings nil))))))))
