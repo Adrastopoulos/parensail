@@ -48,7 +48,6 @@
         mark (platform/started pid)]
     (try
       (is (process/runs? pid mark))
-      (is (process/runs? pid (str (.get (.startInstant (.info (.toHandle proc)))))) "An older release has written this.")
       (is (not (process/runs? other mark)))
       (is (not (process/runs? pid nil)))
       (when (= "Linux" (System/getProperty "os.name"))

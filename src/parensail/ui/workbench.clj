@@ -2,7 +2,7 @@
   "What the status line shows. Painting a frame performs no I/O."
   (:require [parensail.config :as config]
             [parensail.ui.ribbon :as ribbon])
-  (:import [java.util.concurrent ArrayBlockingQueue ThreadPoolExecutor
+  (:import [java.util.concurrent ArrayBlockingQueue CompletableFuture Executor ThreadPoolExecutor
             ThreadPoolExecutor$DiscardPolicy TimeUnit]))
 
 (defn- workspace-info [initial read-status refresh!]
@@ -42,20 +42,18 @@
   (let [workspace #(get-in @session [:settings :workspace])
         repository (workspace-info (workspace) status refresh!)
         closed? (atom false)
-        entries (atom nil)
-        flight (atom nil)
+        models (atom nil)
+        known #(some-> ^CompletableFuture @models (.getNow nil))
         ;; A passive lookup is tried once. An explicit (models) can recover
         ;; from a transient failure, without a retry on every key or redraw.
         load! (fn [explicit?]
-                (locking flight
-                  (when (and (not @closed?)
-                             (or (not @flight) (and explicit? (:error @entries))))
-                    (reset! entries nil)
-                    (reset! flight
-                            (future (reset! entries (model-info catalog))
-                                    (when-not @closed? (refresh!)))))
-                  @flight))
-        capacity #(or (config/context-window (:settings @session) %) (get-in @entries [:windows %]) (get-in @session [:windows %]))]
+                (locking models
+                  (when (and (not @closed?) (or (nil? @models) (and explicit? (:error (known)))))
+                    (let [lookup (CompletableFuture/supplyAsync #(model-info catalog) (reify Executor (execute [_ task] (Thread/startVirtualThread task))))]
+                      (reset! models lookup)
+                      (.thenRun lookup #(when (and (not @closed?) (identical? lookup @models)) (refresh!)))))
+                  @models))
+        capacity #(or (config/context-window (:settings @session) %) (get-in (known) [:windows %]) (get-in @session [:windows %]))]
     {:view (fn []
              (when-let [{:keys [state store policy settings]} @session]
                (let [{:keys [model effort usage running-effort previous-input interrupted?]} @state]
@@ -70,15 +68,14 @@
      :discover! (fn []
                   (when (and (not direct?) (not @closed?) (not (capacity (:model @(:state @session)))))
                     (load! false)))
-     :models (fn [] (load! false) (:ids @entries))
-     :efforts (fn [model] (load! false) (get-in @entries [:efforts model]))
+     :models (fn [] (load! false) (:ids (known)))
+     :efforts (fn [model] (load! false) (get-in (known) [:efforts model]))
      :list! (fn []
-              (when-let [job (load! true)] @job)
-              (when-let [e (:error @entries)] (throw e))
-              (:ids @entries))
+              (let [{:keys [ids error]} (some-> ^CompletableFuture (load! true) .get)]
+                (when error (throw error))
+                ids))
      ;; Another service has other models.
-     :forget! #(locking flight (reset! entries nil) (reset! flight nil))
+     :forget! #(reset! models nil)
      :close! (fn []
                (reset! closed? true)
-               ((:close! repository))
-               (locking flight (when-let [job @flight] (future-cancel job))))}))
+               ((:close! repository)))}))
