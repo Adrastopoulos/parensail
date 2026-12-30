@@ -393,7 +393,8 @@
 
 (deftest agents-that-only-answer-each-other-stop
   (with-programs
-    (fn [_ bosun _]
+    (fn [{:keys [post]} bosun _]
       (let [send! #(call! bosun "SendMessage" {:message (assoc (message (str %) "x") :metadata {"parensail/chain" %}) :configuration {:returnImmediately true}})]
         (is (some? (:result (send! 50))))
-        (is (str/includes? (json/write-str (:result (send! 51))) "without a word of a person"))))))
+        (is (str/includes? (json/write-str (:result (send! 51))) "without a word of a person"))
+        (is (= 1 (a2a/waiting post)) "The refused message starts no turn.")))))
