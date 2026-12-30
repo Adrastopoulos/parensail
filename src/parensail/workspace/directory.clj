@@ -37,7 +37,7 @@
   ;; An exact host command or relative --read approved in one directory may
   ;; mean something else in another. Only the trusted global tools carry over.
   (-> settings
-      (dissoc :read-paths :allowed-commands :allow-search)
+      (dissoc :read-paths :allow)
       (assoc :executables (:configured-executables settings))))
 
 (defn change [{:keys [workspace scratch-origin] :as settings} path]

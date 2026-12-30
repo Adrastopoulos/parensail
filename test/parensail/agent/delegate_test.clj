@@ -213,7 +213,7 @@
       (let [linked (io/file root "linked")
             other (doto (io/file root "other") .mkdir)
             asked (atom [])
-            s (open repo nil {:connection nil :agents false :approve (fn [action] (swap! asked conj action) (if (:same-project? action) :wide false))})
+            s (open repo nil {:connection nil :agents false :approve (fn [action] (swap! asked conj action) (if (:same-project? action) :session false))})
             cell #(try (repl/text (session/evaluate! s %)) (catch Exception e (ex-message e)))
             path (pr-str (str linked))]
         (try

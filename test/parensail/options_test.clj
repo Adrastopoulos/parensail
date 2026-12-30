@@ -18,7 +18,7 @@
     ["eval" "--" "-1"] {:command "eval" :eval "-1"}
     ["--read" "a" "repl" "--read" "b"] {:command "repl" :read-paths ["a" "b"]}
     ["--no-mouse" "--persist" "8h" "Go"] {:command "" :mouse false :budget (java.time.Duration/ofHours 8) :prompt "Go"}
-    ["--allow-command" "[\"make\" \"all\"]" "Go"] {:command "" :allowed-commands [["make" "all"]] :prompt "Go"}
+    ["--allow" "Bash(make *)" "--allow" "WebSearch" "Go"] {:command "" :allow ["Bash(make *)" "WebSearch"] :prompt "Go"}
     ["chats" "--saved"] {:command "chats" :saved true}
     ["help" "web"] {:command "help" :topic "web"}
     ["eval" "--help"] {:command "eval" :help true :eval nil}))

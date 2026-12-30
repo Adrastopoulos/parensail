@@ -58,6 +58,7 @@
           (is (= [{:value 7} {:value "typed"} :back] (deref answer 3000 :timeout)))
           (is (= "dra" (deref line 3000 :timeout)))
           (is (await! #(str/includes? (shown app) "Run on host")))
-          (Thread/sleep 350)
-          (send! "\033n")
+          ;; The draft was typed a moment ago, and a key still belongs to it for a second.
+          (Thread/sleep 1100)
+          (send! "n")
           (is (false? (deref asked 3000 :timeout))))))))

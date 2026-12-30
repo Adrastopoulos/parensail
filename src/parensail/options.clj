@@ -1,8 +1,7 @@
 (ns parensail.options
   "The command line: one table of commands and one of options. The parser, every help
   text and every error come from them."
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [clojure.tools.cli :as cli]
             [parensail.duration :as duration]))
 
@@ -43,9 +42,8 @@
      {:group "Permissions" :in sandbox :spec [nil "--yes" "Run cells of a script without asking"]}
      {:group "Permissions" :in sandbox :spec (into [nil "--read PATH" "Let the sandbox read a file or directory (repeatable)" :id :read-paths] several)}
      {:group "Permissions" :in sandbox :spec (into [nil "--tool FILE" "Add a trusted program to the sandbox (repeatable)" :id :executables] several)}
-     {:group "Permissions" :in sandbox :spec (into [nil "--allow-command EDN" "Allow one exact command outside, as a vector (repeatable)" :id :allowed-commands
-                                                    :parse-fn edn/read-string] several)}
-     {:group "Permissions" :in talk :spec [nil "--allow-search" "Let the agent search the web without asking"]}
+     {:group "Permissions" :in sandbox :spec (into [nil "--allow RULE" "Allow what a rule names, such as 'Bash(make install)' (repeatable)"] several)}
+     {:group "Permissions" :in sandbox :spec (into [nil "--deny RULE" "Never run what a rule names (repeatable)"] several)}
      {:group "Display" :in screen :spec [nil "--inline" "Write to the normal scrollback of the terminal"]}
      {:group "Display" :in screen :spec [nil "--[no-]mouse" "Use the mouse for scrolling and selection, or leave it to the terminal"]}
      {:group "Display" :in screen :spec [nil "--trace MODE" "Show each cell quiet, compact or full" :validate (any-of "quiet" "compact" "full")]}
@@ -59,7 +57,7 @@
 (def ^:private conflicts
   "Options that contradict each other."
   [[:ask :yes] [:ask :auto] [:ask :full] [:ask :budget] [:full :auto] [:full :read-only?]
-   [:allow-search :read-only?] [:inline :mouse] [:chat :budget] [:chat :image-files]])
+   [:inline :mouse] [:chat :budget] [:chat :image-files]])
 
 (defn- fail! [text] (throw (ex-info text {})))
 

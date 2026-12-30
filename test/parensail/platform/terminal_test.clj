@@ -43,7 +43,7 @@
 (deftest a-command-outside-the-sandbox-cannot-ask-in-the-terminal
   (let [settings (doto (File/createTempFile "settings" ".edn") (spit "{:commands true}"))
         shown (try (apply in-a-terminal
-                          (java "-m" "parensail.main" "--config" (str settings) "--allow-command" (pr-str ["/bin/sh" "-c" ask])
+                          (java "-m" "parensail.main" "--config" (str settings) "--allow" "Bash"
                                 "eval" (pr-str (list :out (list 'host/run "/bin/sh" "-c" ask)))))
                    (finally (io/delete-file settings)))]
     (is (str/includes? shown "REFUSED") shown)

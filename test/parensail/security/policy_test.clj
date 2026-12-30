@@ -30,7 +30,7 @@
   (with-policy
     (fn [settings dir other]
       (let [asked (atom [])
-            s (session/open-session (assoc settings :allowed-commands [["touch" "forbidden"]]
+            s (session/open-session (assoc settings :allow ["Bash(touch forbidden)"]
                                            :approve #(do (swap! asked conj %) true)))
             cell #(session/evaluate! s %)]
         (try

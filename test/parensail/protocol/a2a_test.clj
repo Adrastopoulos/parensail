@@ -231,7 +231,7 @@
                 (deref turn 20000 nil)
                 (is (= [true false] (map made? ["one" "two"])))
                 (is (= {} (peers/question settings id)))
-                (is (empty? (:grants @(:policy session))))
+                (is (= {:rules [] :alike #{}} (:session @(:policy session))))
                 (finally (some-> @waiting :decision (deliver false)) (kill!))))))))))
 
 (deftest a-message-outlives-a-crash-of-either-side-and-has-one-answer

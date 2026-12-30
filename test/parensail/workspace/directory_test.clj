@@ -29,7 +29,7 @@
         registry (commands/registry builtins/all false)
         moved (atom nil)
         settings {:workspace (.getCanonicalPath a) :scratch-origin (str root) :resume "prior"
-                  :allow-search true :read-paths ["secret"] :allowed-commands [["make"]]
+                  :allow ["Bash(make)"] :deny ["Bash(rm *)"] :read-paths ["secret"]
                   :configured-executables ["/trusted"] :executables ["/trusted" "/other"]}
         call! @(requiring-resolve 'parensail.ui.console/call!)
         app {:registry registry :settings settings :change-directory! #(reset! moved %)}]
@@ -43,8 +43,7 @@
         (is (= (.getCanonicalPath b) (:workspace changed)))
         (is (= ["/trusted"] (:executables changed)))
         (is (not (some changed [:resume :read-paths :scratch-origin])))
-        (is (= :ask (:search policy)))
-        (is (empty? (:commands policy)))
+        (is (= {:allow [] :deny ["Bash(rm *)"]} (:rules policy)))
         (is (nil? (workspace/change changed ".")))
         (is (= (.getCanonicalPath a) (:workspace (workspace/change changed "../a")))))
       (finally (io/delete-file a) (io/delete-file b) (io/delete-file root)))))
