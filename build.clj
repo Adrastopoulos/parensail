@@ -16,7 +16,7 @@
            [java.util.spi ToolProvider]))
 
 (def ^:private entry-points
-  '[parensail.main parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])
+  '[parensail.main parensail.image.start parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])
 
 (defn- delete! [path]
   (let [file (io/file path)]

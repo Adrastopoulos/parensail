@@ -61,7 +61,7 @@
     (try (.close in) (catch Exception _))
     (when on-close (on-close reason))))
 
-(defn- answer! [{:keys [calls ^ConcurrentHashMap running] :as link} id op args]
+(defn- answer! [{:keys [calls ^ConcurrentHashMap running platform-threads?] :as link} id op args]
   (let [run (fn []
               (let [reply (try
                             ;; A process that was replaced may not start more work.
@@ -76,7 +76,10 @@
                 (try (send! link reply)
                      (catch clojure.lang.ExceptionInfo e
                        (when-not (:closed (ex-data e)) (send! link (failure id e)))))))
-        thread (.unstarted (Thread/ofVirtual) ^Runnable (bound-fn [] (try (run) (catch clojure.lang.ExceptionInfo _))))]
+        task (bound-fn [] (try (run) (catch clojure.lang.ExceptionInfo _)))
+        ^Thread thread (if platform-threads?
+                         (doto (Thread. ^Runnable task) (.setDaemon true))
+                         (.unstarted (Thread/ofVirtual) ^Runnable task))]
     ;; The reader registers each call before it can read that call's cancellation.
     (.put running id thread)
     (.start thread)))
@@ -88,7 +91,7 @@
     :call (answer! link id (first more) (second more))
     ;; An update is applied here, so state that the other side sent before a
     ;; reply is also visible before that reply.
-    :tell (if-let [f (get updates id)]
+    :tell (if-let [f (when updates (updates id))]
             (apply f (first more))
             (do (when (> (.size incoming) backlog-limit) (throw (ex-info "Too many unread messages." {})))
                 (.put incoming [id (first more)])))
@@ -146,10 +149,13 @@
   "Starts a link. calls maps an operation name to a function, which can block and
   can use the link. tells maps a name to a function for a one-way message, one at
   a time. updates does the same for state, before any later reply arrives, so its
-  functions must only store a value. on-close receives the reason once: nil at
-  end of input, else the exception."
-  [^InputStream in ^OutputStream out {:keys [calls tells updates on-close]}]
+  functions must only store a value. Each of the three can also be a function of the
+  name. on-close receives the reason once: nil at end of input, else the exception.
+  Calls run on virtual threads, or on platform threads, whose computing time Java
+  can tell."
+  [^InputStream in ^OutputStream out {:keys [calls tells updates on-close platform-threads?]}]
   (let [link {:in in :out out :calls calls :updates updates :on-close on-close :closed (promise)
+              :platform-threads? platform-threads?
               :outgoing (LinkedBlockingQueue.) :incoming (LinkedBlockingQueue.)
               :waiting (ConcurrentHashMap.) :running (ConcurrentHashMap.) :ids (AtomicLong.)}
         data-in (DataInputStream. in)
@@ -170,7 +176,7 @@
                     (let [item (.take ^LinkedBlockingQueue (:incoming link))]
                       (when-not (= ::end item)
                         (if (vector? item)
-                          (when-let [f (get tells (first item))] (apply f (second item)))
+                          (when-let [f (when tells (tells (first item)))] (apply f (second item)))
                           (deliver item true))
                         (recur))))
                   (catch Throwable e (shut! link e))))

@@ -273,7 +273,7 @@
                          "-XX:-UsePerfData" "-XX:+DisableAttachMechanism"
                          (str "-Dparensail.home=" (System/getProperty "user.home"))]
                         (when cache ["-Xlog:all=off:stdout" "-Xlog:all=off:stderr" (str "-XX:AOTCache=" cache)])
-                        ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.main"])]
+                        ["-cp" (str/join File/pathSeparator classpath) "clojure.main" "-m" "parensail.image.start"])]
     (program/converse! (builder jdk {:read-only? true :read-paths (cond-> classpath cache (conj cache))} nil command))))
 
 (defn launch

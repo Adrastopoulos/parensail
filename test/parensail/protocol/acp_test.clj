@@ -79,7 +79,7 @@
   (write! client (json/write-str (assoc message :jsonrpc "2.0") :escape-unicode false)))
 
 (defn- receive! [{:keys [^BufferedReader out]}]
-  ;; The first answer includes the start of the process, on a busy machine too.
+  ;; Waits for a line. The first one comes after the start of the process.
   (let [line (deref (future (.readLine out)) 60000 ::silent)]
     (when (= ::silent line) (throw (ex-info "The agent sent nothing for 60 seconds." {})))
     (let [message (json/read-str line :key-fn keyword)]

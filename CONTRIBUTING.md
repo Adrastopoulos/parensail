@@ -32,7 +32,7 @@ Run these before you commit. `bin/check [NAMESPACE ...]` does the first three or
 - Run the tests of what you changed and of what calls it. Warnings of the linter count as failures.
 - Test what a user or another program can observe, at the strongest boundary that is practical. Do not test wording, private functions or wiring.
 - Include the failure: a process that ends, a file that is cut off, a server that does not answer, a person who stops the work.
-- Wait for a condition, not for a time. A test must pass on a busy computer.
+- Wait for an event, not for a time. Where only a time can end a wait, say what is waited for.
 - Each test file runs in its own process, because tests replace global definitions.
 - A new way to wait in a turn belongs into the model, with what ends the wait.
 - Try a change of the interface in a real terminal. `support.emulator` in `test` sends keys to it and reads its cells.
