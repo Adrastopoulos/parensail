@@ -21,7 +21,7 @@
 (defn connection
   "A connection that asks only once. credential is :api-key or :sign-in of `provider/connect`."
   [service credential]
-  (provider/connect (merge (select-keys service [:protocol :base-url]) {:retry-waits []} credential)))
+  (provider/connect (merge (select-keys service [:protocol :base-url :list :routes]) {:retry-waits []} credential)))
 
 ;; What a model is good for
 
@@ -77,11 +77,11 @@
 (defn models
   "The models of a service, as maps with :id, a :detail to show, and one :default?.
   That one is first. Throws an error of the provider if the credential is refused."
-  [{:keys [list check ranked?] :as service} credential]
+  [{:keys [check ranked?] :as service} credential]
   (let [connection (connection service credential)
         entries (within 20000 (fn []
                                 (when check (provider/fetch connection check nil))
-                                (provider/listing connection (or list "/models"))))
+                                (provider/listing connection)))
         details (more service (map :id entries))
         entries (->> entries
                      (map #(merge (select-keys (get details (:id %)) [:capabilities :type :loaded_instances]) %))
@@ -119,7 +119,7 @@
   nothing answers."
   [text credential]
   (let [answer (fn [service]
-                 (try (within 15000 #(provider/listing (connection service credential) "/models"))
+                 (try (within 15000 #(provider/listing (connection service credential)))
                       (assoc service :lists? true)
                       (catch clojure.lang.ExceptionInfo e
                         (let [{:keys [status]} (ex-data e)]
@@ -145,7 +145,7 @@
        (mapv (fn [{:keys [key-env local?] :as service}]
                (future (cond
                          (and key-env (not (str/blank? (env key-env)))) (assoc service :found :key)
-                         local? (try (let [models (within 1500 #(provider/listing (connection service nil) "/models"))]
+                         local? (try (let [models (within 1500 #(provider/listing (connection service nil)))]
                                        (assoc service :found :server :count (count models)))
                                      (catch Exception _ nil))))))
        (keep deref)
