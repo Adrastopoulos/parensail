@@ -125,6 +125,23 @@
     (try (f path)
          (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(defn- permissions [path]
+  (Files/getPosixFilePermissions path (make-array java.nio.file.LinkOption 0)))
+
+(deftest new-files-follow-the-umask-and-replacements-keep-the-mode
+  (with-file
+    (fn [path]
+      (let [p (.toPath (io/file path))
+            ordinary (Files/createFile (.resolveSibling p "ordinary") (make-array FileAttribute 0))
+            mode (PosixFilePermissions/fromString "rw-r-----")]
+        (file/write path "first")
+        (is (= (permissions ordinary) (permissions p)))
+        (Files/setPosixFilePermissions p mode)
+        (file/write path "second")
+        (is (= mode (permissions p)))
+        (file/edit path "second" "third")
+        (is (= mode (permissions p)))))))
+
 (deftest numbered-windows
   (with-file
     (fn [path]
@@ -151,7 +168,7 @@
         (binding [file/*changed!* #(swap! events conj %)]
           (is (:changed (file/edit path [["β" "α"] ["α" "β"]])))
           (is (= "keep\r\nβα\r\ntail" (Files/readString p)))
-          (is (= mode (Files/getPosixFilePermissions p (make-array java.nio.file.LinkOption 0))))
+          (is (= mode (permissions p)))
           (is (false? (:changed (file/edit path "βα" "βα"))))
           (is (= [{:line 2 :before ["αβ"] :after ["βα"] :removed 1 :added 1}]
                  (mapv #(dissoc % :path) @events)))
