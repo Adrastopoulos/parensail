@@ -1,24 +1,55 @@
 (ns parensail.main-test
   "The exit code and the output that scripts get."
   (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [are deftest is]]
+            [clojure.test :refer [are deftest is use-fixtures]]
+            [parensail.image :as image]
             [parensail.launch :as launch]
             [parensail.main :as main]
+            [parensail.platform :as platform]
+            [parensail.platform.program :as program]
             [parensail.protocol.a2a.peers :as peers]
-            [parensail.ui.glass :as glass])
-  (:import [java.io StringWriter]))
+            [parensail.script :as script]
+            [parensail.session.core :as session]
+            [parensail.session.history :as history]
+            [support.http :as http])
+  (:import [java.io Closeable OutputStream PrintStream StringWriter]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]
+           [java.util.concurrent TimeUnit]))
+
+(use-fixtures :each (fn [test!] (with-redefs [launch/terminal? (constantly false)] (test!))))
 
 (def ^:private chat {:id "a" :state "idle" :title "Check the total" :workspace "/work"})
+
+(defn- with-directory! [f]
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "main" (make-array FileAttribute 0))))]
+    (try (f root)
+         (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (defn- run
   "The exit code, the output and the errors of a command line."
   [& args]
-  (with-redefs [glass/able? (constantly false)
-                peers/conditions (constantly [chat])]
+  (with-redefs [peers/conditions (constantly [chat])]
     (binding [*out* (StringWriter.) *err* (StringWriter.)]
       (let [exit (apply main/start args)]
         [exit (str *out*) (str *err*)]))))
+
+(defn- lose-output!
+  "Runs a command with stdout on a stream that refuses each write."
+  [& args]
+  (let [stdout System/out]
+    (with-open [out (PrintStream. (doto (OutputStream/nullOutputStream) .close))
+                writer (io/writer out)]
+      (try
+        (System/setOut out)
+        (binding [*out* writer *err* (StringWriter.)]
+          [(apply main/start args) (str *err*)])
+        (finally (System/setOut stdout))))))
+
+(defn- lost? [[exit errors]]
+  (and (= 1 exit) (re-matches #"(?i).*output.*not.*writ.*\R" errors)))
 
 (deftest an-open-chat-survives-an-update-that-drops-the-spelling-of-its-command-line
   (let [opened (atom nil)]
@@ -39,6 +70,21 @@
     (is (= [0 ""] [exit err]))
     (is (str/includes? out (:title chat)))))
 
+(deftest scripts-can-list-saved-chats
+  (with-directory!
+    (fn [root]
+      (let [settings {:state-dir (str (io/file root "state"))}
+            config (doto (io/file root "config.edn") (spit (pr-str settings)))
+            work (doto (io/file root "work") .mkdir)]
+        (with-open [^Closeable session (history/open-session (assoc settings :workspace (str work)) nil)]
+          (history/save! session {:model "model-a" :interrupted? false :messages [{:role "user" :content "Check the total"}]}))
+        (doseq [command [["chats" "--saved"]]
+                :let [args (conj command "--config" (str config))
+                      [exit out err] (apply run args)]]
+          (is (= [0 ""] [exit err]))
+          (is (str/includes? out "Check the total"))
+          (is (lost? (apply lose-output! args))))))))
+
 (deftest a-list-of-chats-refuses-what-it-would-ignore
   (are [args] (let [[exit out err] (apply run args)]
                 (and (= [1 ""] [exit out]) (str/starts-with? err "parensail: ")))
@@ -48,3 +94,53 @@
     ["--auto" "status"]
     ["chats" "--saved" "42"]
     ["status" "--eval" "42"]))
+
+(deftest a-full-disk-fails-the-process
+  (let [full (io/file "/dev/full")]
+    (when (.exists full)
+      (let [command [(str (System/getProperty "java.home") "/bin/java") "--enable-native-access=ALL-UNNAMED"
+                     "-cp" (System/getProperty "java.class.path") "clojure.main" "-m" "parensail.main" "--version"]
+            builder (doto (ProcessBuilder. ^java.util.List command) (.redirectOutput full))
+            ;; Java can print its options from the environment on stderr. It needs the locale for the class path.
+            _ (doto (.environment builder) .clear (.put "LANG" (platform/locale)))
+            process (program/start! builder)]
+        (try
+          (when (is (.waitFor process 60 TimeUnit/SECONDS) "The command did not end.")
+            (is (lost? [(.exitValue process) (slurp (.getErrorStream process))])))
+          (finally (.destroyForcibly process)))))))
+
+(deftest a-command-fails-when-its-output-cannot-be-written
+  (doseq [args [["--version"] ["acp" "--help"]]]
+    (let [[exit out err] (apply run args)]
+      (is (= [0 ""] [exit err]))
+      (is (not (str/blank? out)))
+      (binding [*flush-on-newline* false]
+        (is (lost? (apply lose-output! args)))))))
+
+(deftest an-error-after-a-lost-output-keeps-its-code-and-message
+  (doseq [[code error] [[1 (ex-info "The REPL ended." {})] [130 (InterruptedException.)]]]
+    (with-redefs [launch/run! (fn [_] (println 3) (throw error))]
+      (let [[exit out err] (run "repl")]
+        (is (= [code "3\n"] [exit out]))
+        (is (= [exit err] (lose-output! "repl")))))))
+
+(deftest a-lost-write-does-not-change-how-acp-or-a-chat-ends
+  (with-redefs [launch/run! (fn [_] (println "Reply."))]
+    (is (= [0 ""] (lose-output! "acp"))))
+  (with-redefs [launch/terminal? (constantly true)
+                launch/run! (fn [_] (println "Restart.") :reload)]
+    (is (= [75 ""] (lose-output!)))))
+
+(deftest an-answer-that-cannot-be-written-fails-without-another-request
+  (with-directory!
+    (fn [root]
+      (let [answer (http/sse {:choices [{:delta {:content "The report."} :finish_reason "stop"}]} "[DONE]")]
+        (http/with-provider :openai-chat [answer answer]
+          (fn [connection requests]
+            ;; The model needs neither a live image nor a REPL to answer in this process.
+            (with-redefs [launch/run! #(script/run! (assoc % :workspace (str root) :connection connection :model "model-a") nil)
+                          image/open (constantly nil)
+                          session/warm! (constantly nil)]
+              (is (= [0 "The report.\n" ""] (run "Write the report")))
+              (is (lost? (lose-output! "Write the report")))
+              (is (= 2 (count @requests))))))))))

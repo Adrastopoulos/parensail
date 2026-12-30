@@ -54,6 +54,14 @@
          {:command "resume"}
          (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?])))
 
+(defn- check-output!
+  "Throws if something that was printed could not be written. System/out only
+  remembers a failed write and never throws."
+  []
+  (flush)
+  (when (.checkError System/out)
+    (throw (ex-info "The output could not be written. The disk can be full, or the program that reads the output has ended. Correct this. Before you run the command again, check what it has already done." {}))))
+
 (defn start
   "Runs the application with these arguments and returns the exit code."
   [& args]
@@ -61,7 +69,11 @@
     (let [restart (System/getProperty "parensail.resume")
           opts (if (seq restart) (after-restart args restart) (options/parse args))]
       (release/remember!)
-      (if (= :reload (run! opts)) 75 0))
+      (let [outcome (run! opts)]
+        ;; The chat owns its terminal, and an ACP client may end before its last message.
+        (when-not (or (launch/terminal?) (and (= "acp" (:command opts)) (not (:help opts))))
+          (check-output!))
+        (if (= :reload outcome) 75 0)))
     (catch InterruptedException _
       (binding [*out* *err*] (println "Stopped."))
       130)
