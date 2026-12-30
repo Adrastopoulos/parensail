@@ -8,14 +8,16 @@
     (cond-> {:id id :agent model :task task :writes (boolean write?) :state state :step (or requests 0)}
       doing (assoc :doing doing) question (assoc :question question))))
 
-(defn- line [{:keys [id label state exit agent task writes step doing question]}]
+(defn- line
+  "One row as the console has it, so :state is the name of a keyword."
+  [{:keys [id label state exit agent task writes step doing question]}]
   (if agent
     (str id "  " (case state
-                   :running (str "step " step (when doing (str " · " doing)))
-                   :asking (str "asks: " question)
-                   (name state))
+                   "running" (str "step " step (when doing (str " · " doing)))
+                   "asking" (str "asks: " question)
+                   state)
          "  " (if writes "writes" "reads") "  " agent "\n    " (first (str/split-lines task)))
-    (str id "  " (name state) (when exit (str " (exit " exit ")")) "  " label)))
+    (str id "  " state (when exit (str " (exit " exit ")")) "  " label)))
 
 (def command
   {:repl? true :args "[id [offset]]" :help "Show agents and commands, or the output of one job. (stop-job \"id\") stops it"

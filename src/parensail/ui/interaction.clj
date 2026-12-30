@@ -87,7 +87,7 @@
   definition applies to the next one."
   [{:keys [ui trace partial cells open receipt command] :as events}
    {:keys [type id code title text error? failed action args exit out] cell-id :cell :as event}]
-  (when-not (#{:delta :output :usage :writing} type) (finish! events))
+  (when-not (#{:delta :notice :output :usage :writing} type) (finish! events))
   (let [cell (running-cell events cell-id)
         compact? (= "compact" @trace)
         full? (= "full" @trace)]

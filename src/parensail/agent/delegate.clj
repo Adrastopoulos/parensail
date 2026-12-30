@@ -61,8 +61,8 @@
   next turn needs to send the same start. The loop runs in the core as released, so
   a live change to the main agent's loop cannot influence its reviewers."
   [{:keys [connection guidance rules hooks meter] :as settings}
-   {:keys [model effort task workspace operations read-only? note requests history images context progress! checkpoint! steer! stop?]
-    :or {history [] progress! (constantly nil)} :as options}]
+   {:keys [model effort task workspace operations read-only? note requests history images context progress! trouble! checkpoint! steer! stop?]
+    :or {history [] progress! (constantly nil) trouble! (constantly nil)} :as options}]
   (with-open [^Closeable worker (repl/start workspace (assoc (select-keys options [:read-only? :git :home :executables])
                                                              :image! #(look! images (media/prepare %))
                                                              :event! (when (and (:cells hooks) (not read-only?))
@@ -73,11 +73,15 @@
           held (atom context)
           notes (atom nil)
           now #(assoc @held :measured @measured)
-          complete (fn [options]
+          complete (fn [{:keys [observe] :as options}]
                      (let [complete (activity/beside meter [:helpers]
-                                                     #(provider/completer (merge {:connection connection :model model :effort effort :price (config/price settings model)
-                                                                                  :emit (constantly nil) :observe %} options)))]
+                                                     (fn [count!]
+                                                       (provider/completer (merge {:connection connection :model model :effort effort :price (config/price settings model)
+                                                                                   :emit (constantly nil)}
+                                                                                  options
+                                                                                  {:observe (fn [event] (count! event) (when observe (observe event)))}))))]
                        (fn [tool messages] (complete tool (media/for-model images messages)))))
+          ask-model (complete {:measured measured :observe #(when (#{:retry :notice} (:type %)) (trouble! %))})
           session {:workspace workspace :model model :guidance guidance :operations operations
                    :read-only? read-only? :turn-limit requests :live-note note :unattended? true
                    ;; Only an agent's own transcript keeps its start.
@@ -98,7 +102,9 @@
                                      (evaluate! worker code))))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
                                              :job notes :images #(media/room-used images %) :capacity (capacity/of settings model measured (constantly nil))
-                                             :complete (complete {:measured measured}) :summarize (complete nil)
+                                             :complete (fn [tool messages] (try (ask-model tool messages) (finally (trouble! nil))))
+                                             ;; The agent does not wait for its notes, so their failures are not its trouble.
+                                             :summarize (complete nil)
                                              ;; The first message is the system prompt.
                                              :checkpoint! (when checkpoint! #(checkpoint! {:messages (subvec % 1) :context (now)}))})]
       (try {:messages (subvec (agent/run (merge session window) history task) 1) :context (now)}
@@ -116,7 +122,7 @@
 ;; What the chat knows about its agents. The roster maps an ID to an agent. Its
 ;; metadata tells whether the chat closes.
 
-(def ^:private fleeting "Belongs to this process." [:thread :ended :log :images :told?])
+(def ^:private fleeting "Belongs to this process." [:thread :ended :log :images :told? :doing])
 
 (defn- change!
   "Applies f to an agent, and saves the agent."
@@ -186,6 +192,29 @@
       (assoc access :operations {"project/run" {:usage "(project/run command & args) runs offline in the sandbox. Returns :exit and :out."
                                                 :invoke (partial host/project access)}}))))
 
+(defn- trouble
+  "A function for the :retry and :notice events of an agent's requests, and for nil when
+  a request has ended. While a request fails, :doing of the agent has the reason. The
+  person hears of the first failure and of each notice, but not of each try."
+  [{:keys [roster event! controls]} id]
+  (let [failing (volatile! nil)
+        tell-person! #(event! {:type :notice :text (str "Agent " id " · " %)})]
+    (fn [{:keys [type text]}]
+      (case type
+        ;; Its own text says how to stop the main agent, which does not stop this one.
+        :notice (tell-person! (str "The provider has answered with the same server error for a long time. This may be permanent."
+                                   " The agent goes on trying."
+                                   (when controls (str " To stop it, use (stop-job " (pr-str id) ")."))
+                                   " Check the model and the provider."))
+        :retry (let [{:keys [model doing]} (get @roster id)
+                     first? (nil? @failing)]
+                 (when first? (vreset! failing {:doing doing}))
+                 (swap! roster assoc-in [id :doing] text)
+                 (when first? (tell-person! (str "Its requests to " model " fail · " text))))
+        (when-let [{:keys [doing]} @failing]
+          (vreset! failing nil)
+          (swap! roster update id #(if doing (assoc % :doing doing) (dissoc % :doing))))))))
+
 (defn- turn!
   "Runs one turn of an agent. Returns how it ended."
   [{:keys [roster operations-in] :as env} id text]
@@ -215,7 +244,7 @@
                                              :requests requests-limit :history (vec messages) :context context
                                              :task text :note (note entry) :images images
                                              :operations (merge (operations-in workspace) operations (:operations extra) (ask question))
-                                             :progress! progress! :steer! steer! :stop? #(some? @question)
+                                             :progress! progress! :trouble! (trouble env id) :steer! steer! :stop? #(some? @question)
                                              :checkpoint! (fn [changes]
                                                             (save! changes)
                                                             ;; Only now a message to the agent is in its transcript.
