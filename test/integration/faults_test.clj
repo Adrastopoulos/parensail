@@ -159,6 +159,14 @@
   (filter #(str/includes? (.orElse (.commandLine (.info ^ProcessHandle %)) "") (str "sleep " seconds))
           (iterator-seq (.iterator (ProcessHandle/allProcesses)))))
 
+(defn- holders
+  "The process and those that it hangs on, with the time since each started."
+  [^ProcessHandle command]
+  (str/join "\n  below " (for [^ProcessHandle p (take 8 (take-while some? (iterate #(.orElse (.parent ^ProcessHandle %) nil) command)))
+                               :let [line (.orElse (.commandLine (.info p)) "?")
+                                     since (some-> ^java.time.Instant (.orElse (.startInstant (.info p)) nil) (java.time.Duration/between (java.time.Instant/now)) .toSeconds)]]
+                           (str (.pid p) ", " since " s: " (subs line 0 (min 160 (count line)))))))
+
 (defn- play
   "What went wrong with the orders of one seed, or nil."
   [seed]
@@ -207,7 +215,7 @@
                 (unwatch!)
                 (deliver over true)
                 (close! world)))
-            (when-not (within? #(empty? (alive seconds))) (problem! "A command outlived the chat.")))))
+            (when-not (within? #(empty? (alive seconds))) (problem! (str "A command outlived the chat: " (str/join "\n" (map holders (alive seconds)))))))))
       (catch Throwable e (swap! (:problems world) conj (str "The test broke: " e)))
       (finally
         (deliver over true)

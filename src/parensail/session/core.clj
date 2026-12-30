@@ -129,15 +129,6 @@
 (defn- mounts [{:keys [paths dirs]}]
   {:paths @paths :dirs @dirs})
 
-(defn warm!
-  "Starts the REPL process now, so that the first cell does not wait for it. The
-  prelude does not run before that cell."
-  [{:keys [worker spare] :as session}]
-  (locking worker
-    (when-not (or @worker @spare)
-      (let [mounts (mounts session)]
-        (reset! spare {:mounts mounts :process (future (start-worker session mounts))})))))
-
 (defn- started!
   "Takes what warm! started, or nil if there is nothing or its start failed."
   [spare]
@@ -151,6 +142,17 @@
   (when-let [{:keys [^Closeable process]} (started! spare)]
     (.close process)))
 
+(defn warm!
+  "Starts the REPL process now, so that the first cell does not wait for it. The
+  prelude does not run before that cell."
+  [{:keys [worker spare background] :as session}]
+  (locking worker
+    (when-not (or @worker @spare)
+      (let [mounts (mounts session)]
+        (reset! spare {:mounts mounts :process (future (start-worker session mounts))}))))
+  ;; See worker!. The chat can have closed meanwhile.
+  (when (jobs/closed? background) (drop-spare! spare)))
+
 (defn- take-spare!
   "The process that warm! started, unless its sandbox is out of date."
   [{:keys [spare] :as session}]
@@ -158,7 +160,11 @@
     (:process (started! spare))
     (drop-spare! spare)))
 
-(defn- worker! [{:keys [settings worker state] :as session}]
+(defn- worker!
+  "The process of this chat, which starts with the first cell. A chat can close while it
+  starts, and then finds nothing to end. So the start looks once more after it has put the
+  process where the end of the chat looks for it. One of the two always finds it."
+  [{:keys [settings worker state background] :as session}]
   (or @worker
       ;; The agent and the person can both be the first to need it.
       (locking worker
@@ -169,7 +175,12 @@
                 (when (and (not read-only?) init)
                   (swap! state assoc :helpers (not-empty (repl/run! process "init" init))))
                 (reset! worker process)
-                (catch Exception e (.close ^Closeable process) (throw e))))))))
+                (when (jobs/closed? background) (throw (InterruptedException. "The chat is closed.")))
+                process
+                (catch Exception e
+                  (compare-and-set! worker process nil)
+                  (.close ^Closeable process)
+                  (throw e))))))))
 
 (defn helpers!
   "Initialize the current worker on its serial lane. Looking at a session or
