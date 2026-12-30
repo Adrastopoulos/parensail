@@ -350,7 +350,8 @@
   (when-not (and (or (seq calls) (seq text))
                  (every? (comp seq :id) calls)
                  (contains? (stops (if (seq calls) :calls :text)) stop))
-    (throw (ex-info (str "Incomplete model response (" stop ").") {})))
+    (throw (ex-info (str "Incomplete model response (" stop ").")
+                    {:output-limit? (contains? #{"length" "max_tokens" "max_output_tokens"} stop)})))
   (cond-> {:role "assistant" :content text}
     (seq calls) (assoc :tool_calls
                        (mapv (fn [{:keys [id name arguments]}]
@@ -533,9 +534,12 @@
   With a :deadline, an Instant, the model uses persistent reasoning until then in
   place of an :effort. That needs a connection and model that are `persistent?`.
 
+  :output-limit is the most tokens that the model can write, with its reasoning. The
+  error for a reply that needs more has :output-limit? in its data.
+
   :long-cache? asks the provider to keep the prompt for an hour, where the protocol
   offers that. It is for a chat that often waits longer than some minutes."
-  [{:keys [connection model effort deadline emit observe tool long-cache?] :as request} messages]
+  [{:keys [connection model effort deadline emit observe tool long-cache? output-limit] :as request} messages]
   (let [connection (if deadline (:codex connection) connection)
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
@@ -543,7 +547,7 @@
                        (let [native (::native (meta message))]
                          (if (= source (:source native)) (:wire native) (encode message))))
                      messages)
-        payload (body {:model model :effort effort :deadline deadline :tool tool :long-cache? long-cache?} wire)]
+        payload (body {:model model :effort effort :deadline deadline :tool tool :long-cache? long-cache? :output-limit output-limit} wire)]
     (with-retries connection request
       (fn [shown!]
         (let [{:keys [wire] :as turn}
