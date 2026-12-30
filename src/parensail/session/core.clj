@@ -414,10 +414,11 @@
 
 (defn- run-cell!
   "Runs a cell. Returns its result, or what tells the model that it goes on."
-  [{:keys [background] :as session} shown code title ms]
+  [{:keys [background hooks-run cell-details] :as session} shown code title ms]
   (let [id (jobs/new-id)
         log (output/open id)
         cell (new-cell shown)
+        work #(evaluation session code log)
         label (or title (clipped code))
         {:keys [value error] :as outcome}
         (binding [*cell* cell]
@@ -427,7 +428,7 @@
                            :paused #(paused cell)
                            :away! #(vreset! (:away? cell) true)
                            :ending #(ending % log)}
-                          #(evaluation session code log)))]
+                          (if cell-details #(hooks/in-cell! hooks-run (assoc cell-details :cell shown) :failed work) work)))]
     (cond
       ;; Whether it fails is not known yet.
       (nil? outcome) {:content (went-away id cell log) :failed nil :running id}
@@ -600,6 +601,10 @@
                    (:steer! settings) (update :steer! (fn [steer!] #(when-let [input (steer!)] (reset! refused #{}) input))))
         ask (asker session)
         {:keys [messages model effort restarted? interrupted? pending]} @state
+        ;; A background cell belongs to this request, even if the person changes
+        ;; the model or effort while it runs.
+        session (if (and (get-in session [:hooks-run :cells]) (not (:read-only? settings)))
+                  (assoc session :cell-details {:model model :effort effort}) session)
         policy (:policy session)
         sent (attachment/content prompt)
         limit (when time-budget (str/lower-case (subs (str time-budget) 2)))

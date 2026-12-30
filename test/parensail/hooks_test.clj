@@ -92,6 +92,57 @@
         (is (= #{["repl" false] ["agent/spawn" false] ["agent/await" false] ["repl" true] ["project/search" true]} @seen))
         (is (str/includes? (:content (last (:messages (:body (nth @requests 2))))) "Not run. Not for helpers."))))))
 
+(deftest a-cell-observer-sees-only-approved-model-work-and-its-outcome
+  (let [events (atom [])
+        on-cell (fn [{:keys [workspace session model effort cell agent-id agent-session]}]
+                  (let [file (io/file workspace "made")
+                        saved #(when (.exists file) (slurp file))]
+                    (swap! events conj [:start cell (saved) session model effort agent-id agent-session])
+                    (fn [outcome] (swap! events conj [outcome cell (saved)]))))
+        hooks {:on-cell on-cell :before-call #(when (= ["blocked"] (:args %)) "Not allowed.")}]
+    (with-hooks hooks [(cells "blocked" "(spit \"made\" \"one\")") (cells "(sh! \"exit 2\")") (answer "Done.")]
+      {:effort "high"}
+      (fn [s _ _]
+        (binding [session/*lane* "person"] (session/evaluate! s "(spit \"made\" \"typed\")"))
+        (session/prompt! s "Work")
+        (let [[[_ first-id] _ [_ second-id]] @events]
+          (is (and first-id second-id (not= first-id second-id)))
+          (is (= [[:start first-id "typed" (:id s) "m" "high" nil nil] [:succeeded first-id "one"]
+                  [:start second-id "one" (:id s) "m" "high" nil nil] [:failed second-id "one"]] @events)))))
+    (reset! events [])
+    (with-hooks hooks [(cells "(+ 1 2)") (answer "Done.")] {:read-only? true}
+      (fn [s requests _]
+        (session/prompt! s "Read")
+        (is (= ["3"] (results requests)))
+        (is (empty? @events))))))
+
+(deftest a-broken-or-late-observer-cannot-stop-the-cell-or-lose-the-answer
+  (let [first? (atom true) never (promise)]
+    (with-redefs [hooks/limit-ms 300]
+      (with-hooks {:on-cell (fn [_]
+                              (when (first (reset-vals! first? false)) (throw (Exception. "observer error")))
+                              (fn [_] @never))}
+        [(cells "(def x 40)") (cells "(inc x)") (cells "(+ x 2)") (answer "Done.")]
+        (fn [s requests notices]
+          (session/prompt! s "Work")
+          (is (= ["42"] (results requests)))
+          (is (= 2 (count (filter #(str/includes? % "on-cell") @notices))) "Each problem reaches the person once."))))))
+
+(deftest a-stop-does-not-wait-for-the-observer-to-finish
+  (let [working (promise) finished (promise) release (promise)]
+    (with-hooks {:on-cell (fn [_] (fn [outcome] (deliver finished outcome) @release))
+                 :functions {"gate/wait" {:usage "(gate/wait) waits" :invoke (fn [_] (deliver working true) @release)}}}
+      [(cells "(gate/wait)")]
+      (fn [s _ _]
+        (let [ended (promise)
+              turn (Thread/startVirtualThread #(deliver ended (try (session/prompt! s "Wait") (catch InterruptedException _ :stopped))))]
+          (try
+            (is (deref working 10000 false))
+            (.interrupt turn)
+            (is (= :stopped (deref finished 5000 nil)))
+            (is (= :stopped (deref ended 5000 nil)))
+            (finally (deliver release true))))))))
+
 (deftest hooks-beside-the-chat-can-tell-the-model-and-end-with-it
   (let [ended (promise)
         hooks {:beside (fn [{:keys [tell! notice!]}]

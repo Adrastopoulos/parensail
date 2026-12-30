@@ -99,6 +99,28 @@
               (is (empty? (.list (io/file (state repo) "worktrees"))))
               (finally ((:close! s))))))))))
 
+(deftest a-cell-observer-gets-the-writers-own-session-and-worktree
+  (with-repository
+    (fn [_ repo]
+      (http/with-provider :openai-chat
+        [(cell "(agent/await (agent/spawn {:task \"Write.\" :model \"writer\" :effort \"low\" :write true}))")
+         (cell "(file/write \"second\" \"two\")") (cell "(sh \"echo failed >&2; exit 3\")") (answer "Written.") (answer "Done.")]
+        (fn [connection _]
+          (let [seen (atom [])
+                on-cell (fn [{:keys [agent? workspace] :as cell}]
+                          (when agent?
+                            (fn [outcome] (swap! seen conj [cell outcome (slurp (io/file workspace "second"))]))))
+                s (open repo connection {:save? true :hooks {:on-cell on-cell}})]
+            (try
+              ((:prompt! s) "Delegate.")
+              (let [[{:keys [session agent-id agent-session workspace model effort]}] (first @seen)]
+                (is (= [[:succeeded "two"] [:failed "two"]] (map rest @seen)))
+                (is (= (:id s) session))
+                (is (and agent-session (not= session agent-session) (= agent-session (get-in @(:jobs s) [agent-id :transcript]))))
+                (is (= ["writer" "low"] [model effort]))
+                (is (not= (str repo) workspace)))
+              (finally ((:close! s))))))))))
+
 (deftest a-writer-that-fails-keeps-its-commits-and-reports-why
   (with-repository
     (fn [_ repo]

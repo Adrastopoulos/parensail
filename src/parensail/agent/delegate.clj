@@ -43,6 +43,7 @@
 ;; One turn
 
 (def ^:private ^:dynamic *attached* "The images of the cell that this thread serves." nil)
+(def ^:private ^:dynamic *unhandled* "Whether a command failed without the cell dealing with it." nil)
 
 (defn- look!
   "Lets an agent see an image with the result of its cell, as the main agent does."
@@ -64,6 +65,8 @@
     :or {history [] progress! (constantly nil)} :as options}]
   (with-open [^Closeable worker (repl/start workspace (assoc (select-keys options [:read-only? :git :home :executables])
                                                              :image! #(look! images (media/prepare %))
+                                                             :event! (when (and (:cells hooks) (not read-only?))
+                                                                       #(when (= :unhandled (:type %)) (vreset! *unhandled* true)))
                                                              :operations (hooks/around hooks (constantly true) operations)))]
     (let [due (rules/watcher rules)
           measured (atom (:measured context))
@@ -87,7 +90,12 @@
                                (when title (progress! title))
                                (or (:text (due code))
                                    (hooks/refusal hooks "repl" [code])
-                                   (evaluate! worker code)))}
+                                   (if (and (:cells hooks) (not read-only?))
+                                     (binding [*unhandled* (volatile! false)]
+                                       (hooks/in-cell! hooks (assoc (select-keys options [:workspace :model :effort :agent-id :agent-session])
+                                                                    :cell (str (random-uuid)))
+                                                       #(or (:failed %) @*unhandled*) #(evaluate! worker code)))
+                                     (evaluate! worker code))))}
           window (compaction/keep-in-window {:messages (conj history {:role "user" :content task}) :context #(deref held) :update! #(swap! held %)
                                              :job notes :images #(media/room-used images %) :capacity (capacity/of settings model measured (constantly nil))
                                              :complete (complete {:measured measured}) :summarize (complete nil)
@@ -203,7 +211,8 @@
             (try
               (log! entry log store {:pending text})
               (let [done (answer env (merge place
-                                            {:model model :effort effort :requests requests-limit :history (vec messages) :context context
+                                            {:model model :effort effort :agent-id id :agent-session (:transcript entry)
+                                             :requests requests-limit :history (vec messages) :context context
                                              :task text :note (note entry) :images images
                                              :operations (merge (operations-in workspace) operations (:operations extra) (ask question))
                                              :progress! progress! :steer! steer! :stop? #(some? @question)
