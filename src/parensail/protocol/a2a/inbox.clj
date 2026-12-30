@@ -18,9 +18,10 @@
 
 ;; Messages
 
-(defn enter! "Adds a message at the end. Returns false if too many wait." [{:keys [messages]} message]
-  (let [[before after] (swap-vals! messages #(cond-> % (< (count %) message-limit) (conj message)))]
-    (not= (count before) (count after))))
+(defn full? "Whether the agent has to answer or read something before more can come." [{:keys [messages notes]}]
+  (or (<= message-limit (count @messages)) (<= note-limit (count (:unread @notes)))))
+
+(defn enter! "Adds a message at the end." [{:keys [messages]} message] (swap! messages conj message))
 
 (defn messages "All messages without an answer." [inbox] @(:messages inbox))
 
@@ -40,12 +41,9 @@
 
 ;; Notes
 
-(defn note! "Adds a note. Returns false if too many are unread." [{:keys [ledger notes]} note]
+(defn note! "Adds a note." [{:keys [ledger notes]} note]
   (locking notes
-    (let [{:keys [unread]} @notes]
-      (when (< (count unread) note-limit)
-        (reset! notes {:unread (ledger/put! ledger :inbox "notes" (conj unread note)) :new? true})
-        true))))
+    (reset! notes {:unread (ledger/put! ledger :inbox "notes" (conj (:unread @notes) note)) :new? true})))
 
 (defn unread [{:keys [notes]}] (:unread @notes))
 

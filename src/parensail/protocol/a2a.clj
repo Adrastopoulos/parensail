@@ -177,31 +177,30 @@
   (or (.getFirst (.getRequestHeaders exchange) "A2A-Version")
       (second (re-find #"(?i)(?:^|&)a2a-version=([0-9.]+)" (str (.getQuery (.getRequestURI exchange)))))))
 
+(defn- refusal
+  "Why a message does not come in, or nil."
+  [inbox {:keys [chain]}]
+  (cond (< chain-limit chain)
+        (str "Agents have sent " chain-limit " messages in a row without a word of a person. A person must write in one of the chats first.")
+        (inbox/full? inbox) "This agent has too many messages that it has not read. Try again later."))
+
 (defn- accept!
-  "Takes a message in. Returns the outcome of a note with a text for its sender. Anything
-  else waits for a turn, so this returns a promise of its end. A turn that runs hears of it
+  "Takes a message in. A note has its answer at once, which this returns. Anything else waits for a turn, so this returns a promise of its end. A turn that runs hears of it
   at its next tool call, and if that does not answer, the message gets one of its own."
-  [{:keys [event!] :as post} inbox background busy? {:keys [id caller kind chain] :as message}]
+  [{:keys [event!] :as post} inbox background busy? {:keys [id caller kind] :as message}]
   (let [note? (= "know" kind)
-        lowered? (and (not note?) (contains? (:know (inbox/attention inbox)) caller))
-        full [:rejected "This agent has too many messages that it has not read. Try again later."]]
-    (cond
-      (< chain-limit chain)
-      [:rejected (str "Agents have sent " chain-limit " messages in a row without a word of a person. A person must write in one of the chats first.")]
-      (or note? lowered?)
-      (if (inbox/note! inbox (assoc message :at (str (Instant/now)) :lowered? lowered?))
-        (do (remind! post)
-            [:completed (if lowered?
-                          "Kept as a note. This agent has set that your messages do not wake it, and reads them later. It will not answer this one."
-                          "Noted.")])
-        full)
-      :else
+        lowered? (and (not note?) (contains? (:know (inbox/attention inbox)) caller))]
+    (if (or note? lowered?)
+      (do (inbox/note! inbox (assoc message :at (str (Instant/now)) :lowered? lowered?))
+          (remind! post)
+          (if lowered?
+            "Kept as a note. This agent has set that your messages do not wake it, and reads them later. It will not answer this one."
+            "Noted."))
       (let [end (promise)]
-        (if (inbox/enter! inbox (assoc message :end end))
-          (do (event! {:type :peer-message})
-              (when (busy?) (jobs/tell! background {:id id :text (beside-turn message)}))
-              end)
-          full)))))
+        (inbox/enter! inbox (assoc message :end end))
+        (event! {:type :peer-message})
+        (when (busy?) (jobs/tell! background {:id id :text (beside-turn message)}))
+        end))))
 
 (defn- json? [^HttpExchange exchange]
   (re-find #"(?i)^application/json\s*(;|$)" (str (.getFirst (.getRequestHeaders exchange) "Content-Type"))))
@@ -280,7 +279,7 @@
                 :inbox inbox
                 :server (or server (once (fn []
                                            (sdk "server" url executor ledger
-                                                {:accept! accept!
+                                                {:accept! accept! :refusal (partial refusal inbox)
                                                  :open? (fn [id] (some #(= id (:id %)) (inbox/messages inbox)))
                                                  :withdraw! (fn [id] (some-> (inbox/remove! inbox id) :end (deliver true)))}))))
                 :outbox (or outbox (sent/open settings ledger id))}]
