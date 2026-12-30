@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run from a full clone with the signing key for the release.
+set -eu
+cd "$(dirname "$0")/.."
+git fetch --tags origin main
+head=$(git rev-parse HEAD)
+if [ "$head" != "$(git rev-parse FETCH_HEAD)" ]; then
+    echo 'Check out the current main before making a release.' >&2
+    exit 1
+fi
+version=$(git-cliff --no-exec --use-branch-tags --unreleased --bumped-version)
+if [ -z "$version" ] || git show-ref --verify --quiet "refs/tags/$version"; then
+    echo 'There is nothing new to release.' >&2
+    exit 1
+fi
+git tag -s "$version" "$head" -m "Parensail ${version#v}"
+git push origin "refs/tags/$version"
