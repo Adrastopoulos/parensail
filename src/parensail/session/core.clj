@@ -249,16 +249,14 @@
 (defn- clipped [text]
   (if (> (count text) 600) (str (subs text 0 600) "…") text))
 
-(defn- remember-typed! [{:keys [typed]} code value]
-  (let [text (repl/text value)]
-    (swap! typed (fn [runs]
-                   (vec (take-last 20 (conj runs (str (clipped code) "\n=> " (if text (clipped text) "shown to the user")))))))))
+(defn- remember-typed! [{:keys [typed]} line result]
+  (swap! typed (fn [runs] (vec (take-last 20 (conj runs (str (clipped line) "\n=> " result)))))))
 
 (defn- typed!
-  "What the person ran in the shared REPL since the agent last heard of it."
+  "What the person ran in the shared REPL or in a shell since the agent last heard of it."
   [{:keys [typed]}]
   (when-let [runs (seq (first (reset-vals! typed [])))]
-    (str "The user ran this in the REPL that you share. For information, not a request:\n" (str/join "\n" runs))))
+    (str "The user ran this in the REPL that you share, or in a shell outside the sandbox. For information, not a request:\n" (str/join "\n" runs))))
 
 (defn evaluate!
   "Runs a form to its end, however long it takes. log gets its whole output."
@@ -272,7 +270,8 @@
            (when-let [controls (:controls settings)] (some->> (controls) (repl/offer! process)))
            (let [value (repl/evaluate process *lane* code log)]
              (when-let [problem @(:denied? *cell*)] (throw (ex-info problem {:declined true :value value})))
-             (when (= "person" *lane*) (remember-typed! session code value))
+             (when (= "person" *lane*)
+               (remember-typed! session code (if-let [text (repl/text value)] (clipped text) "shown to the user")))
              value))
          (catch clojure.lang.ExceptionInfo e
            (let [{:keys [reset-worker runs-on]} (ex-data e)]
@@ -285,6 +284,32 @@
          (finally
            ;; The sandbox of a worker is fixed.
            (when-not (= open @dirs) (replace-worker! session))))))))
+
+(def ^:private shell-output "The bytes of its output that a shell line shows." 32768)
+
+(defn shell!
+  "Runs a shell line of the person in the workspace, outside the sandbox and with the
+  rights of their account. Returns its :exit and, as :out, what it printed. The model
+  hears of it with the next prompt. An interrupt ends the command."
+  [{:keys [settings event!] :as session} line]
+  (when-not (and (string? line) (not (str/blank? line)))
+    (throw (ex-info "Type a shell line, such as (shell \"git status\")." {})))
+  (when (:read-only? settings) (throw (ex-info "This is a read-only session." {})))
+  (let [{:keys [workspace command-policy command-timeout-seconds]} settings
+        ;; They wrote it for the shell that they use.
+        argv [(or (System/getenv "SHELL") "/bin/sh") "-c" line]
+        log (output/open)
+        ended! #(remember-typed! session (pr-str (list 'shell line)) (str/trimr (str % "\n" (output/ending log 2000))))]
+    (policy/command! command-policy workspace argv)
+    (try
+      (let [{:keys [exit]} (host/execute (doto (host/command workspace argv) (.redirectErrorStream true)) ; in the order of a terminal
+                                         {:progress! #(event! {:type :output :text %}) :log log} command-timeout-seconds)]
+        (ended! (str "exit " exit))
+        {:exit exit :out (output/excerpt log shell-output)})
+      (catch InterruptedException e
+        (ended! "stopped by the user")
+        (when (pos? (output/total log)) (event! {:type :notice :text (str/trimr (output/ending log 2000))}))
+        (throw e)))))
 
 (defn- recalled!
   "Text from memory for the model. The person sees how much there is."

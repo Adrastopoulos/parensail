@@ -135,3 +135,19 @@
       (shows! "Still here.")
       (type! "(exit)\r")
       @running)))
+
+(deftest control-forms-and-shell-lines-run-without-reaching-the-model
+  ;; The model has one answer, so a line that reached it would take that away.
+  (with-app {} [(answer "The only answer.")] (fn [_])
+    (fn [type! shows! running]
+      (shows! "Ask anything")
+      (type! "(help \"modle\")\r")
+      (shows! "There is no page and no function \"modle\".")
+      (type! "(trace :quiet)\r")
+      (shows! "Trace: quiet")
+      (type! "(shell \"echo from the $((40 + 2))nd shell; exit 3\")\r")
+      (shows! "from the 42nd shell" "exit 3")
+      (type! "/usr/bin/env is what?\r")
+      (shows! "The only answer.")
+      (type! "(exit)\r")
+      @running)))

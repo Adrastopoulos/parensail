@@ -49,7 +49,8 @@
 
 (def ^:private person-only
   "Functions that no code can call, whoever would allow it."
-  {"setup" "Only the person can open the setup, with (setup) as a line of its own."})
+  {"setup" "Only the person can open the setup, with (setup) as a line of its own."
+   "shell" "Only the person can run a shell line directly. Code must request host access."})
 
 (defn functions
   "What a worker offers, by name. usages has the help of each function. run! calls

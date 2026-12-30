@@ -67,5 +67,6 @@
 (defn pursue! [] (try (call! :pursue) (finally (link/settle! @core))))
 (defn receive! [] (try (call! :receive) (finally (link/settle! @core))))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))
+(defn shell! [line] (try (call! :shell line) (finally (link/settle! @core))))
 (defn chats [] (call! :chats))
 (defn live! [action] (call! :live action))
