@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [parensail.agent.context :as context]
             [parensail.config :as config]
+            [parensail.protocol.mcp.arguments :as arguments]
             [parensail.provider :as provider]
             [parensail.session.activity :as activity])
   (:import [java.util.concurrent Semaphore]))
@@ -44,43 +45,21 @@
     :else (throw (wrong-argument (str "Expected text, a number, a boolean, a map with keys or a vector with one element in :shape, not "
                                       (json/write-str shape) ".")))))
 
-(defn- problems
-  "What is wrong with a value that should look like shape. path names the value."
-  [shape value path]
-  (let [expect (fn [right? what]
-                 (when-not right?
-                   (let [text (json/write-str value)]
-                     [(str path " must be " what ", not " (subs text 0 (min 80 (count text))) ".")])))]
-    (cond
-      (string? shape) (expect (string? value) "text")
-      (boolean? shape) (expect (boolean? value) "true or false")
-      (integer? shape) (expect (integer? value) "a whole number")
-      (number? shape) (expect (number? value) "a number")
-      (vector? shape) (or (expect (vector? value) "a list")
-                          (mapcat (fn [i element] (problems (first shape) element (str path "[" i "]"))) (range) value))
-      :else (or (expect (map? value) "an object")
-                (concat (for [key (keys value) :when (not (contains? shape key))] (str path "." key " is not in the shape."))
-                        (mapcat (fn [[key part]]
-                                  (if (contains? value key)
-                                    (problems part (value key) (str path "." key))
-                                    [(str path "." key " is missing.")]))
-                                shape))))))
-
 (defn- read-answer
   "The :value that a reply has, or what is :wrong with it."
-  [shape {:keys [tool_calls]}]
+  [parameters {:keys [tool_calls]}]
   (if-let [{:keys [function]} (first tool_calls)]
     (let [given (try (json/read-str (:arguments function) :extra-data-fn json/on-extra-throw) (catch Exception _ nil))
-          wrong (if (and (map? given) (contains? given "answer"))
-                  (problems shape (given "answer") "answer")
-                  ["The argument answer is missing."])]
-      (if (seq wrong) {:wrong (str/join " " (take 5 wrong))} {:value (given "answer")}))
+          wrong (if (map? given)
+                  (arguments/problems (json/read-str (json/write-str parameters)) given)
+                  "The arguments are no JSON object.")]
+      (if wrong {:wrong wrong} {:value (given "answer")}))
     {:wrong "The tool answer was not called."}))
 
 (defn- corrected
   "The messages of the second try. Each call needs a result."
   [messages {:keys [tool_calls] :as reply} wrong]
-  (let [text (str wrong " Call the tool answer again, with the whole answer.")]
+  (let [text (str wrong "\nCall the tool answer again, with the whole answer.")]
     (into (conj messages reply)
           (if (seq tool_calls)
             (for [{:keys [id]} tool_calls] {:role "tool" :tool_call_id id :failed true :content text})
@@ -155,11 +134,11 @@
                      {:role "user" :content (str (when (some? input) (str "Input as JSON:\n" (input-text input) "\n\n")) "Question: " question)}]
            again? true]
       (let [reply (request! settings budget request messages)
-            {:keys [value wrong]} (read-answer shape reply)]
+            {:keys [value wrong]} (read-answer (:parameters (:tool request)) reply)]
         (cond
           (nil? wrong) value
           again? (recur (corrected messages reply wrong) false)
-          :else (throw (ex-info (str "The model gave no answer of this shape, also not in a second try. " wrong) {})))))))
+          :else (throw (ex-info (str "The model gave no answer of this shape, also not in a second try: " wrong) {})))))))
 
 (defn operations
   "model/ask for one chat. :budget-now returns the `budget` of the cell that asks, or

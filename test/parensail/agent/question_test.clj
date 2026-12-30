@@ -54,10 +54,10 @@
             (http/sse {:choices [{:delta {:content "It is 3."} :finish_reason "stop"}]} "[DONE]") (reply {:m 3})] {}
            (fn [_ run requests]
              (is (= "{:n 3}" (run "(model/ask \"How many?\" {:shape {:n 1}})")))
-             (is (re-find #"answer.n must be a whole number, not \"three\"" (:content (peek (get-in @requests [1 :body :messages])))))
+             (is (re-find #"/answer/n: string found, integer expected" (:content (peek (get-in @requests [1 :body :messages])))))
              (let [error (run "(model/ask \"How many?\" {:shape {:n 1}})")]
-               (is (re-find #"answer.m is not in the shape" error))
-               (is (re-find #"answer.n is missing" error)))
+               (is (re-find #"property 'm' is not defined" error))
+               (is (re-find #"required property 'n' not found" error)))
              (is (= 4 (count @requests))))))
 
 (deftest a-request-that-cannot-work-is-not-sent

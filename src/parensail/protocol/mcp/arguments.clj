@@ -17,7 +17,7 @@
   [schema]
   (boolean (some #(and (map? %) (string? (% "$ref")) (not (str/starts-with? (% "$ref") "#"))) (tree-seq coll? seq schema))))
 
-(defn- problems
+(defn problems
   "What does not fit, or nil. Also nil if the validator cannot use the schema."
   [^Map schema arguments]
   (let [answer (.validate ^JsonSchemaValidator (McpJsonDefaults/getSchemaValidator) schema (->java arguments))]
