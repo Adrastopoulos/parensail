@@ -83,5 +83,4 @@
         fallback (io/file (System/getProperty "user.home"))]
     (is (= home (:user-home (config/settings {} {} env))))
     (doseq [env [{} {"HOME" "relative"} {"HOME" ""}]]
-      (is (= fallback (:user-home (config/settings {} {} env)))))
-    (is (nil? (:user-home (config/settings {:guidance-dir (str home)} {} env))))))
+      (is (= fallback (:user-home (config/settings {} {} env)))))))

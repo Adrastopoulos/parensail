@@ -119,7 +119,7 @@
       config (io/file home "config.edn")]
   (System/setProperty "parensail.workspace" (str work))
   (spit (io/file work "total.py") "def total(a, b):\n    return a - b\n")
-  (spit config (pr-str {:provider :trial :model "trial" :guidance-dir (str (io/file home "none")) :commands true :agents true
+  (spit config (pr-str {:provider :trial :model "trial" :commands true :agents true
                         :providers {:trial {:protocol :openai-chat :base-url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/v1")}}}))
   (with-redefs [platform/confined (partial recorded caches)
                 process/terminate! let-end!
