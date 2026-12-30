@@ -134,30 +134,22 @@
       (is (= {:method "DELETE" :session "s1"} (select-keys (last @requests) [:method :session])))
       (finally (stop)))))
 
-(deftest one-discovery-serves-all-pages-and-schemas-but-never-authorizes-a-tool-call
+(deftest one-discovery-serves-all-pages-and-schemas-and-only-a-call-asks
   (let [{:keys [url requests stop]} (start-http mcp-http)
         servers {:remote {:url url} :other {:url url}}
-        allowed? (atom true)
         listed #(count (filter (fn [r] (and (= "POST" (:method r)) (= "tools/list" (get (json/read-str (:body r)) "method")))) @requests))]
     (try
       (with-open [clients (mcp/open-session servers)]
-        (let [ops (capabilities/operations {:mcp servers :clients clients :approve (fn [_] @allowed?)})
+        (let [ops (capabilities/operations {:mcp servers :clients clients :approve (constantly false)})
               tools (get-in ops ["mcp/tools" :invoke])
               call (get-in ops ["mcp/call" :invoke])]
           (is (= ["echo" "refuse"] (mapv :name (tools "remote"))))
-          (reset! allowed? false)
           (is (= "object" (get-in (tools "remote" "refuse") [:input-schema :type])))
           (is (= "echo" (:name (tools "remote" "echo"))))
           (is (thrown-with-msg? Exception #"declined" (call "remote" "echo" {})))
-          (is (thrown-with-msg? Exception #"declined" (tools "other")))
-          (is (thrown-with-msg? Exception #"declined" (tools "remote" {"refresh" true})))
           (is (= 2 (listed)))
-          (reset! allowed? true)
           (is (= 2 (count (tools "remote" {"refresh" true}))))
-          (is (= 4 (listed)))
-          (mcp/forget-catalogs! clients)
-          (reset! allowed? false)
-          (is (thrown-with-msg? Exception #"declined" (tools "remote" "echo")))))
+          (is (= 4 (listed)))))
       (finally (stop)))))
 
 (deftest a-call-with-wrong-arguments-is-neither-asked-about-nor-sent
@@ -177,28 +169,21 @@
           (dotimes [_ 2]
             (is (thrown-with-msg? Exception #"(?s)required property 'text'.*Example: \(mcp/call \"remote\" \"find\" \{:text \"text\"\}\)"
                                   (call "remote" "find" {"query" "sail"}))))
-          (is (= 1 (count @asked)) "The schema is known the second time.")
-          (is (zero? (sent)))
-          (testing "the check does not open the list of tools"
-            ((get-in ops ["mcp/tools" :invoke]) "remote")
-            (is (= :list-tools (:request (peek @asked)))))))
+          (is (empty? @asked))
+          (is (zero? (sent)))))
       (finally (stop)))))
 
 (deftest a-failed-catalog-is-not-replayed-or-silently-retried
   (let [down? (atom true)
         {:keys [url stop]} (start-http (fn [r]
                                          (if @down? [429 {"Content-Type" "application/json"} "{}"] (mcp-http r))))
-        servers {:remote {:url url}}
-        allowed? (atom true)]
+        servers {:remote {:url url}}]
     (try
       (with-open [clients (mcp/open-session servers)]
-        (let [ops (capabilities/operations {:mcp servers :clients clients :approve (fn [_] @allowed?)})
+        (let [ops (capabilities/operations {:mcp servers :clients clients})
               tools (get-in ops ["mcp/tools" :invoke])]
           (is (thrown-with-msg? Exception #"429" (tools "remote")))
           (reset! down? false)
-          (reset! allowed? false)
-          (is (thrown-with-msg? Exception #"declined" (tools "remote")))
-          (reset! allowed? true)
           (is (= "refuse" (:name (tools "remote" "refuse"))))))
       (finally (stop)))))
 

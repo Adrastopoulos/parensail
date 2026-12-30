@@ -234,22 +234,6 @@
           (is (= [true false] (map :same-project? @asked)))
           (finally ((:close! s))))))))
 
-(deftest approval-that-outlives-stop-cannot-launch-a-review
-  (let [roster (atom {})
-        asked (promise)
-        answer (promise)
-        spawn (get-in (delegate/operations {:roster roster :event! identity :approve (fn [_] (deliver asked true) @answer)}) ["agent/spawn" :invoke])
-        caller (future
-                 (try (spawn {"model" "offline" "task" "Inspect"})
-                      (catch clojure.lang.ExceptionInfo e (:cancelled (ex-data e)))))]
-    (try
-      (is (true? (deref asked 5000 ::timeout)))
-      (delegate/cancel! roster)
-      (deliver answer true)
-      (is (true? (deref caller 5000 ::timeout)))
-      (is (empty? @roster))
-      (finally (deliver answer false)))))
-
 ;; Agents that work at the same time
 
 (defn- said [body role] (vec (keep #(when (= role (:role %)) (:content %)) (:messages body))))

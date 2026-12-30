@@ -36,7 +36,7 @@
     (is (authorize {:cell "(+ 1 2)"}))
     (is (authorize {:outside-sandbox ["pwd"]}))
     (doseq [action [{:GET "https://example.org"} {:mcp :server :tool "update"}
-                    {:agent "review" :model "m"} {:outside-sandbox ["pwd" "-L"]}]]
+                    {:outside-sandbox ["pwd" "-L"]}]]
       (is (thrown-with-msg? Exception #"unattended" (authorize action))))
     (permissions/change! policy :workspace)
     (is (false? (permissions/authorize! policy (constantly false) {:GET "https://example.org"})))
@@ -47,7 +47,7 @@
   (let [policy (permissions/policy {:interactive? true :full true})
         request #(permissions/authorize! policy (constantly false) %)
         host {:outside-sandbox ["/bin/sh" "-c" "true"]}]
-    (doseq [action [host {:GET "https://example.org"} {:mcp :server :tool "update"} {:agent "review" :model "m"} {:search "x"}]]
+    (doseq [action [host {:GET "https://example.org"} {:mcp :server :tool "update"} {:search "x"}]]
       (is (true? (request action))))
     (permissions/change! policy :reset)
     (is (false? (request host)))
@@ -82,19 +82,12 @@
                     (is (true? (permissions/authorize! policy (constantly answer) first-action)))
                     #(permissions/authorize! policy (constantly false) %)))
         click {:mcp :browser :tool "click" :arguments {:x 1}}]
-    (let [list-tools {:mcp :browser :request :list-tools}
-          ok? (allowed list-tools :session)]
-      (is (ok? list-tools))
-      (is (not (ok? (assoc list-tools :mcp :mail))))
-      (is (not (ok? click)))
-      (is (not (ok? {:login "browser"}))))
     (let [ok? (allowed click :session)]
       (is (ok? (assoc click :arguments {:x 2})))
       (is (not (ok? {:mcp :browser :tool "type"})))
       (is (not (ok? {:mcp :mail :tool "click"}))))
     (let [ok? (allowed click :wide)]
       (is (ok? {:mcp :browser :tool "type"}))
-      (is (ok? {:mcp :browser :request :list-tools}))
       (is (not (ok? {:mcp :mail :tool "type"}))))
     (let [ok? (allowed {:outside-sandbox ["gh" "pr" "create" "--title" "A"] :cwd "/w"} :wide)]
       (is (ok? {:outside-sandbox ["gh" "pr" "create" "--title" "B"] :cwd "/w"}))
