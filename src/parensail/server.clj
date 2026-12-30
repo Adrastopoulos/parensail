@@ -484,6 +484,9 @@
       :logins (fn []
                 (confirm! server "Let changed live code list your connected services?" :logins)
                 (into (mcp/logins (:clients (session))) (accounts server)))
+      :mcp-servers (fn []
+                     (confirm! server "Let changed live code list your connected services?" :logins)
+                     (mcp/listing (:clients (session))))
       :setup (fn [] (setup! server))
       :use-service (fn [] (use-service! server))
       :login (fn [name]

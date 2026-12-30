@@ -60,4 +60,5 @@ Parensail speaks the [Model Context Protocol](https://modelcontextprotocol.io). 
 
 - `:token-env` names a variable with a bearer token, and `:api-key-env` one for the header `x-api-key`. `:headers` maps a header to a shell command that prints its value.
 - `/login NAME` signs in to a server with OAuth. One without automatic registration takes `:oauth {:client-id "…" :client-secret-env "NAME" :scope "a b" :port 3000}`.
+- `/mcp` lists the servers with their sign-in.
 - `:trust true` runs all tools of a server without asking, and `:trust ["tool"]` those that it names. `:enabled false` skips the server.

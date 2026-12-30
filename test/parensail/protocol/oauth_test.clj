@@ -289,11 +289,11 @@
           (with-redefs [client/call! (fn [op & args] (apply (operations op) args))
                         image/modified? (constantly false)]
             (is (= [{:server "fake" :state :needed}] (run "login")))
-            (is (= [{:server "fake" :state :signed-in}] (run "login" "fake") (run "login")))
+            (is (= [{:server "fake" :state :signed-in}] (run "login" "fake") (run "login") (run "mcp")))
             (is (str/includes? (error-message #(run "login" "fake" "off")) "/login [SERVER]"))
             (is (str/includes? (error-message #(run "login" "other")) "Unknown MCP server"))
             (with-redefs [image/modified? (constantly true), glass/ask! (constantly false)]
-              (doseq [call [["login"] ["login" "fake"] ["logout" "fake"]]]
+              (doseq [call [["login"] ["mcp"] ["login" "fake"] ["logout" "fake"]]]
                 (is (= "Declined." (error-message #(apply run call))))))
             (is (= 1 (:pages @state)))
             (run "logout" "fake")
