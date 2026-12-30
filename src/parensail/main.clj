@@ -47,9 +47,10 @@
 
 (defn- after-restart
   "The launcher starts the program again with the same command line. The chat goes on, and
-  its first message was sent before."
-  [opts restart]
-  (merge (dissoc opts :model :effort :prompt :chat)
+  its first message was sent before. After an update, the command line can have spellings of
+  the earlier release, which must not end the chat."
+  [args restart]
+  (merge (dissoc (try (options/parse args) (catch clojure.lang.ExceptionInfo _ (options/known args))) :model :effort :prompt :chat)
          {:command "resume"}
          (select-keys (edn/read-string restart) [:resume :directory :switched? :provider :provider-changed?])))
 
@@ -58,7 +59,7 @@
   [& args]
   (try
     (let [restart (System/getProperty "parensail.resume")
-          opts (cond-> (options/parse args) (seq restart) (after-restart restart))]
+          opts (if (seq restart) (after-restart args restart) (options/parse args))]
       (release/remember!)
       (if (= :reload (run! opts)) 75 0))
     (catch InterruptedException _

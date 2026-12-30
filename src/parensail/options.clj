@@ -136,6 +136,12 @@
       (fail! (str (option-name id) " needs a value.")))
     [options arguments]))
 
+(defn known
+  "The options of a command line that an earlier release has accepted. What this release
+  does not know any more is left out."
+  [args]
+  (:options (cli/parse-opts args (map :spec table) :strict true :no-defaults true)))
+
 (defn- together [& maps]
   (apply merge-with (fn [a b] (if (vector? a) (into a b) b)) maps))
 
