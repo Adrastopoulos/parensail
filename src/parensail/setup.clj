@@ -303,11 +303,11 @@
                      :items (for [[id {:keys [base-url]} :as entry] services]
                               {:label (name id) :value (known entry) :detail (str (host base-url) (when (= id running) " · in use"))})})))))
 
-(defn- stored! [{:keys [env config lasting]}]
+(defn- stored! [{:keys [env file config lasting]}]
   (fn [{:keys [id saved] :as state} _]
     (silent (assoc state :credential (if (:sign-in saved)
                                        {:sign-in (access/credential lasting id saved)}
-                                       (select-keys (config/connection-options {:provider id :profile (get-in config [:providers id])} env) [:api-key]))))))
+                                       (select-keys (config/connection-options {:provider id :profile (get-in config [:providers id]) :settings-file file} env) [:api-key]))))))
 
 (defn- save-default
   "The text of the settings with another service and model for new chats."

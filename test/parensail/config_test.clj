@@ -27,6 +27,15 @@
           (is (not (str/includes? (pr-str (Throwable->map error)) "sk-1"))))
         (finally (.delete file))))))
 
+(deftest an-error-about-the-service-names-the-settings-file-in-use
+  (let [problem (fn [config file]
+                  (try (config/connection-options (config/settings config {:config file} {}) {}) nil
+                       (catch clojure.lang.ExceptionInfo e (ex-message e))))
+        keyless {:provider :a :providers {:a {:base-url "http://localhost:1/v1" :api-key-env "NO_KEY"}}}]
+    (is (str/includes? (problem {} "/work/own.edn") "`parensail --config '/work/own.edn' setup` asks for one, or name it in /work/own.edn"))
+    (is (str/includes? (problem keyless "/work/own.edn") "`parensail --config '/work/own.edn' setup`"))
+    (is (str/includes? (problem keyless (str (config/default-file))) "`parensail setup`"))))
+
 (deftest credentials-for-the-environment-endpoint-never-follow-a-profile-switch
   (let [env {"PARENSAIL_API_KEY" "env-only" "PARENSAIL_BASE_URL" "https://example.org/v1"
              "PARENSAIL_MODEL" "env-model" "OTHER_KEY" "other-only"}
