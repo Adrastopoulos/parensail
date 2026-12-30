@@ -92,8 +92,11 @@
 (defn- spawn!
   "Starts one image process with definitions loaded. Returns it with its :link.
   Calls :on-end with the process if it ends without :stop!. :changed? tells whether
-  it runs changed code by now. In a :trial? nobody else can bring it further."
-  [definitions options {:keys [on-end changed? trial?]}]
+  it runs changed code by now. In a :trial? nobody else can bring it further.
+  :on-process gets the process before it loads anything, and :on-failed is called if it
+  has ended without loading everything. :on-stage gets each stage of the start, and must
+  only store it."
+  [definitions options {:keys [on-end changed? trial? on-process on-failed on-stage]}]
   (let [proc (launch!)
         errors (last-output (.getErrorStream proc))
         life (atom life/begin)
@@ -105,7 +108,9 @@
                         (-> options
                             (update :updates assoc
                                     :alive (fn [sign] (swap! life life/sign sign))
-                                    :stage (fn [text] (swap! life life/stage text)))
+                                    :stage (fn [text]
+                                             (swap! life life/stage text)
+                                             (when on-stage (on-stage text))))
                             (assoc :on-close
                                    (fn [_]
                                      (Thread/startVirtualThread
@@ -117,6 +122,7 @@
     (watch-life! life peer (fn [] {:changed? (or (some? (seq definitions)) (changed?))
                                    :awaited? (or trial? (not (:open? @life)))}))
     (try
+      (when on-process (on-process running))
       (link/call! peer :boot definitions)
       (swap! life assoc :stage nil)
       (deliver started running)
@@ -125,6 +131,7 @@
         (when (:closed (ex-data e)) @ended)
         (deliver started nil)
         (stop!)
+        (when on-failed (on-failed))
         (throw (if (:closed (ex-data e))
                  (let [{:keys [text errors]} @ended]
                    (ex-info (str "The live image did not start: " text (when (seq errors) (str "\n" errors))) {}))
@@ -241,16 +248,27 @@
    :tells {:frame (fn [frame] (swap! script assoc :frame frame))
            :defect (fn [text] (swap! script assoc :defect text))}})
 
-(defn- try-out! [definitions]
+(defn- closable!
+  "Lets close! end a process that is still starting or in its trial."
+  [{:keys [state]} {:keys [stop!]}]
+  (when (:closed? (swap! state assoc :starting stop!)) (stop!)))
+
+(defn- settled!
+  "The start or the trial is over. Later, another program can have the number of its process."
+  [{:keys [state]}]
+  (swap! state dissoc :starting))
+
+(defn- try-out! [image definitions]
   (let [script (atom {})
         peer (promise)
         {:keys [link stop!] :as running}
         (spawn! definitions (merge-with into (trial-options script) (interface-options script peer))
-                {:on-end (fn [_] (swap! script assoc :ended? true)) :changed? (constantly true) :trial? true})]
+                {:on-end (fn [_] (swap! script assoc :ended? true)) :changed? (constantly true) :trial? true
+                 :on-process #(closable! image %) :on-failed #(settled! image)})]
     (deliver peer link)
     (try (trial-turn! running script)
          (trial-interface! running script)
-         (finally (stop!)))))
+         (finally (stop!) (settled! image)))))
 
 ;; Conversation messages. The core restores a provider's private reasoning only
 ;; onto the exact message that produced it.
@@ -358,23 +376,27 @@
               error (throw error)
               :else value)))))
 
-(defn- running! [{:keys [state options start!] :as image}]
+(defn- running! [{:keys [state options start! on-start on-stage] :as image}]
   (locking state
     (when (:closed? @state) (fail "The session is closed."))
     (let [{:keys [running entries]} @state]
       (if (and running (not (link/closed? (:link running))))
         running
         (let [_ (stop-image! image)
-              started (spawn! entries options {:on-end #(fallen! image %) :changed? #(modified? image)})]
+              _ (when on-start (on-start))
+              started (spawn! entries options {:on-end #(fallen! image %) :changed? #(modified? image)
+                                               :on-process #(closable! image %) :on-failed #(settled! image) :on-stage on-stage})]
           (swap! state assoc :running started :evaluated? false)
           (when start!
             (try (start! (:link started))
                  (catch Throwable e
                    (stop-image! image)
+                   (settled! image)
                    (throw (if (:closed (ex-data e))
                             (ex-info (str "The live interface did not start: " (why started)) {})
                             e)))))
           (opened! started)
+          (settled! image)
           started)))))
 
 (defn- run-or-release!
@@ -523,7 +545,7 @@
           updated (put entries entry)]
       (when (= entries updated) (fail "The definition did not change."))
       (when (> (count updated) entry-limit) (fail (str "An image can hold up to " entry-limit " definitions.")))
-      (try-out! updated)
+      (try-out! image updated)
       (let [{:keys [link] :as running} (running! image)
             {:keys [evaluated?]} @state]
         ;; The source runs as it loads, so the process counts as changed before
@@ -546,7 +568,7 @@
     (link/call! link :eval code)))
 
 (defn- replace-all! [{:keys [state active on-note] :as image} entries versions]
-  (try-out! entries)
+  (try-out! image entries)
   (let [{before :entries} @state
         ;; Only a new process is free of the replaced code and its threads. It
         ;; would end a running turn, so then the process still counts as changed.
@@ -585,7 +607,7 @@
     (confirm {:save-definitions (if (seq entries) (str/join "\n\n" (map :source entries)) "Restore the release")})
     (locking state
       (when-not (= entries (:entries @state)) (fail "The definitions changed before the save. Review them and save again."))
-      (try-out! entries)
+      (try-out! image entries)
       (let [record (store/save! storage revision entries saved)]
         (swap! state assoc :revision (:revision record) :saved entries)
         (changed! image)
@@ -687,7 +709,7 @@
        (deliver
         (merge
          (select-keys image [:storage :active :natives :state])
-         (select-keys interface [:start! :on-note :show-note! :on-change :on-fatal :confirm-continue!])
+         (select-keys interface [:start! :on-start :on-stage :on-note :show-note! :on-change :on-fatal :confirm-continue!])
          {:options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
                                                   :compact :compact :checkpoint :checkpoint}]
@@ -714,7 +736,8 @@
   An interactive client adds the :calls and :tells of its interface. :start! gets
   the link of each new process. :on-note receives text for the next one to show,
   and nil when the user has seen it. :show-note! shows it in the running one.
-  :on-change receives the status after a change, :on-fatal a reason to give up."
+  :on-start is called when a process begins to start, and :on-stage gets the stages of
+  that. :on-change receives the status after a change, :on-fatal a reason to give up."
   [settings & [interface]]
   (let [storage (select-keys settings [:state-dir :no-history])
         loaded (if (:clean settings)
@@ -729,8 +752,8 @@
 
 (defn try-release!
   "Runs the test turn in a process of the release that is installed now."
-  [{:keys [state]}]
-  (try-out! (first (divide (:entries @state)))))
+  [{:keys [state] :as image}]
+  (try-out! image (first (divide (:entries @state)))))
 
 (defn update!
   "Replaces the running process with one of the release that is installed now."
@@ -746,6 +769,6 @@
 
 (defn close! [{:keys [state] :as image}]
   (when image
-    (locking state
-      (swap! state assoc :closed? true)
-      (stop-image! image))))
+    ;; A start or a trial has the lock until its process ends.
+    (when-let [stop! (:starting (swap! state assoc :closed? true))] (stop!))
+    (locking state (stop-image! image))))

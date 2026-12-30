@@ -92,8 +92,12 @@
 (defn paint! [{:keys [^Display display lock state inline? left? find-file] :as glass}]
   (locking lock
     (when-not @left?
-      (let [open (front @state)
+      (let [{:keys [starting] :as now} @state
+            open (front now)
             {:keys [cols rows top panel]} (layout glass)
+            ;; It covers a row only until the first frame, so the live image does not
+            ;; learn of it as a smaller size.
+            top (cond-> top starting (conj (colored glass (.faint AttributedStyle/DEFAULT) (str " " starting))))
             ;; A request or a banner can come before the first frame.
             {lines :rows [x up] :cursor dock :dock} (or (:frame @state) {:rows [] :cursor [0 0] :dock 0})
             width (dec cols)
@@ -129,8 +133,21 @@
 
 (defn frame! [{:keys [state] :as glass} frame]
   (when-not (frame? frame) (throw (ex-info "The live image sent an invalid frame." {})))
-  (swap! state assoc :frame (select-keys frame [:rows :cursor :dock]))
+  (swap! state #(-> % (dissoc :starting) (assoc :frame (select-keys frame [:rows :cursor :dock]))))
   (paint! glass))
+
+(defn starting!
+  "Shows that the interface starts, until its first frame."
+  [{:keys [state] :as glass}]
+  (swap! state assoc :starting "Starting…")
+  (paint! glass))
+
+(defn stage!
+  "Shows how far the start is. Returns before that is painted, because a slow terminal
+  must not hold up what the live image sends."
+  [{:keys [state] :as glass} text]
+  (when (:starting (swap! state #(cond-> % (:starting %) (assoc :starting (str "Starting… " text)))))
+    (Thread/startVirtualThread #(paint! glass))))
 
 (defn print!
   "Inline mode only: puts finished text into the terminal's own scrollback. Text
@@ -560,6 +577,29 @@
   (doto (Thread. ^Runnable #(try (read-keys! glass on-end) (catch Exception _ (on-end))) "terminal-keys")
     (.setDaemon true) .start))
 
+(defn- typed-ahead!
+  "Takes what the person typed while the program was loading. Until now the terminal
+  has collected it as a line, in which Enter is a line feed."
+  [^Terminal terminal]
+  (let [before (.enterRawMode terminal)
+        ^NonBlockingReader reader (.reader terminal)
+        text (StringBuilder.)]
+    (try
+      ;; The system has the keys already, but the first read starts a thread to get them.
+      (loop [ms 50]
+        (let [c (.read reader ms)]
+          (when (and (>= c 0) (< (.length text) 65536))
+            (.append text (char c))
+            (recur 5))))
+      (finally (.setAttributes terminal before)))
+    (str/replace (str text) "\n" "\r")))
+
+(defn type-ahead!
+  "Handles what connect found as if it was typed now. A conversation wants it. A form
+  does not, because the person had not seen its question."
+  [{:keys [ahead] :as glass}]
+  (when (seq ahead) (typed! glass ahead)))
+
 (defn connect
   "Opens the system terminal. Closing the result restores the shell's screen."
   [{:keys [inline?] :as options}]
@@ -577,8 +617,13 @@
     (try
       (let [terminal (-> (TerminalBuilder/builder) (.system true)
                          (.systemOutput TerminalBuilder$SystemOutput/SysErrOrSysOut)
-                         (.nativeSignals true) (.dumb false) .build)
-            glass (open terminal (assoc options :inline? (or inline? (not (supported? terminal)))))]
+                         (.nativeSignals true) (.dumb false)
+                         ;; JLine asks the terminal how it draws emoji, and throws away
+                         ;; keys while it waits for the answer. So the keys come first.
+                         (.graphemeCluster false) .build)
+            ahead (typed-ahead! terminal)
+            _ (when (.supportsGraphemeClusterMode terminal) (.setGraphemeClusterMode terminal true false))
+            glass (assoc (open terminal (assoc options :inline? (or inline? (not (supported? terminal))))) :ahead ahead)]
         (reset! active glass)
         (assoc glass :close! (fn []
                                (when @active
