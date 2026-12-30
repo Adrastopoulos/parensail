@@ -122,13 +122,16 @@
     (start-keys! keys)
     (reset! client/core link)
     {:updates client/updates
-     :tells {:event (fn [event] (console/event! event))
-             :changed (fn [] (console/changed!))
-             :size (fn [size] (console/size! size))
-             :colors (fn [colors] (console/colors! colors))
-             :paused (fn [on?] (console/paused! on?))
-             :attach (fn [images] (swap! client/attachments merge images))
-             :input (fn [text] (.put keys text))}
+     ;; An error here would close the link, and nobody would hear why.
+     :tells (update-vals
+             {:event (fn [event] (console/event! event))
+              :changed (fn [] (console/changed!))
+              :size (fn [size] (console/size! size))
+              :colors (fn [colors] (console/colors! colors))
+              :paused (fn [on?] (console/paused! on?))
+              :attach (fn [images] (swap! client/attachments merge images))
+              :input (fn [text] (.put keys text))}
+             (fn [f] (fn [& args] (try (apply f args) (catch Throwable e (pulse/defect! e))))))
      :calls {:boot (work boot)
              :start (work (fn [options]
                             (console/start! options)
