@@ -3,7 +3,7 @@
             [clojure.java.shell :as shell]
             [parensail.platform.program :as program]
             [parensail.workspace.failure :as failure])
-  (:import [java.io ByteArrayOutputStream InputStream]
+  (:import [java.io ByteArrayOutputStream File FileInputStream FileNotFoundException IOException InputStream OutputStream]
            [java.nio.charset Charset]))
 
 (def ^:dynamic *check!* nil)
@@ -35,26 +35,77 @@
                        (into {} (map #(vec (.split ^String % "=" 2))) env)))))
     builder))
 
+(defn- unreadable
+  "The error for the input of a command that could not be read."
+  [in ^Exception e]
+  (let [file (when (instance? File in) (.getAbsolutePath ^File in))
+        reason (or (ex-message e) (str (class e)))
+        ;; Java writes the path and then the reason of the system in parentheses.
+        reason (or (when (instance? FileNotFoundException e) (second (re-find #"\(([^()]*)\)$" reason))) reason)]
+    (ex-info (str "Cannot read the input " (if file (str "file " file) "of the command") ": " reason
+                  ". Check the value of :in, then run the command again.")
+             (if file {:input file} {}))))
+
+(defn- open-input!
+  "Opens a file before the command starts unless opening it may block."
+  ^FileInputStream [in]
+  ;; To open a named pipe is to wait for its writer, so only the copy does that.
+  (when (and (instance? File in) (let [^File file in] (or (.isFile file) (.isDirectory file) (not (.exists file)))))
+    (try (FileInputStream. ^File in)
+         (catch IOException e (throw (unreadable in e))))))
+
+(defn- noting-end
+  "Passes on what is written. Sets ended? when the command takes no more of it."
+  ^OutputStream [^OutputStream to ended?]
+  (let [attempt! (fn [write!]
+                   (try (write!)
+                        ;; The command may have enough. The next read can block.
+                        (.flush to)
+                        (catch IOException e (reset! ended? true) (throw e))))]
+    (proxy [OutputStream] []
+      (write
+        ([x] (attempt! #(if (number? x) (.write to (int x)) (.write to ^bytes x))))
+        ([x offset length] (attempt! #(.write to ^bytes x (int offset) (int length))))))))
+
+(defn- feed!
+  "Copies the input to the command and closes it. Puts an error of the input into
+  problem before the command can see the end of the input."
+  [^Process process in in-enc problem]
+  (try
+    (with-open [to (.getOutputStream process)]
+      (when in
+        (let [ended? (atom false)
+              out (noting-end to ended?)]
+          (try (if (string? in)
+                 (io/copy in out :encoding in-enc)
+                 (io/copy in out :buffer-size 8192))
+               ;; A command can end without reading all of its input.
+               (catch Exception e (when-not @ended? (reset! problem e)))))))
+    (catch IOException _)))
+
 (defn- run [args]
   (let [[command options] (split-with string? args)
-        {:keys [in in-enc out-enc dir env] :or {in-enc "UTF-8" out-enc "UTF-8" dir shell/*sh-dir* env shell/*sh-env*}} options]
-    (when *check!* (apply *check!* command))
-    (let [command (if (= 1 (count command)) ["sh" "-c" (first command)] (vec command))
-          ^Process process (*start!* (builder command dir env))
-          output (future (drain (.getInputStream process) out-enc))
-          errors (future (drain (.getErrorStream process) "UTF-8"))]
-      ;; A command can end without reading all of its input.
-      (future (try (with-open [to (.getOutputStream process)]
-                     (when in (if (string? in) (io/copy in to :encoding in-enc) (io/copy in to))))
-                   (catch java.io.IOException _)))
-      (let [result {:exit (.waitFor process) :out @output :err @errors}]
-        (*go-on!*)
-        result))))
+        {:keys [in in-enc out-enc dir env] :or {in-enc "UTF-8" out-enc "UTF-8" dir shell/*sh-dir* env shell/*sh-env*}} options
+        _ (when *check!* (apply *check!* command))
+        file (open-input! in)]
+    (try
+      (let [command (if (= 1 (count command)) ["sh" "-c" (first command)] (vec command))
+            ^Process process (*start!* (builder command dir env))
+            output (future (drain (.getInputStream process) out-enc))
+            errors (future (drain (.getErrorStream process) "UTF-8"))
+            problem (atom nil)]
+        (Thread/startVirtualThread (bound-fn [] (feed! process (or file in) in-enc problem)))
+        (let [result {:exit (.waitFor process) :out @output :err @errors}]
+          (*go-on!*)
+          (when-let [e @problem] (throw (unreadable in e)))
+          result))
+      (finally (when file (.close file))))))
 
 (defn sh
   "Runs a program and returns :exit, :out and :err. One string is a shell
   command line; several strings are a program and its exact arguments.
-  Options such as :dir and :in follow, as for clojure.java.shell/sh."
+  Options such as :dir and :in follow, as for clojure.java.shell/sh.
+  Throws if the input cannot be read."
   [& args]
   (let [result (run args)]
     (*returned!* result args)
