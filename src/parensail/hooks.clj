@@ -8,8 +8,8 @@
             [parensail.security.policy :as policy]
             [parensail.session.attachment :as attachment])
   (:import [java.io File]
-           [java.util.concurrent CompletableFuture Executors ExecutorService RejectedExecutionException TimeUnit]
-           [java.util.concurrent.locks ReentrantLock]))
+           [java.util.concurrent Callable CancellationException CompletableFuture ExecutionException Executors ExecutorService
+            FutureTask LinkedBlockingQueue RejectedExecutionException ThreadFactory ThreadPoolExecutor TimeUnit]))
 
 (def limit-ms "How long a call waits for its check." 10000)
 
@@ -38,7 +38,8 @@
   (check! (map? hooks) "Its last value must be a map.")
   (doseq [[k v] (dissoc hooks :functions :memory)]
     (check! (#{:beside :before-call :on-cell :on-message :on-waiting} k) "Unknown key: " (pr-str k) ".")
-    (check! (fn? v) (pr-str k) " must be a function."))
+    ;; compose keeps the observers of cells apart, so that one that hangs holds up only itself.
+    (check! (or (fn? v) (and (= :on-cell k) (vector? v) (seq v) (every? fn? v))) (pr-str k) " must be a function."))
   (check-stores! memory)
   (check! (or (nil? functions) (map? functions)) ":functions must be a map.")
   (doseq [[name {:keys [usage invoke]}] functions
@@ -61,6 +62,9 @@
 
 ;; Running
 
+(defn- late [ms]
+  (ex-info (str "It did not end in " (/ ms 1000.0) " s.") {:late true}))
+
 (defn run-limited
   "Calls f on a thread of its own for at most ms. Returns its :value or the :error,
   which has :late in its data if the time was over. A function that goes on after its interrupt is left behind. A platform
@@ -71,10 +75,21 @@
     (try
       (or (deref outcome ms nil)
           (do (.interrupt thread)
-              {:error (ex-info (str "It did not end in " (/ ms 1000.0) " s.") {:late true})}))
+              {:error (late ms)}))
       (catch InterruptedException e (.interrupt thread) (throw e)))))
 
 (defn- explain [^Throwable e] (or (ex-message e) (.getSimpleName (class e))))
+
+(defn- observers
+  "Each observer of cells with a thread of its own, which ends when it is idle. It
+  makes the calls of its observer one after the other, so also one that hangs has no
+  second thread."
+  [on-cell]
+  (mapv (fn [observe]
+          (let [^ThreadFactory threads (.factory (.daemon (.name (Thread/ofPlatform) "hook")))]
+            {:observe observe
+             :calls (doto (ThreadPoolExecutor. 1 1 1 TimeUnit/SECONDS (LinkedBlockingQueue.) threads) (.allowCoreThreadTimeOut true))}))
+        (if (fn? on-cell) [on-cell] on-cell)))
 
 (defn open
   "What the hooks of one session need: the :hooks, the :context that each gets, and
@@ -82,7 +97,7 @@
   [hooks {:keys [notice!] :as context}]
   (when (seq hooks)
     {:hooks hooks :context context :notice! notice! :told (atom #{})
-     :cells (when (:on-cell hooks) (ReentrantLock. true))
+     :cells (some-> (:on-cell hooks) observers)
      :messages (Executors/newSingleThreadExecutor (.factory (.daemon (Thread/ofPlatform))))}))
 
 (defn for-agents
@@ -120,34 +135,68 @@
                              (throw (ex-info reason {:hook true})))
                            (apply invoke args)))]))))
 
-(defn- observe! [{:keys [^ReentrantLock cells] :as run} f]
-  ;; A hook that ignores its interrupt must not run beside a later one. A
-  ;; thread whose time is up must not enter the hook when the lock opens.
-  (let [{:keys [error value]} (run-limited limit-ms
-                                           (fn []
-                                             (.lockInterruptibly cells)
-                                             (try (f) (finally (.unlock cells)))))]
-    (report! run "on-cell" error "The chat goes on.")
-    value))
+(defn- start-each!
+  "Starts the observers in order. Returns nothing, but begun gets each one that can have
+  a function for the end, the last one first, also if this is interrupted."
+  [{:keys [cells hooks context] :as run} details begun]
+  ;; A helper that began before (reload) can have the lock of an older release here.
+  (doseq [{:keys [observe ^ThreadPoolExecutor calls]} (if (vector? cells) cells (observers (:on-cell hooks)))]
+    (let [end (atom nil)
+          start (FutureTask. ^Callable #(reset! end (observe (merge context details))))]
+      (.execute calls start)
+      (try
+        (when (= ::late (deref start limit-ms ::late))
+          (report! run "on-cell" (late limit-ms) "The chat goes on."))
+        (catch ExecutionException e (report! run "on-cell" (ex-cause e) "The chat goes on."))
+        (finally
+          ;; One that still runs can return its function later. One that waits
+          ;; behind a call that hangs must neither run later nor pile up.
+          (when (if (.cancel start true) (not (.remove calls start)) (fn? @end))
+            (vswap! begun conj {:calls calls :end end})))))))
+
+(defn- end!
+  "Calls the function for the end, if there is one. Its time begins now, and not when it
+  began to wait for an earlier call."
+  [run end outcome]
+  (when (fn? @end)
+    (let [call (FutureTask. ^Callable #(@end outcome))]
+      (.execute (CompletableFuture/delayedExecutor (long limit-ms) TimeUnit/MILLISECONDS)
+                #(when (.cancel call true) (report! run "on-cell" (late limit-ms) "The chat goes on.")))
+      (.run call)
+      (Thread/interrupted)
+      (try @call
+           (catch CancellationException _)
+           (catch ExecutionException e (report! run "on-cell" (ex-cause e) "The chat goes on."))))))
+
+(defn- end-each!
+  "Ends the observers in the order of begun. Each waits for the one before, but not
+  longer than the limit. No thread waits. Returns a future for the last one."
+  ^CompletableFuture [run begun outcome]
+  (reduce (fn [^CompletableFuture before {:keys [^ThreadPoolExecutor calls end]}]
+            (.thenCompose before
+                          (fn [_]
+                            (let [done (CompletableFuture.)]
+                              ;; Behind the start on the same thread, so a late start has returned.
+                              (.execute calls #(try (end! run end outcome) (finally (.complete done nil))))
+                              (.completeOnTimeout done nil (long limit-ms) TimeUnit/MILLISECONDS)))))
+          (CompletableFuture/completedFuture nil) begun))
 
 (defn in-cell!
-  "Runs an approved cell between the two calls of its observer. Only the
-  callbacks run one at a time. The cell itself may work beside others."
-  [{{:keys [on-cell]} :hooks :keys [context] :as run} details failed? work]
-  (let [finish (observe! run #(on-cell (merge context details)))]
-    (if-not (fn? finish)
-      (work)
-      (let [outcome (volatile! :failed)]
-        (try
-          (let [result (work)]
-            (when-not (failed? result) (vreset! outcome :succeeded))
-            result)
-          (catch InterruptedException e (vreset! outcome :stopped) (throw e))
-          (finally
+  "Runs an approved cell between the two calls of its observers. The calls of one
+  observer run one at a time. The cell itself may work beside others."
+  [run details failed? work]
+  (let [begun (volatile! ()) outcome (volatile! :failed)]
+    (try
+      (start-each! run details begun)
+      (let [result (work)]
+        (when-not (failed? result) (vreset! outcome :succeeded))
+        result)
+      (catch InterruptedException e (vreset! outcome :stopped) (throw e))
+      (finally
+        (when (seq @begun)
+          (let [ended (end-each! run @begun @outcome)]
             ;; Esc stops waiting for the cell. Do not wait for its hook either.
-            (if (= :stopped @outcome)
-              (Thread/startVirtualThread #(observe! run (fn [] (finish :stopped))))
-              (observe! run #(finish @outcome)))))))))
+            (when-not (= :stopped @outcome) (deref ended limit-ms nil))))))))
 
 (defn heard!
   "Gives a message of the conversation to the person's hook. Nobody waits for it, and
@@ -198,3 +247,68 @@
       (when thread
         (.interrupt thread)
         (.join thread (long farewell-ms))))))
+
+;; Composing
+
+(defn- fail!
+  "Throws the errors, if there are any, as one."
+  [errors]
+  (when-let [[error & more] (seq errors)]
+    (throw (if more (ex-info (str/join "; " (distinct (map explain errors))) {} error) error))))
+
+(defn- first-refusal [checks]
+  (fn [call] (some #(% call) checks)))
+
+(defn- tell-each [listeners]
+  (fn [news]
+    (fail! (reduce (fn [errors listener]
+                     (try (listener news) errors
+                          (catch InterruptedException e (throw e))
+                          (catch Throwable e (conj errors e))))
+                   [] listeners))))
+
+(defn- beside-each [workers]
+  (fn [{:keys [notice!] :as context}]
+    (let [run {:notice! notice! :told (atom #{})}
+          threads (mapv (fn [work]
+                          (doto (Thread. ^Runnable #(try (work context)
+                                                         (catch InterruptedException _)
+                                                         (catch Throwable e (report! run "beside" e "It has ended. The chat goes on.")))
+                                         "hook-beside")
+                            (.setDaemon true) .start))
+                        workers)]
+      (try
+        (run! #(.join ^Thread %) threads)
+        (finally
+          (run! #(.interrupt ^Thread %) threads)
+          (run! #(.join ^Thread % (long farewell-ms)) threads))))))
+
+(def ^:private combine
+  {:before-call first-refusal :on-cell #(into [] (mapcat (fn [f] (if (fn? f) [f] f))) %) :on-message tell-each :on-waiting tell-each :beside beside-each})
+
+(defn- union [k parts]
+  (let [entries (keep k parts)
+        twice (for [[name n] (frequencies (mapcat keys entries)) :when (< 1 n)] name)]
+    (check! (empty? twice) "More than one of the composed maps has " (str/join ", " (map pr-str (sort twice))) " in " (pr-str k)
+            ". Rename or remove all but one.")
+    (into {} entries)))
+
+(defn compose
+  "One map of hooks from several independent ones, for the last value of the hooks file.
+  Every function for the same event stays active, in the order of the maps:
+
+  :before-call             The first refusal counts. A check that fails refuses the call.
+  :on-cell                 Starts in order and ends in reverse order. One that fails or
+                           hangs does not keep the others from their start or their
+                           end. Each has the time limit for itself.
+  :on-message :on-waiting  Each gets the news, also after another fails.
+  :beside                  All run at the same time, and all end with the chat.
+
+  Together the functions for another event have its time limit. Throws if a map is not
+  valid, or if two maps have the same name in :functions or :memory."
+  [& parts]
+  (run! checked parts)
+  (checked (into {} (concat (for [k [:functions :memory] :let [entries (union k parts)] :when (seq entries)]
+                              [k entries])
+                            (for [[k together] combine :let [fs (keep k parts)] :when (seq fs)]
+                              [k (if (next fs) (together (vec fs)) (first fs))])))))

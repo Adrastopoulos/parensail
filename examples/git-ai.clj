@@ -1,6 +1,9 @@
 ;; For saved chats only. Review this file, copy it beside config.edn and set
-;; :hooks-file "git-ai.clj". If you have hooks already, merge your map with
-;; (parensail.hooks/read-hooks (java.io.File. "/absolute/path/to/git-ai.clj")).
+;; :hooks-file "git-ai.clj". If you have a hooks file already, keep that setting and end
+;; your file with this. Do not use merge, which drops one of two functions for an event:
+;; (parensail.hooks/compose
+;;  {:before-call ...} ; your own map
+;;  (parensail.hooks/read-hooks (java.io.File. "/absolute/path/to/git-ai.clj")))
 ;; Keep your trusted copy outside the workspace. Remove the hook to turn it off.
 ;;
 ;; Use Git AI 1.7.8 or later on PATH, in local mode (signed out, prompt_storage

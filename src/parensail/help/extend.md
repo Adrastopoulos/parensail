@@ -22,6 +22,8 @@ Rules are Markdown files in `.agents/rules`, of a project or of your home. The f
 
 [`examples/hooks.clj`](https://github.com/gabeql/parensail/blob/main/examples/hooks.clj) says what each one gets and returns, and [`examples/shared-memory.clj`](https://github.com/gabeql/parensail/blob/main/examples/shared-memory.clj) does so for a store. `(reload)` reads the file again.
 
+To use several maps of hooks, end the file with `(parensail.hooks/compose map-1 map-2)`. Every function for the same event stays active. Do not use `merge`, which keeps only the last one.
+
 ## Live changes
 
 Ask for a change to the commands, the terminal or the agent loop, and the agent makes it while the chat goes on. If a turn fails with it, the last version that completed a turn returns.
