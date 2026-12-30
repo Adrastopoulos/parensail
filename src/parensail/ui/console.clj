@@ -338,14 +338,14 @@
   (changed!)
   true)
 
-(defn- read-loop [{:keys [ui] :as app}]
-  (loop []
+(defn- read-loop [{:keys [ui] :as app} draft]
+  (loop [draft draft]
     (refresh-options! app)
-    (let [outcome (try (submit! app (term/prompt! ui))
+    (let [outcome (try (submit! app (term/prompt! ui draft))
                        (catch clojure.lang.ExceptionInfo e (term/error! ui (ex-message e))))]
       (if (= :exit outcome)
         (client/call! :finish :exit)
-        (recur)))))
+        (recur nil)))))
 
 (defn start!
   "Opens the interface and returns. The session must already be in client/current."
@@ -377,12 +377,11 @@
       (term/note! ui (str "Saved live changes skipped, because the release changed below them: " (str/join ", " skipped))))
     (when note (term/note! ui note))
     (when new? (term/prose! ui (:note welcome)))
-    (when (seq draft) (.write (.getBuffer (:input ui)) ^String draft))
     ;; Text from the command line is always for the model, also when it starts with (.
     (when (and message (not again?))
       (term/echo! ui message)
       (send! opened message))
-    (doto (Thread. ^Runnable #(read-loop opened) "console") .start)
+    (doto (Thread. ^Runnable #(read-loop opened draft) "console") .start)
     nil))
 
 ;; The registry finds commands among loaded namespaces.
