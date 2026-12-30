@@ -199,6 +199,22 @@
     (session/warm! opened)
     opened))
 
+(def ^:private early-limit "The characters that can wait for the interface." 100000)
+
+(defn- type!
+  "Gives typed text to the interface. What comes while none is open waits for the next
+  one. Before the first one there is no draft and no work, so there Ctrl+C leaves."
+  [{:keys [peer early finished]} text]
+  (locking early
+    (let [{:keys [link ready?]} @peer
+          {:keys [opened?] :as before} @early
+          waiting (str (:text before) text)]
+      (cond
+        (and ready? (or (= "" waiting) (link/tell! link :input waiting))) (reset! early {:text "" :opened? true})
+        (and (not opened?) (str/includes? text "\u0003")) (deliver finished :exit)
+        :else (swap! early assoc :text (subs waiting 0 (min early-limit (count waiting))))))
+    nil))
+
 (defn- pasted-images [readings]
   (some (fn [paths] (when (every? media/image-file? paths) (mapv media/read-file paths))) readings))
 
@@ -208,7 +224,7 @@
   references. A paste that names no images stays text."
   [{:keys [peer staged labels current] :as server} {:keys [clipboard? paths text]}]
   (let [tell! (fn [& message] (when-let [{:keys [link]} @peer] (apply link/tell! link message)))
-        paste! (fn [text] (tell! :input (str "\u001b[200~" text "\u001b[201~")))]
+        paste! (fn [text] (type! server (str "\u001b[200~" text "\u001b[201~")))]
     (try
       (if-let [images (if clipboard? [(media/clipboard!)] (pasted-images paths))]
         (let [used (concat (keys @labels) (keys (attachment/labelled (:messages @(:state @current)))))
@@ -217,7 +233,7 @@
           (swap! labels merge added)
           (tell! :attach added)
           ;; As typed text: JLine repeats a paste that it reads together with an earlier one.
-          (tell! :input (str (str/join " " (attachment/labels (str/join (keys added)))) " ")))
+          (type! server (str (str/join " " (attachment/labels (str/join (keys added)))) " ")))
         (paste! text))
       (catch clojure.lang.ExceptionInfo e
         (when text (paste! text))
@@ -553,6 +569,7 @@
       (when-not (= colors now) (link/tell! link :colors now))))
   (link/tell! link :size (glass/region glass))
   (locking peer (swap! peer #(when % (assoc % :ready? true))))
+  (type! server "")
   (continue-lost! server)
   (when (first (reset-vals! (:again server) false)) (link/tell! link :event {:type :updated}))
   ;; An image may have stopped between a completion event and its queued turn.
@@ -574,6 +591,8 @@
                      [op (fn [& args] (apply (get (:operations @self) op) args))]))
    :tells (tells base)
    :start! (fn [link] (start-interface! @self @self link))
+   :on-start (fn [] (glass/starting! (:glass base)))
+   :on-stage (fn [text] (glass/stage! (:glass base) text))
    :on-note (fn [note] (reset! notes note))
    :show-note! (fn []
                  (when-let [note (first (reset-vals! notes nil))]
@@ -592,7 +611,7 @@
   ;; The release that started this process can have kept the terminal.
   (platform/leave-terminal!)
   (let [;; The release before can have had no such entry.
-        server (merge {:chosen (atom nil)} server)
+        server (merge {:chosen (atom nil) :early (atom {:text "" :opened? true})} server)
         image (image/rewire image (wiring self server))
         server (assoc server :image image :settings (assoc settings :image image))
         server (assoc server :operations (operations server))]
@@ -618,7 +637,7 @@
                {:inline? (:inline settings) :mouse? (:mouse settings)
                 :on-input (fn [text]
                             (image/person-present! (:image @server))
-                            (.execute inputs #(when-let [{:keys [link]} @peer] (link/tell! link :input text))))
+                            (.execute inputs #(type! @server text)))
                 :on-attach (when-not (= :repl (:action settings))
                              (fn [source]
                                (image/person-present! (:image @server))
@@ -636,7 +655,7 @@
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "")
+        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "") :early (atom {:text "" :opened? false})
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}
@@ -660,8 +679,12 @@
       (cut-off! app)
       (when-let [text (search/advise! settings)] (event! app {:type :notice :text text}))
       (when post (a2a/serve! post @(:current app)))
+      (glass/type-ahead! glass)
       (glass/start! glass #(deliver finished :exit))
-      (image/start! live)
+      ;; Beside this, so that the person can leave before the interface opens.
+      (Thread/startVirtualThread
+       #(try (image/start! live)
+             (catch Throwable e (deliver finished {:fatal (or (ex-message e) (str e))}))))
       (let [outcome @finished
             active @(:current app)]
         ;; After a crash or a restart, the work on messages goes on.

@@ -18,7 +18,7 @@ Principles that decide between two designs:
 |---|---|---|
 | Launcher | `bin/parensail` | Starts the core, and starts it again after a release that needs a new process |
 | Core | `parensail.main`, `parensail.server` | Owns the terminal, the chat, credentials, the network and every decision |
-| Live image | `parensail.image.main` | Runs the interface and the agent loop. Can be redefined while it runs. Has no workspace, credentials, network or writable directory |
+| Live image | `parensail.image.start` | Runs the interface and the agent loop. Can be redefined while it runs. Has no workspace, credentials, network or writable directory |
 | Worker | `parensail.repl.worker` | Runs the code of the model and the person in the sandbox: the workspace, and no network |
 
 The namespaces follow the responsibility:
