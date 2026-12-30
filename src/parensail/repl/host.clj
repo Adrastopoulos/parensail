@@ -206,8 +206,9 @@
 
 (def ^:private stop-limit-ms "How long a form has to react to its stop." 2000)
 (def ^:private answer-limit-ms
-  "How long the process has to say which commands belong to other forms. It answers
-  at once, unless the computer is too busy, and until then nothing can be ended."
+  "How long the process can take to say which commands belong to other forms. Until it
+  does, nothing can be ended. Its answer needs no other work, so one that never comes
+  means that the process hangs."
   30000)
 
 (defn- stop!

@@ -22,7 +22,8 @@
            [java.util.concurrent.locks ReentrantLock]))
 
 (def ^:private bound-ms
-  "The shortened limits are all below 2 seconds. The rest is for a busy computer."
+  "Waits for the end of a turn, which the shortened limits bring within 2 seconds of
+  their own time. Only a chat that stands still takes this long."
   30000)
 
 (defn- pick [^Random random choices] (nth choices (.nextInt random (count choices))))

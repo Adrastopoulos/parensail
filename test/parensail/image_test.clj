@@ -125,20 +125,31 @@
           (is (str/includes? (:content (nth conversation 2)) "Valid now:\nShort."))
           (is (str/includes? (:content (peek conversation)) "rolled back")))))))
 
-(deftest a-loop-that-hangs-is-rolled-back-but-a-slow-model-and-a-slow-cell-are-not
-  (let [hanging (changed "parensail.agent.loop/step" "(when (Thread/interrupted)"
-                         "(when (= \"Hang.\" (:content (peek (:messages state)))) (Thread/sleep 600000)) (when (Thread/interrupted)")
-        slow (fn [exchange] (Thread/sleep 3000) ((answer "Slow.") exchange))]
-    (with-session [(cell "a" "(do (Thread/sleep 3000) 42)") slow (answer "Back.")] {}
+(deftest a-loop-without-end-is-rolled-back-but-a-slow-model-and-a-slow-cell-are-not
+  (let [endless (changed "parensail.agent.loop/step" "(when (Thread/interrupted)"
+                         "(when (= \"Loop.\" (:content (peek (:messages state)))) (while true)) (when (Thread/interrupted)")
+        slow (fn [exchange] (Thread/sleep 7000) ((answer "Slow.") exchange))]
+    (with-session [(cell "a" "(do (Thread/sleep 7000) 42)") slow (answer "Back.")] {}
       (fn [s live _]
-        (with-redefs [image/loop-ms 1500]
-          (session/prompt! s "Take your time.")
-          (is (= "Slow." (:content (peek (:messages @(:state s))))))
-          (image/redefine! live "parensail.agent.loop/step" hanging)
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)did nothing.*rolled back|rolled back.*did nothing" (session/prompt! s "Hang.")))
-          (is (= [] (:definitions (image/status live))))
-          (session/prompt! s "Go on.")
-          (is (= "Back." (:content (peek (:messages @(:state s)))))))))))
+        (image/redefine! live "parensail.agent.loop/step" endless)
+        ;; Both take longer than a loop could, but the process does not compute.
+        (session/prompt! s "Take your time.")
+        (is (= "Slow." (:content (peek (:messages @(:state s))))))
+        (swap! (:state live) assoc :proven [])
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"rolled back.*computed for 5 seconds" (session/prompt! s "Loop.")))
+        (is (= [] (:definitions (image/status live))))
+        (session/prompt! s "Go on.")
+        (is (= "Back." (:content (peek (:messages @(:state s))))))))))
+
+(deftest a-start-names-the-change-that-loops-and-all-that-a-process-wrote-before-it-ended
+  (let [start (fn [source]
+                (let [live (image/open {:no-history true})]
+                  (swap! (:state live) assoc :entries [{:name "parensail.live.a/fine" :source "(def fine 1)"} {:name "parensail.live.a/bad" :source source}])
+                  (try (image/start! live) (catch clojure.lang.ExceptionInfo e (ex-message e)) (finally (image/close! live)))))]
+    (is (re-find #"computed for 5 seconds.*change 2 of 2, parensail.live.a/bad" (start "(def bad (while true))")))
+    (let [text (start "(def bad (do (.println System/err \"first\") (.println System/err \"second\") (System/exit 7)))")]
+      (is (re-find #"(?s)exit code 7.*first.*second" text)))
+    (is (re-find #"parensail.live.a/bad: No" (start "(def bad (throw (ex-info \"No\" {})))")))))
 
 (deftest live-code-has-no-credentials-files-or-network-and-cannot-widen-access
   (with-session [(cell "a" (redefine "parensail.agent.loop/initial-history"
@@ -196,43 +207,43 @@
           (is (= 1 (count (filter #(= "system" (:role %)) (sent requests 4)))))
           (is (not-any? #(some (comp #{"x"} :id) (:tool_calls %)) (sent requests 4))))))))
 
-(deftest a-busy-computer-does-not-count-as-a-stuck-terminal
-  (let [hung? (fn [answers]
-                (let [left (atom answers)]
-                  (with-redefs [image/hang-ms 50
-                                link/call! (fn [_ op] (when (= ::late (get (first (if (= :pulse op) (first (swap-vals! left rest)) @left)) op))
-                                                        (Thread/sleep 5000))
-                                             true)]
-                    (#'image/hung? nil))))]
-    (is (false? (hung? [{}])))
-    (is (false? (hung? [{:ping ::late :pulse ::late} {:ping ::late :pulse ::late} {}])))
-    (is (true? (hung? [{:ping ::late}])))
-    (with-redefs [image/starved-ms 100]
-      (is (true? (hung? (repeat {:ping ::late :pulse ::late})))))))
-
-(deftest an-interface-that-hangs-on-start-gives-way-to-the-release
-  (let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))
-        starts (atom 0) notes (atom []) live (promise)]
-    (with-redefs [image/start-ms 6000]
-      (deliver live (image/open {:state-dir dir}
-                                {:on-note #(swap! notes conj %) :on-fatal #(swap! notes conj [:fatal %])
-                                 ;; Stands for live code that cannot open the real conversation.
-                                 :start! (fn [_]
-                                           (swap! starts inc)
-                                           (when (seq (:definitions (image/status @live))) (Thread/sleep 60000)))}))
-      (try
-        (image/start! @live)
-        (image/redefine! @live "parensail.agent.loop/skip-calls" (changed "parensail.agent.loop/skip-calls" "completed calls reason]" "completed calls reason]\n  "))
-        ;; As after a complete turn: a restart keeps the change.
-        (swap! (:state @live) #(assoc % :proven (:entries %)))
-        (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
-        (loop [n 400] (when (and (< @starts 3) (pos? n)) (Thread/sleep 50) (recur (dec n))))
-        (is (= 3 @starts))
-        (is (= [] (:definitions (image/status @live))))
-        (is (some #(and (string? %) (str/includes? % "did not start")) @notes))
-        (is (not-any? vector? @notes))
-        (finally (image/close! @live)
-                 (run! io/delete-file (reverse (file-seq dir))))))))
+(deftest an-interface-that-cannot-open-or-stops-drawing-gives-way-to-the-release
+  (doseq [[broken problem]
+          [;; Neither happens in a trial, which has no draft and no real chat.
+           [(changed "parensail.ui.console/start!" "(let [direct? (= :repl action)" "(let [_ (when (seq draft) (while true)) direct? (= :repl action)")
+            #"computed for 5 seconds"]
+           [(str "(defn alive? [] (when (seq (:prompt @(:state @client/current))) (while true)) true)") #"computed for 5 seconds"]]
+          :let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))
+                opens? (not (str/includes? broken "alive?"))
+                name (if (str/includes? broken "alive?") "parensail.ui.console/alive?" "parensail.ui.console/start!")
+                events (java.util.concurrent.LinkedBlockingQueue.) live (promise)
+                view {:id "1" :state {:model "m" :prompt "real"} :policy {:mode :workspace} :settings {:workspace "/real"}
+                      :meter {} :skills {} :sources [] :web-results [] :functions {} :jobs {} :windows {} :build {:mode :installed}
+                      :live {:definitions [] :saved? true :undo 0}}]]
+    (deliver live (image/open {:state-dir dir}
+                              {:on-note #(.put events [:note %]) :on-fatal #(.put events [:fatal %])
+                               :calls (zipmap [:git-status :catalog :chats :candidates :directories :jobs] (repeat (constantly nil)))
+                               :tells {:frame (fn [_])}
+                               :start! (fn [link]
+                                         (link/tell! link :session view)
+                                         (link/call! link :start {:draft "real draft"})
+                                         (.put events [:open (:definitions (image/status @live))]))}))
+    (try
+      (image/start! @live)
+      (is (= [:open []] (.take events)))
+      ;; As after a complete turn: a restart keeps the change.
+      (image/redefine! @live name broken)
+      (swap! (:state @live) #(assoc % :proven (:entries %)))
+      (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
+      ;; One that cannot open is set aside. One that opens and then fails again and
+      ;; again ends the application, which says how to start without it.
+      (let [seen (loop [seen []]
+                   (let [[kind :as event] (.take events)]
+                     (if (or (= :fatal kind) (= [:open []] event)) (conj seen event) (recur (conj seen event)))))]
+        (is (if opens? (= [:open []] (peek seen)) (= :fatal (first (peek seen)))) (pr-str seen))
+        (is (some (fn [[kind text]] (and (= :note kind) (re-find problem text))) seen) (pr-str seen)))
+      (finally (image/close! @live)
+               (run! io/delete-file (reverse (file-seq dir)))))))
 
 (deftest undoing-a-change-during-a-turn-does-not-end-that-turn-and-a-later-reset-removes-evaluated-code
   (let [send (changed "parensail.agent.loop/send!" "(:description start)" "(str (:description start) \"LIVE STEP\")")]

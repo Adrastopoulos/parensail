@@ -5,19 +5,16 @@
   (:refer-clojure :exclude [reset!])
   (:require [clojure.string :as str]
             [parensail.session.attachment :as attachment]
+            [parensail.image.life :as life]
             [parensail.image.store :as store]
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.link :as link]
             [parensail.workspace.process :as process]
             [parensail.security.sandbox :as sandbox]
             [parensail.protocol.transfer :as transfer])
-  (:import [java.io InputStream]))
+  (:import [java.io InputStream]
+           [java.util.concurrent LinkedBlockingQueue TimeUnit]))
 
-(def ^:private start-ms 20000)
-(def ^:private trial-ms 15000)
-(def ^:private hang-ms 10000)
-;; A computer that is too busy can delay every answer of a sound process this long.
-(def ^:private starved-ms 60000)
 (def ^:private crash-limit 3)
 ;; Requests that changed code can send without a sign of the person.
 (def ^:private attended-requests 200)
@@ -27,30 +24,21 @@
 
 (defn- fail [text] (throw (ex-info text {})))
 
-(defn- within
-  "Runs f on another thread. Throws an error with text if it takes longer than ms."
-  [ms text f]
-  (let [job (future (f))]
-    (try
-      (let [value (deref job ms ::late)]
-        (when (= ::late value) (fail text))
-        value)
-      (catch java.util.concurrent.ExecutionException e (throw (ex-cause e)))
-      (finally (future-cancel job)))))
-
 (defn- last-output
-  "Keeps the end of what a process writes to its error stream."
+  "Keeps the end of what a process writes to its error stream. :complete is delivered
+  when that stream ends."
   [^InputStream stream]
-  (let [tail (atom "")]
+  (let [tail (atom "") complete (promise)]
     (Thread/startVirtualThread
      #(try (let [buffer (byte-array 2048)]
              (loop []
                (let [n (.read stream buffer)]
                  (when (pos? n)
-                   (swap! tail (fn [s] (let [s (str s (String. buffer 0 n))] (subs s (max 0 (- (count s) 2000))))))
+                   (swap! tail (fn [s] (let [s (str s (String. buffer 0 n))] (subs s (max 0 (- (count s) 8000))))))
                    (recur)))))
-           (catch java.io.IOException _)))
-    tail))
+           (catch java.io.IOException _)
+           (finally (deliver complete true))))
+    {:tail tail :complete complete}))
 
 (defonce ^:private prepared (atom nil))
 
@@ -65,32 +53,87 @@
         proc (when early (try @early (catch java.util.concurrent.ExecutionException _)))]
     (if (some-> ^Process proc .isAlive) proc (process/launch! sandbox/launch-image))))
 
+(defn- ending
+  "Why the link to a process has closed: its :text in a few words, and :errors with
+  all that the process wrote about it."
+  [^Process proc {:keys [tail complete]} life]
+  (if-let [verdict (:verdict @life)]
+    {:text (life/explain @life verdict) :verdict verdict :errors ""}
+    ;; The link closes with the process, which then only has to be collected. One that
+    ;; has closed its output and goes on has no exit code.
+    (let [ended? (-> (.onExit proc) (.thenApply (constantly true)) (.completeOnTimeout false 1 TimeUnit/SECONDS) .join)]
+      (when ended? (deref complete 1000 nil))
+      {:text (if ended? (str "it ended with exit code " (.exitValue proc)) "it closed its connection")
+       :errors (str/trim @tail)})))
+
+(defn- why
+  "The end of a process in one line."
+  [{:keys [ended]}]
+  (let [{:keys [text errors]} (if ended @ended {:text "the live process stopped"})
+        detail (last (remove str/blank? (str/split-lines (str errors))))]
+    (str text (when detail (str ". " detail)))))
+
+(defn- watch-life!
+  "Gives up on a process by closing its link. That ends every call to it at once."
+  [life link conditions]
+  (Thread/startVirtualThread
+   (fn []
+     (loop [before (System/nanoTime)]
+       (Thread/sleep 1000)
+       (let [now (System/nanoTime)
+             ;; This process can have been paused too. Then it could not see any sign.
+             current (swap! life life/passed (min 2000 (quot (- now before) 1000000)))]
+         (when-not (link/closed? link)
+           (if-let [verdict (life/verdict current (conditions))]
+             (do (swap! life assoc :verdict verdict)
+                 (link/close! link))
+             (recur now))))))))
+
 (defn- spawn!
   "Starts one image process with definitions loaded. Returns it with its :link.
-  Calls on-end with the process if it ends without :stop!."
-  [definitions options on-end]
+  Calls :on-end with the process if it ends without :stop!. :changed? tells whether
+  it runs changed code by now. In a :trial? nobody else can bring it further."
+  [definitions options {:keys [on-end changed? trial?]}]
   (let [proc (launch!)
         errors (last-output (.getErrorStream proc))
+        life (atom life/begin)
         stopping? (volatile! false)
+        ended (promise)
+        ;; The running process, or nil if it did not start.
         started (promise)
         peer (link/open (.getInputStream proc) (.getOutputStream proc)
-                        (assoc options :on-close
-                               (fn [reason]
-                                 (when-not @stopping?
-                                   (Thread/startVirtualThread
-                                    #(when-let [running (deref started start-ms nil)] (on-end running reason)))))))
+                        (-> options
+                            (update :updates assoc
+                                    :alive (fn [sign] (swap! life life/sign sign))
+                                    :stage (fn [text] (swap! life life/stage text)))
+                            (assoc :on-close
+                                   (fn [_]
+                                     (Thread/startVirtualThread
+                                      #(do (deliver ended (ending proc errors life))
+                                           (when-let [running (and (not @stopping?) @started)] (on-end running))))))))
         peer (assoc peer ::conversation (transfer/outlet peer :messages []))
         stop! (fn [] (vreset! stopping? true) (link/close! peer) (process/terminate! proc))
-        running {:link peer :process proc :errors errors :stop! stop!}]
+        running {:link peer :process proc :life life :ended ended :stop! stop!}]
+    (watch-life! life peer (fn [] {:changed? (or (some? (seq definitions)) (changed?))
+                                   :awaited? (or trial? (not (:open? @life)))}))
     (try
-      (within start-ms "The live image did not start." #(link/call! peer :boot definitions))
+      (link/call! peer :boot definitions)
+      (swap! life assoc :stage nil)
       (deliver started running)
       running
       (catch Throwable e
+        (when (:closed (ex-data e)) @ended)
+        (deliver started nil)
         (stop!)
         (throw (if (:closed (ex-data e))
-                 (ex-info (str "The live image stopped while starting. " (str/trim @errors)) {})
+                 (let [{:keys [text errors]} @ended]
+                   (ex-info (str "The live image did not start: " text (when (seq errors) (str "\n" errors))) {}))
                  e))))))
+
+(defn- opened!
+  "The process has reached its last stage. From now on it can wait for a person."
+  [{:keys [life]}]
+  (swap! life assoc :open? true :stage nil))
 
 (defn send-messages!
   "Makes the image at this link have the messages of the conversation. Returns
@@ -105,9 +148,16 @@
 (def ^:private trial-prompt "Live image trial prompt")
 (def ^:private trial-answer "Live image trial answer")
 
-(defn- trial-turn! [peer script]
-  (within trial-ms "The changed agent loop did not finish a test turn."
-          #(link/call! peer :turn {:workspace "/trial" :model "trial" :operations {}} trial-prompt))
+(defn- in-trial
+  "Calls the image of a trial. If that ends meanwhile, throws problem with the reason."
+  [{:keys [link] :as running} problem op & args]
+  (try (apply link/call! link op args)
+       (catch clojure.lang.ExceptionInfo e
+         (throw (if (:closed (ex-data e)) (ex-info (str problem " The reason: " (why running) ".") {}) e)))))
+
+(defn- trial-turn! [running script]
+  (in-trial running "The changed agent loop did not finish a test turn."
+            :turn {:workspace "/trial" :model "trial" :operations {}} trial-prompt)
   (let [{:keys [requests evaluated] messages :transcript} @script
         contents (fn [request] (keep :content request))]
     (cond
@@ -143,19 +193,29 @@
    :meter {} :skills {} :sources [] :web-results [] :functions {} :jobs {} :windows {} :build {:mode :installed}
    :live {:definitions [] :saved? true :undo 0}})
 
-(defn- trial-interface! [peer script]
+(defn- await!
+  "Waits until ready? holds for the script, which changes with each event of the image.
+  The end of the image ends the wait, also when the image has nothing left to do."
+  [{:keys [link] :as running} script ready? problem]
+  (let [events (LinkedBlockingQueue.)]
+    (add-watch script ::await (fn [& _] (.offer events true)))
+    (try
+      (loop []
+        (let [ended? (link/closed? link)]
+          (cond (:defect @script) (fail (str "The changed terminal failed: " (:defect @script)))
+                (ready?) true
+                ended? (fail (str problem " The reason: " (why running) "."))
+                :else (do (.take events) (recur)))))
+      (finally (remove-watch script ::await)))))
+
+(defn- trial-interface! [{peer :link :as running} script]
   (let [plain (fn [{:keys [rows]}] (str/replace (str/join "\n" rows) #"\u001b\[[0-9;:]*m" ""))
         shows? (fn [text] #(some-> (:frame @script) plain (str/includes? text)))
-        await! (fn [ready? problem]
-                 (loop [n 500]
-                   (cond (:defect @script) (fail (str "The changed terminal failed: " (:defect @script)))
-                         (link/closed? peer) (fail "The changed terminal crashed.")
-                         (ready?) true
-                         (zero? n) (fail problem)
-                         :else (do (Thread/sleep 10) (recur (dec n))))))
+        await! (partial await! running script)
         draft "draft 7312"]
     (link/tell! peer :session trial-view)
-    (within trial-ms "The changed terminal did not start." #(link/call! peer :start {}))
+    (in-trial running "The changed terminal did not start." :start {})
+    (swap! (:life running) assoc :stage nil)
     (link/tell! peer :size {:cols 80 :rows 24})
     (await! #(:frame @script) "The changed terminal did not draw.")
     (link/tell! peer :input draft)
@@ -184,12 +244,12 @@
 (defn- try-out! [definitions]
   (let [script (atom {})
         peer (promise)
-        {:keys [link stop!]} (spawn! definitions
-                                     (merge-with into (trial-options script) (interface-options script peer))
-                                     (fn [& _]))]
+        {:keys [link stop!] :as running}
+        (spawn! definitions (merge-with into (trial-options script) (interface-options script peer))
+                {:on-end (fn [_] (swap! script assoc :ended? true)) :changed? (constantly true) :trial? true})]
     (deliver peer link)
-    (try (trial-turn! link script)
-         (trial-interface! link script)
+    (try (trial-turn! running script)
+         (trial-interface! running script)
          (finally (stop!)))))
 
 ;; Conversation messages. The core restores a provider's private reasoning only
@@ -298,35 +358,6 @@
               error (throw error)
               :else value)))))
 
-(defn- hung?
-  "Whether the terminal of an image is stuck. An image that answers a call which
-  needs nothing has time to run, so then a late terminal is stuck. Without that
-  answer the computer can be busy, which takes longer to tell."
-  [link]
-  (let [answer (fn [op ms]
-                 (try (within ms "late" #(link/call! link op))
-                      (catch clojure.lang.ExceptionInfo e (when (= "late" (ex-message e)) ::late))))
-        end (+ (System/nanoTime) (* 1000000 starved-ms))]
-    (loop []
-      (let [alive? (answer :ping hang-ms)]
-        (cond
-          (not= ::late alive?) (false? alive?)
-          (not= ::late (answer :pulse 1000)) true
-          (> (System/nanoTime) end) true
-          :else (recur))))))
-
-(defn- watch-health!
-  "A terminal that hangs cannot ask for help. Its image must answer regularly."
-  [image {:keys [link] :as running}]
-  (Thread/startVirtualThread
-   (fn []
-     (loop []
-       (Thread/sleep 3000)
-       (when-not (link/closed? link)
-         (if (hung? link)
-           (fallen! image running "it stopped responding")
-           (recur)))))))
-
 (defn- running! [{:keys [state options start!] :as image}]
   (locking state
     (when (:closed? @state) (fail "The session is closed."))
@@ -334,12 +365,16 @@
       (if (and running (not (link/closed? (:link running))))
         running
         (let [_ (stop-image! image)
-              started (spawn! entries options (fn [running reason] (fallen! image running reason)))]
+              started (spawn! entries options {:on-end #(fallen! image %) :changed? #(modified? image)})]
           (swap! state assoc :running started :evaluated? false)
           (when start!
-            (try (within start-ms "The live interface did not start." #(start! (:link started)))
-                 (catch Throwable e (stop-image! image) (throw e)))
-            (watch-health! image started))
+            (try (start! (:link started))
+                 (catch Throwable e
+                   (stop-image! image)
+                   (throw (if (:closed (ex-data e))
+                            (ex-info (str "The live interface did not start: " (why started)) {})
+                            e)))))
+          (opened! started)
           started)))))
 
 (defn- run-or-release!
@@ -377,12 +412,11 @@
         (changed! image)
         note))))
 
-(defn- recover-from-fall! [{:keys [state start! on-fatal on-note] :as image} running reason]
+(defn- recover-from-fall! [{:keys [state start! on-fatal on-note] :as image} running]
   (locking state
     (if-not (and (identical? (:link running) (get-in @state [:running :link])) (not (:closed? @state)))
       (:note @state)
-      (let [detail (last (remove str/blank? (str/split-lines @(:errors running))))
-            reason (str (if (string? reason) reason "the live process stopped") (when detail (str ". " detail)))
+      (let [reason (why running)
             now (System/nanoTime)
             falls (conj (filterv #(< (- now %) 20000000000) (:falls @state)) now)]
         (stop-image! image)
@@ -399,17 +433,17 @@
           note)))))
 
 (defn- fallen!
-  "Handles an image process that ended or hung. Returns the note for the user."
-  [image running reason]
+  "Handles an image process that has ended. Returns the note for the user."
+  [image running]
   ;; The end of the process interrupts the calls that it was waiting for.
-  (completely #(recover-from-fall! image running reason)))
+  (completely #(recover-from-fall! image running)))
 
 (defn- current!
   "The running process. One that ended unnoticed is handled as a fall first, so
   that a change that broke it does not simply start again."
   [{:keys [state] :as image}]
   (let [{:keys [running]} @state]
-    (when (and running (link/closed? (:link running))) (fallen! image running "the live process stopped")))
+    (when (and running (link/closed? (:link running))) (fallen! image running)))
   (running! image))
 
 (defn- released [name]
@@ -425,11 +459,11 @@
       (try
         (when restart? (fail "restart"))
         (doseq [name (remove new (keys old))]
-          (within trial-ms "late" #(if-let [source (released name)]
-                                     (link/call! link :define name source)
-                                     (link/call! link :undefine name))))
+          (if-let [source (released name)]
+            (link/call! link :define name source)
+            (link/call! link :undefine name)))
         (doseq [{:keys [name source]} entries :when (not= source (old name))]
-          (within trial-ms "late" #(link/call! link :define name source)))
+          (link/call! link :define name source))
         (catch clojure.lang.ExceptionInfo _
           (stop-image! image)
           ;; A client without an interface starts the next process when needed.
@@ -490,12 +524,16 @@
       (when (= entries updated) (fail "The definition did not change."))
       (when (> (count updated) entry-limit) (fail (str "An image can hold up to " entry-limit " definitions.")))
       (try-out! updated)
-      (let [{:keys [link]} (running! image)
+      (let [{:keys [link] :as running} (running! image)
             {:keys [evaluated?]} @state]
         ;; The source runs as it loads, so the process counts as changed before
         ;; that, and stays so if the definition fails.
         (swap! state assoc :evaluated? true)
-        (within trial-ms "The live image did not accept the definition." #(link/call! link :define name source))
+        (try (link/call! link :define name source)
+             (catch clojure.lang.ExceptionInfo e
+               (throw (if (:closed (ex-data e))
+                        (ex-info (str "The live image did not accept the definition: " (why running)) {})
+                        e))))
         (swap! state #(-> % (assoc :entries updated :evaluated? evaluated?) (dissoc :note) (update :versions conj entries)))
         (changed! image)
         {:live name :undo (count (:versions @state)) :saved? false}))))
@@ -606,49 +644,6 @@
                  (checkpoint! (check-transcript! ((:messages transcript)) strict?))
                  nil)})
 
-(def ^:private loop-ms
-  "How long the loop can work by itself. Between two calls of the core it only puts
-  messages together, so one that takes this long goes in circles or waits for nothing."
-  (* 5 60 1000))
-
-(defn- tracked
-  "The calls of a turn. The atom work then knows how many are :open, and :since when
-  the loop works by itself."
-  [work calls]
-  (update-vals calls
-               (fn [f]
-                 (fn [& args]
-                   (swap! work update :open inc)
-                   (try (apply f args)
-                        (finally (swap! work #(-> % (update :open dec) (assoc :since (System/nanoTime))))))))))
-
-(defn- while-it-works
-  "Runs a turn, and ends it when the loop works by itself for loop-ms."
-  [work run!]
-  (let [caller (Thread/currentThread)
-        state (atom :running)
-        idle? #(let [{:keys [open since]} @work]
-                 (and (zero? open) (> (- (System/nanoTime) since) (* 1000000 (long loop-ms)))))]
-    (Thread/startVirtualThread
-     (fn []
-       (loop []
-         (Thread/sleep (long (min 1000 loop-ms)))
-         (locking state
-           (when (and (= :running @state) (idle?))
-             (clojure.core/reset! state :hung)
-             (.interrupt caller)))
-         (when (= :running @state) (recur)))))
-    (try (run!)
-         (catch InterruptedException e
-           (throw (if (= :hung @state)
-                    (ex-info (str "The agent loop did nothing for " (quot loop-ms 60000) " minutes, so I ended this turn.") {:defect true})
-                    e)))
-         (finally
-           (locking state
-             ;; The turn can end in the moment in which it is given up.
-             (when (= :hung @state) (Thread/interrupted))
-             (clojure.core/reset! state :over))))))
-
 (defn run-turn!
   "Runs one turn of the loop in the image, with the core's functions of params.
   If a changed loop breaks or hangs, restores the last definitions that worked."
@@ -659,12 +654,11 @@
         strict? (transcript? (into [{:role "system"}] messages))
         {:keys [link] :as running} (current! image)
         started (:entries @state)
-        note (:note @state)
-        work (atom {:open 0 :since (System/nanoTime)})]
+        note (:note @state)]
     (try
-      (clojure.core/reset! active (tracked work (turn-calls image params request transcript strict?)))
+      (clojure.core/reset! active (turn-calls image params request transcript strict?))
       (send-messages! link messages)
-      (while-it-works work #(link/call! link :turn (assoc (plain-params params) :live-note note) prompt))
+      (link/call! link :turn (assoc (plain-params params) :live-note note) prompt)
       (let [completed (check-transcript! ((:messages transcript)) strict?)]
         (when-not (and (= "system" (:role (first completed))) (= "assistant" (:role (peek completed))))
           (throw (ex-info "The agent loop returned an incomplete turn." {:defect true})))
@@ -674,7 +668,7 @@
         completed)
       (catch clojure.lang.ExceptionInfo e
         (let [{:keys [defect closed]} (ex-data e)
-              note (cond closed (fallen! image running nil)
+              note (cond closed (fallen! image running)
                          defect (roll-back! image (ex-message e)))]
           (throw (if note (ex-info note {:rolled-back true} e) e))))
       (finally (clojure.core/reset! active nil)))))
