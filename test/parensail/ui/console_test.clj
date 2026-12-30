@@ -55,7 +55,7 @@
           (let [line (future (terminal/prompt! ui))]
             (is (await! #(str/includes? (shown app) "❯ Explain this")))
             (send! "\033[B" "\r")
-            (is (await! #(re-find #"(?m)^❯ Show it live$" (shown app))))
+            (is (await! #(re-find #"(?m)^❯ Show it live$" (shown app))) (shown app))
             (is (not (realized? line)) "it is not sent by itself")
             (is (not (str/includes? (shown app) "Explain this")))
             (send! " please\r")
@@ -66,7 +66,7 @@
             (send! "x")
             (is (await! #(not (str/includes? (shown app) "Explain this"))))
             (send! "\177")
-            (is (await! #(str/includes? (shown app) "❯ Ask anything · (")))
+            (is (await! #(str/includes? (shown app) "❯ Ask anything · (")) (shown app))
             (is (not (str/includes? (shown app) "Explain this")))
             (send! "\r")
             (is (= "" (deref line 3000 :timeout)) "Enter on an empty line works as always"))))
