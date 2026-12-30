@@ -29,7 +29,7 @@
     save-definitions (str "Keep these changes to Parensail for all later sessions?\n" save-definitions)
     outside-sandbox (str "Run on host: " (command-line/text outside-sandbox)
                          (when cwd (str "\nIn " (pr-str (str cwd))))
-                         (when (#{["git" "commit"] ["git" "push"]} (take 2 outside-sandbox))
+                         (when (re-find #"\bgit (?:commit|push)\b" (command-line/text outside-sandbox))
                            "\nIts hooks can run any command that the project's files name, with your account.")
                          (when language-server
                            (str "\nThe " language-server " server runs this project's build with your account and network access."

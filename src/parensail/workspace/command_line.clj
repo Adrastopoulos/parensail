@@ -3,12 +3,9 @@
   (:require [clojure.string :as str]))
 
 (defn parse
-  "The argument vector for a shell line. A line without shell syntax needs no
-  shell, so that a person can allow its program and subcommand for later."
+  "The argument vector for a shell line."
   [line]
-  (if (re-matches #"[\w@%+:,./-]+( [\w@%+=:,./-]+)*" line)
-    (str/split line #" ")
-    ["/bin/sh" "-c" line]))
+  ["/bin/sh" "-c" line])
 
 (defn text
   "The line for an argument vector."
