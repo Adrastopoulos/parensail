@@ -120,6 +120,7 @@
                                                       {:slug "b" :supported_reasoning_levels [{:effort "persistent"}]}]})))
     (fn [{:keys [base-url]} _]
       (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :routes [{:models "a" :protocol :openai-responses}]})]
+        (is (= ["a"] (keep #(when (:persistent? %) (:id %)) (provider/catalog connection))))
         (is (provider/persistent? connection "a"))
         (is (not (provider/persistent? connection "b")))))))
 
@@ -148,7 +149,8 @@
                                                {:slug "a" :context_window 200000 :supported_reasoning_levels []}]}))
      (respond 200 {} (json/write-str {:data [{:id "a"}]}))]
     (fn [{:keys [base-url]} requests]
-      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :list "/models?client_version=" :api-key api-key})]
+      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :list "/models?client_version=" :api-key api-key
+                                          :routes [{:models "b" :protocol :openai-responses}]})]
         (is (= [{:id "a" :context-window 200000 :efforts []}
                 {:id "b" :context-window 272000 :efforts ["low" "max"] :persistent? true}]
                (provider/catalog connection)))
@@ -201,14 +203,16 @@
                (respond 200 {} (json/write-str {:data [{:id "b" :context_window 100000} {:id "c" :context_window 50000}
                                                        {:id "a"} "d"]
                                                 :has_more false}))]]
-    (with-provider :anthropic-messages pages
-      (fn [connection requests]
-        (is (= [{:id "a"} {:id "b" :context-window 100000} {:id "c" :context-window 50000}]
-               (provider/catalog connection)))
-        (is (= ["GET /v1/models" "GET /v1/models?after_id=c"] (map :target @requests)))))))
+    (with-provider :anthropic-messages (concat pages pages)
+      (fn [{:keys [base-url]} requests]
+        (let [connection (provider/connect {:protocol :anthropic-messages :base-url base-url :list "/models?order=top"})]
+          (is (= [{:id "a"} {:id "b" :context-window 100000} {:id "c" :context-window 50000}]
+                 (provider/catalog connection)))
+          (is (= ["a" "b" "c"] (provider/models connection)))
+          (is (= ["GET /v1/models?order=top" "GET /v1/models?order=top&after_id=c"] (map :target (take 2 @requests)))))))))
 
 (deftest a-reply-that-is-not-a-model-list-is-an-error-and-not-an-empty-list
-  (doseq [body ["<html>" "{}" "[]"]]
+  (doseq [body ["<html>" "{}" "[]" "{\"data\":{}}"]]
     (with-provider :openai-chat [(respond 200 {} body)]
       (fn [connection _]
         (is (thrown? Exception (provider/models connection)))))))

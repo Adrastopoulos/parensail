@@ -82,13 +82,19 @@
 (deftest malformed-routes-and-lists-name-their-service
   (let [routes [{:models "claude-*" :protocol :anthropic-messages}]
         config #(read-edn (pr-str {:provider :gateway :providers {:gateway {:base-url "http://localhost:1/v1" :routes %}}}))]
-    (doseq [list ["models" "" :models]]
+    (doseq [list ["models" "" :models "//other.test/models" "/../models" "/models#more" "/bad path"]]
       (is (thrown-with-msg? Exception #":list of :a" (read-edn (pr-str {:providers {:a {:list list}}}))) (pr-str list)))
     (is (= routes (:routes (config/connection-options (config/settings (config routes) {} {}) {}))))
     (doseq [routes [{} ["claude-*"] [{}] [{:models "claude-*"}] [{:models "" :protocol :openai-chat}]
                     [{:models ["a"] :protocol :openai-chat}] [{:models "a" :protocol "openai-chat"}]
                     [{:models "a" :protocol :openai-chat :base-url nil}] [{:models "a" :protocol :openai-chat :url "x"}]]]
       (is (thrown-with-msg? Exception #":routes of :gateway" (config routes)) (pr-str routes)))))
+
+(deftest a-retired-endpoint-never-silently-routes-requests-to-the-default
+  (let [settings {:provider :a :providers {:a {:base-url "https://example.org/v1" :codex-url "https://example.org/other"}
+                                           :b {:base-url "https://example.org/v2"}}}]
+    (is (thrown-with-msg? Exception #":codex-url.*:a.*:routes" (config/connection-options (config/settings settings {} {}) {})))
+    (is (= "https://example.org/v2" (:base-url (config/connection-options (config/settings settings {:provider "b"} {}) {}))))))
 
 (deftest a-price-belongs-to-one-model-and-the-profile-comes-first
   (let [settings (read-edn "{:prices {\"m\" {:input 4 :output 20}} :providers {:a {:prices {\"m\" {:input 1 :output 2 :cache-read 0.1}}}}}")]

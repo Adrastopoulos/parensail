@@ -5,7 +5,8 @@
             [parensail.hooks :as hooks]
             [parensail.protocol.mcp.config :as mcp-config]
             [parensail.security.policy :as policy])
-  (:import [clojure.lang LineNumberingPushbackReader]))
+  (:import [clojure.lang LineNumberingPushbackReader]
+           [java.net URI URISyntaxException]))
 
 (defn- default-dir []
   (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))
@@ -26,6 +27,14 @@
   (and (map? price) (:input price) (:output price)
        (every? #{:input :output :cache-read :cache-write :cache-write-long} (keys price))
        (every? #(and (number? %) (not (neg? %))) (vals price))))
+
+(defn- list-path? [path]
+  (and (string? path) (str/starts-with? path "/") (not (str/starts-with? path "//"))
+       (try
+         (let [uri (URI. path)]
+           (and (nil? (.getFragment uri))
+                (not-any? #{"." ".."} (str/split (.getPath uri) #"/"))))
+         (catch URISyntaxException _ false))))
 
 (defn- route? [route]
   (and (map? route) (every? #{:models :protocol :base-url} (keys route))
@@ -69,7 +78,7 @@
           (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
             (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
         (doseq [[id {:keys [list routes]}] (:providers config)]
-          (when-not (or (nil? list) (and (string? list) (str/starts-with? list "/")))
+          (when-not (or (nil? list) (list-path? list))
             (throw (ex-info (str "Expected :list of " id " to be an address below :base-url, such as \"/models\".") {})))
           (when-not (or (nil? routes) (and (vector? routes) (every? route? routes)))
             (throw (ex-info (str "Expected :routes of " id " to be a vector of {:models \"claude-*\" :protocol :anthropic-messages}, with optional :base-url.") {}))))
@@ -134,6 +143,9 @@
       (get-in settings [:prices model])))
 
 (defn connection-options [{:keys [profile provider settings-file]} env]
+  (when (contains? profile :codex-url)
+    (throw (ex-info (str "Replace :codex-url for " provider " in " (shown (or settings-file (default-file)))
+                         " with a :routes entry using :openai-responses. See `parensail help settings`.") {})))
   (let [file (or settings-file (default-file))
         setup (if (= file (default-file)) "parensail setup" (str "parensail --config '" file "' setup"))
         {:keys [protocol base-url api-key-env api-key-file list routes]} profile
