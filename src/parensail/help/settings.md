@@ -2,7 +2,7 @@
 
 The settings file, and what each entry does.
 
-The file is `~/.config/parensail/config.edn`. The first start writes it with a model service, web search, commands and helper agents. `(setup)` in a chat and `parensail setup` change the services later, and keep your comments and all other entries. An option on the command line wins over the file.
+The file is `~/.config/parensail/config.edn`. The first start writes it with a model service and web search. `(setup)` in a chat and `parensail setup` change the services later, and keep your comments and all other entries. An option on the command line wins over the file.
 
 ```clojure
 {:provider :work
@@ -12,7 +12,6 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
                     :model "model-id"}}
  :mcp {:tracker {:url "https://example.org/mcp" :token-env "TRACKER_TOKEN"}
        :notes {:command "notes-server" :args ["--stdio"]}}
- :commands true
  :agents {:limit 8}}
 ```
 
@@ -25,12 +24,11 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 | `:mcp` | MCP servers, see below |
 | `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. Entries in `:mcp` win |
 | `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for `(web)` searches. `true` allows reading pages only |
-| `:commands` | `true` lets the agent ask for commands outside the sandbox |
-| `:agents` | `true` allows helper agents. `{:limit 8}` also sets how many run at a time |
+| `:agents` | `{:limit 8}` sets how many helper agents run at a time |
 | `:full` | `true` starts each chat as `--full` does |
 | `:executables` `:home-paths` | Programs, and paths of your home, that the sandbox can read |
 | `:policy-file` `:hooks-file` `:init-file` | Your own Clojure, by the name of a file beside the settings: a policy, hooks, and functions for the REPL in the sandbox |
-| `:memory` `:peers` `:mouse` | `false` turns off the memory of projects, messages between chats, or the mouse |
+| `:commands` `:agents` `:memory` `:peers` `:mouse` | `false` turns off commands outside the sandbox, helper agents, the memory of projects, messages between chats, or the mouse |
 | `:language-servers` | `{:clojure {:command ["/path/clojure-lsp"] :extensions ["clj"]}}` changes or adds one |
 | `:command-timeout-seconds` | Ends a command that takes longer. Without it there is no limit |
 
