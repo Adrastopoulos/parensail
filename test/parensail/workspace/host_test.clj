@@ -31,10 +31,11 @@
     (is (str/includes? (:text (approval/panel (peek @seen))) (str "Run on host: " line "\n")))
     (is (= [:command :output :exit] (dedupe (map :type @events))))
     (is (= [line] (:args (first @events))))
-    ;; Without shell syntax, the program and subcommand stay visible to a wider approval.
-    (is (= "one two=2\n" (:out (run "/bin/echo one two=2"))))
-    (is (= ["/bin/echo" "one" "two=2"] (:outside-sandbox (peek @seen))))
-    ;; An assignment before the command needs a shell.
+    ;; The shell runs some commands itself, and no program has their name.
+    (is (str/ends-with? (:out (run "command -v sh")) "/sh\n"))
+    (is (not (zero? (:exit (run "command -v no-such-program")))))
+    (doseq [line ["git push" "make && git commit -m x"]]
+      (is (str/includes? (:text (approval/panel {:outside-sandbox (host/argv [line])})) "hooks can run")))
     (is (= "set\n" (:out (run "X=set printenv X"))))
     (is (= "a  b\n" (:out (run "/bin/echo" "a  b"))))))
 
