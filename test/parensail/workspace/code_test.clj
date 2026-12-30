@@ -58,6 +58,26 @@
           (is (thrown-with-msg? Exception #"\"save\" number 3 is not on line 2" (call "references" "a.fake" 2 "save" 3)))
           (is (thrown-with-msg? Exception #"It is on 2\." (call "references" "a.fake" 1 "save"))))))))
 
+(deftest a-part-of-a-longer-name-is-another-name
+  (with-project {"a.fake" "unsave\nsave\n"}
+    (fn [_ open]
+      (let [call (open {})]
+        (is (thrown-with-msg? Exception #"only inside a longer name. It is on 2\." (call "references" "a.fake" 1 "save")))
+        (is (= {:path "a.fake" :total 0 :items []} (call "outline" "a.fake")) "A file without declarations is no error.")))))
+
+(deftest a-server-that-writes-into-the-project-gets-a-copy-of-that-directory
+  (with-project {"a.fake" "save\n"}
+    (fn [project open]
+      (let [settings {:language-servers (assoc-in (fake "cache") [:fake :own-copy] {:folder ".tool" :except ".cache" :option :cache-in})}
+            private (io/file (.getParentFile project) "private")]
+        (doseq [file [".tool/config" ".tool/.cache/old"]] (io/make-parents (io/file project file)) (spit (io/file project file) "x"))
+        (spit private "secret")
+        (Files/createSymbolicLink (.toPath (io/file project ".tool/link")) (.toPath private) (make-array FileAttribute 0))
+        (let [call (open settings)]
+          (is (= 1 (:total (call "references" "a.fake" 1 "save"))))
+          (is (= "run-config" (:name (first (:items (call "symbols" "run" "a.fake"))))) "without the old cache, and without what a link leads to"))
+        (is (= [".cache" "config" "link"] (sort (.list (io/file project ".tool")))) "The project stays as it is.")))))
+
 (deftest an-edit-is-visible-in-the-next-answer
   (with-project {"a.fake" "save\n" "b.fake" "save\n"}
     (fn [project open]

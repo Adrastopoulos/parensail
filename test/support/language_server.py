@@ -88,6 +88,15 @@ while True:
     message = json.loads(sys.stdin.buffer.read(size))
     method, params = message.get("method"), message.get("params") or {}
     if method == "initialize":
+        # Like clojure-lsp, it knows no code if it cannot write into this directory.
+        cache = (params.get("initializationOptions") or {}).get("cache-in")
+        if "cache" in modes:
+            try:
+                kept = sorted(os.listdir(cache))
+                open(os.path.join(cache, "new"), "w").close()
+                RUN = ",".join(kept)
+            except (OSError, TypeError):
+                texts = {}
         send({"id": message["id"], "result": {"capabilities": {"positionEncoding": encoding}}})
     elif method == "initialized" and indexing:
         threading.Thread(target=index, daemon=True).start()
