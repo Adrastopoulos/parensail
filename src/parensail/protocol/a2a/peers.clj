@@ -13,7 +13,7 @@
   (:import [java.io File IOException]
            [java.lang ProcessHandle]
            [java.net URI]
-           [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
            [java.security MessageDigest SecureRandom]
            [java.time Duration]
@@ -38,6 +38,15 @@
   [secret shown]
   (when-let [[_ name] (re-matches #"([A-Za-z0-9_-]{1,64})\.[A-Za-z0-9_-]+" (str shown))]
     (when (MessageDigest/isEqual (utf-8 (token secret name)) (utf-8 shown)) name)))
+
+;; The name has a character that no folder of a program can have, so no program gets
+;; this token. It is only for the core that shows all chats to the person.
+(def ^:private person-name "/person")
+
+(defn person?
+  "Whether the screen of all chats shows this token."
+  [secret shown]
+  (MessageDigest/isEqual (utf-8 (token secret person-name)) (utf-8 (str shown))))
 
 (defn- directory ^File [settings] (io/file (history/shared-directory settings) "peers"))
 
@@ -85,6 +94,33 @@
                  response (.send client request (HttpResponse$BodyHandlers/ofString))]
              (if (= 200 (.statusCode response)) (json/read-str (.body response) :key-fn keyword) {:state "unknown"}))
            (catch IOException _ {:state "silent"}))))
+
+(defn- as-person
+  "Asks an open chat for the person. Returns its answer, or :closed or :older."
+  [settings id method path body]
+  (if-let [{:keys [url secret]} (some #(when (= id (:id %)) %) (open-chats settings nil))]
+    (try
+      (with-open [client (HttpClient/newHttpClient)]
+        (let [request (-> (HttpRequest/newBuilder (URI/create (str url path)))
+                          (.header "Authorization" (str "Bearer " (token secret person-name)))
+                          (.header "Content-Type" "application/json")
+                          (.timeout (Duration/ofSeconds 5))
+                          (.method method (HttpRequest$BodyPublishers/ofString (if body (json/write-str body) ""))) .build)
+              response (.send client request (HttpResponse$BodyHandlers/ofString))]
+          (if (= 200 (.statusCode response)) (json/read-str (.body response) :key-fn keyword) :older)))
+      (catch IOException _ :closed))
+    :closed))
+
+(defn question
+  "What an open chat asks the person now: :id, the whole :text and its :folder. An empty
+  map if it asks nothing."
+  [settings id]
+  (as-person settings id "GET" "question" nil))
+
+(defn answer!
+  "Allows the request of a chat once, or refuses it. Returns whether it was still open."
+  [settings id question-id allow?]
+  (true? (:done (let [answer (as-person settings id "POST" "answer" {:id question-id :allow (true? allow?)})] (when (map? answer) answer)))))
 
 (defn conditions
   "What each open chat of this computer does now."

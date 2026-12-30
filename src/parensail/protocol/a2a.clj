@@ -194,6 +194,18 @@
 (defn- bearer [^HttpExchange exchange]
   (second (re-matches #"(?i)Bearer (\S+)" (str (.getFirst (.getRequestHeaders exchange) "Authorization")))))
 
+(defn- serve-person!
+  "Serves the screen of all chats: what this chat asks, and the answer of the person,
+  which holds only for this one request."
+  [{:keys [question answer!]} method ^HttpExchange exchange]
+  (respond! exchange 200
+            (json/write-str
+             (if (= "GET" method)
+               (or (question) {})
+               (let [{:keys [id allow]} (try (json/read-str (String. (.readNBytes (.getRequestBody exchange) 1000) StandardCharsets/UTF_8) :key-fn keyword)
+                                             (catch Exception _ nil))]
+                 {:done (boolean (and (string? id) (boolean? allow) (answer! id allow)))})))))
+
 (defn- handler [{:keys [url chat sdk] :as post}]
   (reify HttpHandler
     (handle [_ exchange]
@@ -207,6 +219,10 @@
             (or (.getFirst headers "Origin") (not= (.getAuthority (URI/create url)) (.getFirst headers "Host")))
             (refuse! exchange 403 "Forbidden")
             (= ["GET" "/.well-known/agent-card.json"] [method path]) (respond! exchange 200 (:card @sdk))
+            (#{["GET" "/question"] ["POST" "/answer"]} [method path])
+            (if (and secret (peers/person? secret (bearer exchange)))
+              (serve-person! current method exchange)
+              (refuse! exchange 401 "Unauthorized"))
             (not (#{["POST" "/"] ["GET" "/status"]} [method path])) (refuse! exchange 404 "Not found")
             :else (if-let [caller (when secret (peers/caller secret (bearer exchange)))]
                     (if (= "GET" method)
@@ -229,12 +245,12 @@
 (defn serve!
   "Says which session now gets the messages. Another chat than before means that
   the person closed the previous one, so its open messages end."
-  [{:keys [settings chat url] :as post} {:keys [id ledger background state condition] {:keys [workspace]} :settings :as session}]
+  [{:keys [settings chat url] :as post} {:keys [id ledger background state condition question answer!] {:keys [workspace]} :settings :as session}]
   (let [same? (= id (:id @chat))
         _ (when-not same? (cancel! post "The chat was closed.") (withdraw! post))
         {:keys [secret inbox outbox]} @chat
         busy? #(some? (:running-effort @state))
-        opened {:id id :background background :busy? busy? :condition condition
+        opened {:id id :background background :busy? busy? :condition condition :question question :answer! answer!
                 :secret (or secret (secret-of ledger))
                 :inbox (or inbox (tasks/open ledger id))
                 :outbox (or outbox (sent/open settings ledger id))}]

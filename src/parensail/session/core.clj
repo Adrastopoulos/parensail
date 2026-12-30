@@ -803,7 +803,7 @@
 (defn- condition
   "What a chat does now, for a program that watches it from outside. :question is what
   the person is asked, and :said the start of the last answer of a chat that rests."
-  [state meter signs background asking]
+  [state meter signs background question]
   (let [{:keys [running]} @meter
         {:keys [messages] :as now} @state
         busy? (some? (:running-effort now))
@@ -811,7 +811,7 @@
     {:state (cond asks? "asks" busy? "works" :else "idle")
      :step (when busy? ({:provider "model" :tool "cell"} (peek running)))
      :title (history/title now)
-     :question (when asks? (opening @asking))
+     :question (when asks? (opening (:text (question))))
      :said (when-not (or busy? asks?) (opening (:content (peek messages))))
      :quietSeconds (quot (- (System/nanoTime) @signs) 1000000000)
      :jobs (jobs/running background)}))
@@ -911,7 +911,7 @@
     (try
       (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
             meter (or (:meter previous) (atom (or (:activity snapshot) {})))
-            asking (or (:asking kept) (atom nil))
+            asking (or (:asking kept) (atom []))
             refused (or (:refused kept) (atom #{}))
             state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)
                                                  {:restarted? (boolean snapshot)}
@@ -922,14 +922,26 @@
                                 (fn [action]
                                   ;; Who has refused something is not asked the same again in this turn.
                                   (when-not (and (= "agent" *lane*) (:running-effort @state) (contains? @refused action))
-                                    (let [open? (atom true)
-                                          text (approval/question action)]
-                                      (reset! asking text)
-                                      (hooks/waits! hooks-run {:reason "question" :text text} #(deref open?))
+                                    (let [open? (atom true)]
+                                      (swap! asking conj action)
+                                      (hooks/waits! hooks-run {:reason "question" :text (approval/question action)} #(deref open?))
                                       (try (let [answer (activity/during meter :approval #(approve action))]
                                              (when-not answer (swap! refused conj action))
                                              answer)
-                                           (finally (reset! open? false)))))))
+                                           (finally
+                                             (swap! asking #(vec (remove (partial identical? action) %)))
+                                             (reset! open? false)))))))
+            ;; What the agent asks. Another question on the screen, for example about a
+            ;; change to Parensail, is only for the person in front of it.
+            question (fn []
+                       (let [{:keys [id action]} (when-let [asked (:asked settings)] (asked))
+                             open @asking]
+                         (cond (some #(identical? action %) open) {:id id :text (approval/question action) :folder (:workspace settings)}
+                               (seq open) {:text (approval/question (peek open))})))
+            answer! (fn [id allow?]
+                      (let [done? (boolean (and (= id (:id (question))) id ((:answer-asked! settings) id allow?)))]
+                        (when done? (event! {:type :notice :text (str (if allow? "Allowed once" "Refused") " on the screen of all chats.")}))
+                        done?))
             ;; A person who writes a URL wants it read.
             authorize-typed! (fn [{:keys [GET]}]
                                (and GET (not= :ask (:mode @policy))
@@ -1024,7 +1036,7 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :signs signs :condition #(condition state meter signs background asking) :asking asking :refused refused :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :signs signs :condition #(condition state meter signs background question) :asking asking :question question :answer! answer! :refused refused :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary
