@@ -74,7 +74,7 @@
     (is (contains? (uses "parensail.ui.client/functions")
                    ["src/parensail/commands/access/tools.clj" "parensail.commands.access.tools/command" "call"]))
     ;; The terminal process loads this namespace only on demand, by a quoted name.
-    (is (= #{["src/parensail/main.clj" "parensail.main/work" "quoted"]} (uses "parensail.protocol.acp/serve!")))
+    (is (= #{["src/parensail/launch.clj" "parensail.launch/work" "quoted"]} (uses "parensail.protocol.acp/serve!")))
     (is (contains? (uses "app/exit") ["src/parensail/builtins.clj" "parensail.builtins/all" "registry"]))
     (is (= (uses "app/exit") (uses "parensail.commands.session.exit/command")))
     (is (contains? (uses "project/run")

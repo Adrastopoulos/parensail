@@ -49,18 +49,18 @@ shift 2
 name=$(basename "$directory" | tr '.:' '__')
 note=${XDG_STATE_HOME:-$HOME/.local/state}/lasting-chat/$name
 
-chats() { parensail --status | grep -F "\"workspace\":\"$directory\"" | cut -d '"' -f 4; }
+chats() { parensail status | grep -F "\"workspace\":\"$directory\"" | cut -d '"' -f 4; }
 # After a failure the window stays, so that you can read the reason in it.
 open() { tmux new-session -d -s "$name" -x 120 -y 40 -c "$directory" parensail "$@" \; set-option remain-on-exit failed; }
 
 if tmux has-session -t "=$name" 2> /dev/null; then echo "$name is open."; exit; fi
-if [ -s "$note" ]; then open "$@" --resume "$(cat "$note")"; exit; fi
+if [ -s "$note" ]; then open "$@" resume "$(cat "$note")"; exit; fi
 
 mkdir -p "$(dirname "$note")"
 # Fails here if this version of Parensail is too old to tell its open chats.
-parensail --status > /dev/null
+parensail status > /dev/null
 before=$(chats || :)
-# The message comes last, because everything after --chat belongs to it.
+# The message comes last, because all words after the options belong to it.
 open "$@" --chat "$message"
 for _ in $(seq 60); do
     sleep 1

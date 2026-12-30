@@ -235,7 +235,7 @@
   (doseq [[name broken]
           [;; Neither happens in a trial, which has no draft and no real chat.
            ["parensail.ui.console/start!"
-            (changed "parensail.ui.console/start!" "(let [direct? (= :repl action)" "(let [_ (when (seq draft) (while true)) direct? (= :repl action)")]
+            (changed "parensail.ui.console/start!" "(let [terminal" "(let [_ (when (seq draft) (while true)) terminal")]
            ["parensail.ui.console/alive?"
             "(defn alive? [] (when (seq (:prompt @(:state @client/current))) (while true)) true)"]]]
     (with-interface nil

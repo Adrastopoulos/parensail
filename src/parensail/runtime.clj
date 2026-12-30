@@ -67,7 +67,7 @@
                       :installed (str (when (not= match :same-head)
                                         "Don't install or assume resume support from unverified code. Check the checkout first. ")
                                       "Test trusted, current source with ./bin/parensail, without replacing the installed app. "
-                                      "Exit first, then add --resume ID to resume the conversation here. "
+                                      "Exit first, then add resume ID to resume the conversation here. "
                                       restart " alone reloads the installed app, not the source.")
                       :source (str "Review changes before " restart ": the source is run on the host. "
                                    "No installation needed. Only the running checkout is reloaded.")
