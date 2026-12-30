@@ -15,7 +15,8 @@
             [parensail.once :refer [once]]
             [parensail.workspace.code :as code]
             [parensail.workspace.git :as git]
-            [parensail.security.grants :as grants]
+            [parensail.security.rules :as permission-rules]
+            [parensail.security.saved :as saved]
             [parensail.agent.guidance :as guidance]
             [parensail.agent.guidance.rules :as rules]
             [parensail.session.history :as history]
@@ -224,13 +225,13 @@
           (swap! dirs conj dir)
           {:dir dir :added true :note "The REPL restarts after this cell. Use absolute paths or {:dir path} for this directory."}))))
 
-(defn keep-grants!
-  "Keeps the approvals of this session for later sessions in the same project,
-  or forgets the kept ones. Returns how many are kept."
-  [{:keys [settings policy project]} keep?]
-  (let [grants (if keep? (into #{} (remove :search) (:grants @policy)) #{})]
-    (grants/save! settings @project grants)
-    (count grants)))
+(defn change-rule!
+  "Saves a permission rule for the project under :allow, :ask or :deny, or removes it with
+  a nil kind."
+  [{:keys [settings policy project]} kind rule]
+  (when kind (permission-rules/check! {kind [rule]}))
+  (swap! policy assoc :saved (saved/change! settings @project kind [rule]))
+  nil)
 
 (defn- lost!
   "Forgets a worker whose process ended. Every cell in it hears of the end."
@@ -743,22 +744,22 @@
 (defn capabilities
   "What the agent can do now. The mode, grants and read paths can change during a turn."
   [{:keys [operations policy paths settings] :as session}]
-  (let [{:keys [mode grants commands search]} @policy
+  (let [{:keys [mode] now :session} @policy
         read-only? (:read-only? settings)]
-    (cond-> {:functions (vec (keys (functions session)))
-             :workspace (if read-only? "read-only" "writable. Git commits work; its config and hooks are protected")
-             :added-directories (some-> (:dirs session) deref)
-             :network (str "REPL code and sh are offline." (when (contains? operations "host/run") " host/run has the network."))
-             :host-actions (cond
-                             read-only? "Disabled."
-                             (= mode :full) "No approval, except to sign in. Personal command policy still applies."
-                             (permissions/unattended? policy) "Blocked without a grant. The user is not asked."
-                             (= mode :ask) "The user confirms each cell, and each host action without a grant."
-                             :else "The user confirms each host action without a grant.")
-             :grants (+ (count grants) (count commands))
-             :executables (mapv #(.getName (io/file %)) (:executables settings))
-             :extra-read-paths (count @paths)}
-      (contains? operations "web/search") (assoc :web-search search))))
+    {:functions (vec (keys (functions session)))
+     :workspace (if read-only? "read-only" "writable. Git commits work; its config and hooks are protected")
+     :added-directories (some-> (:dirs session) deref)
+     :network (str "REPL code and sh are offline." (when (contains? operations "host/run") " host/run has the network."))
+     :host-actions (cond
+                     read-only? "Disabled."
+                     (= mode :full) "No approval, except to sign in. Personal command policy still applies."
+                     (permissions/unattended? policy) "Blocked without a permission rule. The user is not asked."
+                     (= mode :ask) "The user confirms each cell, and each host action without a permission rule."
+                     :else "The user confirms each host action without a permission rule.")
+     :permission-rules (permissions/rules-of @policy)
+     :allowed-now (+ (count (:rules now)) (count (:alike now)))
+     :executables (mapv #(.getName (io/file %)) (:executables settings))
+     :extra-read-paths (count @paths)}))
 
 (defn info [{:keys [id state store policy settings]}]
   (let [{:keys [model effort]} @state]
@@ -862,8 +863,7 @@
         location (once #(git/location (:workspace settings)))
         project (once #(:project @location))
         policy (or (:policy kept)
-                   (permissions/policy (assoc settings :kept-grants
-                                              (when (and save? (not read-only?)) (grants/load-for settings @project)))))
+                   (permissions/policy (assoc settings :saved (when save? (saved/load-for settings @project)))))
         _ (web/check! (:web settings) mcp)
         clients (or (:clients kept) (mcp/open-session mcp {:settings settings :event! event!}))
         sources (or (:web-results kept) (atom []))
@@ -933,17 +933,20 @@
                                                  (when effort-override {:effort effort-override}))))
             authorize! (partial permissions/authorize! policy
                                 (fn [action]
+                                  (let [action (cond-> action (not save?) (vary-meta assoc :unsaved? true))]
                                   ;; Who has refused something is not asked the same again in this turn.
-                                  (when-not (and (= "agent" *lane*) (:running-effort @state) (contains? @refused action))
-                                    (let [open? (atom true)]
-                                      (swap! asking conj action)
-                                      (hooks/waits! hooks-run {:reason "question" :text (approval/question action)} #(deref open?))
-                                      (try (let [answer (activity/during meter :approval #(approve action))]
-                                             (when-not answer (swap! refused conj action))
-                                             answer)
-                                           (finally
-                                             (swap! asking #(vec (remove (partial identical? action) %)))
-                                             (reset! open? false)))))))
+                                    (when-not (and (= "agent" *lane*) (:running-effort @state) (contains? @refused action))
+                                      (let [open? (atom true)]
+                                        (swap! asking conj action)
+                                        (hooks/waits! hooks-run {:reason "question" :text (approval/question action)} #(deref open?))
+                                        (try (let [answer (activity/during meter :approval #(approve action))]
+                                               (when-not answer (swap! refused conj action))
+                                               (when (= :project answer)
+                                                 (saved/change! settings @project :allow (get-in (permissions/scopes action) [:project :rules])))
+                                               answer)
+                                             (finally
+                                               (swap! asking #(vec (remove (partial identical? action) %)))
+                                               (reset! open? false))))))))
             ;; What the agent asks. Another question on the screen, for example about a
             ;; change to Parensail, is only for the person in front of it.
             question (fn []
@@ -1063,7 +1066,6 @@
                                     (fn [action]
                                       (activity/during meter :approval
                                                        #(or (= :full (:mode @policy)) (true? (approve (assoc action :operator? true))))))))
-                     :search? (contains? operations "web/search")
                      :typed (or (:typed kept) (atom []))
                      :sources (:sources guidance) :skills (:skills guidance) :due-rules (rules/watcher (:rules guidance))
                      :rules (update-vals (:rules guidance) #(if (:always? %) "Always" (:description %)))
@@ -1104,12 +1106,11 @@
   "Called on the idle lane with workspace/change's validated, grant-free
   options. Keep the journal locked even if the replacement fails to open."
   [{:keys [event!] :as old} options]
-  (let [{:keys [mode search]} @(:policy old)
+  (let [{:keys [mode]} @(:policy old)
         options (-> options
                     (dissoc :fork :resume :model-override :effort-override)
                     (assoc :ask (= mode :ask) :auto (= mode :auto) :full (= mode :full)))
         next-session (open-in options old nil)]
-    (when (= :off search) (swap! (:policy next-session) assoc :search :off))
     (reset! (:owns-store? old) false)
     (reset! (:owns-store? next-session) true)
     ;; The journal has moved. A worker that already died can fail to close,

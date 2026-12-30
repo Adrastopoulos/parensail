@@ -196,7 +196,7 @@
 
 (def ^:private trial-view
   {:id "00000000-0000-4000-8000-000000000000" :saved? false :state {:model "trial" :messages []}
-   :policy {:mode :workspace :grants #{} :commands #{} :search :ask} :paths [] :settings {:workspace "/trial"}
+   :policy {:mode :workspace :rules {} :saved {} :session {:rules [] :alike #{}}} :paths [] :settings {:workspace "/trial"}
    :meter {} :skills {} :sources [] :web-results [] :functions {} :jobs {} :windows {} :build {:mode :installed}
    :live {:definitions [] :saved? true :undo 0}})
 

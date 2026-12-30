@@ -147,7 +147,7 @@
           (fn [cell asked]
             (is (str/includes? (cell "(git/push)") "declined"))
             (is (= [["git" "push" "origin" "main"]] (map :outside-sandbox @asked)))))
-        (with-session repo :wide
+        (with-session repo :project {:save? true :state-dir (str (io/file root "state"))}
           (fn [cell asked]
             (is (pushed? (cell "(git/push)")))
             (commit! "Three")

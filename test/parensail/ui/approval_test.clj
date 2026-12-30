@@ -1,6 +1,6 @@
 (ns parensail.ui.approval-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [parensail.ui.approval :as approval]
             [parensail.ui.pager :as pager]))
 
@@ -11,17 +11,23 @@
         displayed (map #(approval/visible % 62) (take (count code) pages))]
     (is (= code (vec (distinct (rest (mapcat :lines displayed))))))
     (doseq [controls (map #(str/join "\n" (:controls %)) displayed)]
-      (is (str/includes? controls "Alt+Y"))
-      (is (not (str/includes? controls "Alt+A"))))))
+      (is (str/includes? controls "y   Yes"))
+      (is (not (str/includes? controls "a   Yes"))))))
 
-(deftest a-longer-answer-names-its-scope-even-in-a-narrow-terminal
+(deftest an-answer-names-in-full-what-it-allows-even-in-a-narrow-terminal
   (let [controls (fn [action width]
                    (:controls (-> (approval/panel action) (approval/layout (+ 2 width) 20) (approval/visible width))))
         command {:outside-sandbox ["gh" "pr" "create" "--title" "Fix"]}]
-    (is (= ["Alt+Y allow   Alt+N deny   Alt+A always this exact command   Alt+S always gh pr create …"] (controls command 100)))
-    (is (= ["Alt+Y allow   Alt+N deny" "Alt+A always this exact command" "Alt+S always gh pr create …"] (controls command 40)))
-    (is (= ["Alt+Y allow   Alt+N deny   Alt+A always browser click   Alt+S always every tool of browser"]
-           (controls {:mcp :browser :tool "click" :arguments {:x 1}} 100)))))
+    (is (= ["› y   Yes"
+            "  a   Yes, and don't ask again for this command in this session"
+            "  p   Yes, and don't ask again for Bash(gh pr *) in this project"
+            "  n   No"] (controls command 100)))
+    (is (str/includes? (str/replace (str/join (controls command 30)) #"\s+" " ") "Bash(gh pr *)"))
+    (is (str/includes? (nth (controls {:mcp :browser :tool "click" :arguments {:x 1}} 100) 1) "mcp__browser__click in this session"))
+    (testing "where a rule asks, no answer lasts"
+      (let [asked (with-meta command {:rule "Bash(gh *)"})]
+        (is (= ["› y   Yes" "  n   No"] (controls asked 100)))
+        (is (str/starts-with? (approval/question asked) "The rule Bash(gh *) asks."))))))
 
 (deftest wrapped-command-arguments-preserve-spaces-and-punctuation
   (let [args ["/bin/echo" "  x  50%  --   a b  "]
@@ -46,8 +52,8 @@
         manual (preview {:GET url :operator? true})
         model (preview {:GET url})]
     (is (str/includes? (first (:lines manual)) url))
-    (is (not (str/includes? (str (:controls manual)) "Alt+A")))
-    (is (str/includes? (str (:controls model)) "Alt+A"))))
+    (is (= ["› y   Yes" "  n   No"] (:controls manual)))
+    (is (str/includes? (str (:controls model)) "WebFetch(domain:example.org) in this project"))))
 
 (deftest a-language-server-on-the-host-says-that-it-runs-the-project-build
   (let [text (:text (approval/panel {:outside-sandbox ["/bin/kotlin-lsp" "--stdio"] :cwd "/work" :language-server "Kotlin"}))]

@@ -30,7 +30,7 @@
         (fn [conn requests]
           (let [current (atom (session/open-session (assoc a :connection conn :commands true
                                                            :web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}
-                                                           :allow-search true :allowed-commands [["echo" "no"]]
+                                                           :allow ["WebSearch" "Bash(echo no)"] :deny ["Bash(rm *)"]
                                                            :model-override "alpha" :approve (constantly false))))
                 id (:id @current)]
             (try
@@ -46,7 +46,7 @@
               (is (= 1 (count @requests)))
               (is (= [id "beta" "high" (:workspace b)] ((juxt :id :model :effort :workspace) (session/info @current))))
               (is (thrown-with-msg? Exception #"in use" (history/open-session a id)))
-              (is (= [0 0 :ask] ((juxt :grants :extra-read-paths :web-search) (session/capabilities @current))))
+              (is (= [{:deny ["Bash(rm *)"]} 0 0] ((juxt :permission-rules :allowed-now :extra-read-paths) (session/capabilities @current))))
               (is (= "nil" (session/evaluate! @current "(resolve 'original)")))
               (is (= (:workspace b) (edn/read-string (session/evaluate! @current "(.getCanonicalPath (io/file \".\"))"))))
               ((:prompt! @current) "Finish.")

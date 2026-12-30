@@ -4,7 +4,8 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [parensail.session.attachment :as attachment])
+            [parensail.session.attachment :as attachment]
+            [parensail.ui.approval :as approval])
   (:import [clojure.lang ExceptionInfo]
            [java.io Writer]
            [java.nio ByteBuffer]
@@ -107,7 +108,8 @@
   ;; Without a running cell, such as during setup, there is nothing to show the
   ;; user, so the answer is no.
   (if-let [cell (current-cell @session)]
-    (let [request (if (:cell action)
+    (let [options (approval/options action)
+          request (if (:cell action)
                     cell
                     (-> cell
                         (assoc :title (title "Host request" (pr-str action)) :rawInput action)
@@ -115,10 +117,10 @@
           answer (ask! connection "session/request_permission"
                        {:sessionId (:id @session)
                         :toolCall (assoc request :status "pending")
-                        :options [{:optionId "allow-once" :name "Allow once" :kind "allow_once"}
-                                  {:optionId "reject-once" :name "Reject" :kind "reject_once"}]})
+                        :options (for [{id :key :keys [text answer]} options]
+                                   {:optionId id :name text :kind (case answer true "allow_once" false "reject_once" "allow_always")})})
           {:strs [outcome optionId]} (get answer "outcome")
-          allowed? (and (= "selected" outcome) (= "allow-once" optionId))]
+          allowed? (when (= "selected" outcome) (some #(when (= optionId (:key %)) (:answer %)) options))]
       (when (= "cancelled" outcome)
         (swap! session assoc-in [:turn :cancelled?] true)
         (throw (InterruptedException.)))
