@@ -14,7 +14,7 @@
                        items (sessions/labels items)))))
    :run (fn [{:keys [settings]} selector & [what]]
           (when-not (:save? settings) (throw (ex-info "Session history is disabled." {})))
-          (client/read-chat selector what))
+          (client/call! :read-chat selector what))
    :show (fn [{:keys [ui]} {:keys [id messages]}]
            (if (seq messages)
              (term/browse! ui (str "Chat " (subs id 0 8) " · local only")

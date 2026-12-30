@@ -88,7 +88,7 @@
   (reset! (:inspector ui) nil))
 
 (defn- change-directory! [{:keys [ui bench cells receipt]} path]
-  (if-let [workspace (client/move! path)]
+  (if-let [workspace (client/call! :move path)]
     (do (reset! receipt {})
         (reset! cells (history/recent-cells (:messages @client/current)))
         (reset! (:inspector ui) nil)
@@ -100,7 +100,7 @@
   (let [{:keys [id state settings]} @client/current
         fork? (= :fork selector)]
     (when (and selector (not (:save? settings))) (throw (ex-info "Session history is disabled." {})))
-    (let [matches (when (string? selector) (client/find-chat selector))
+    (let [matches (when (string? selector) (client/call! :find-chat selector))
           target (:id (first matches))]
       (cond
         (and fork? (not (or (:pending @state) (seq (:messages @state))))) (term/note! ui "Nothing to fork yet.")
@@ -109,7 +109,7 @@
                            (term/message! ui (sessions/listing (take 20 matches))))
         (= id target) (term/message! ui "Already in this session.")
         :else
-        (let [{:keys [from id]} (client/switch! (if fork? :fork target))
+        (let [{:keys [from id]} (client/call! :switch (if fork? :fork target))
               session @client/current]
           (screen/clear! (:screen ui))
           (load-session! app session)
@@ -259,7 +259,7 @@
   (let [active (volatile! nil)]
     (fn [prefix]
       (when-not (= prefix (:prefix @active))
-        (vreset! active {:prefix prefix :load (lazy-options #(client/directories prefix))}))
+        (vreset! active {:prefix prefix :load (lazy-options #(client/call! :directories prefix))}))
       ((:load @active)))))
 
 (defn suggestions [line]
@@ -280,7 +280,7 @@
                                 (when-let [window ((:window bench) id)] (str (ribbon/tokens window) " context"))))})))))
 
 (defn- refresh-files! [{:keys [files]}]
-  (reset! files (lazy-options client/candidates)))
+  (reset! files (lazy-options #(client/call! :candidates))))
 
 (defn- refresh-options!
   "One snapshot per editable line, never a directory read on redraw."
@@ -360,11 +360,11 @@
   [{:keys [direct? inline? mouse? colors draft attachments note again? touched? resume welcome message] :as options}]
   (let [terminal (term/virtual 80 24)
         bench (workbench/open {:session client/current :direct? direct? :refresh! #(changed!)
-                               :status #(client/git-status %) :catalog #(client/catalog)})
+                               :status #(client/call! :git-status %) :catalog #(client/call! :catalog)})
         ui (term/open terminal #(suggestions %) #(shortcut! %) (:view bench)
                       {:inline? inline? :mouse? mouse? :colors colors
                        :paint! #(client/tell! :frame %) :print! #(client/tell! :print %)
-                       :copy! #(client/copy! %) :repaint! #(client/tell! :repaint)
+                       :copy! #(client/call! :copy %) :repaint! #(client/tell! :repaint)
                        :defect! (fn [^Throwable e] (client/tell! :defect (str (.getSimpleName (class e)) ": " (ex-message e))))})
         new? (and welcome (not touched?) (empty? (:messages @client/current)))
         opened (assoc (interaction/begin ui options) :bench bench :direct? direct?

@@ -48,7 +48,7 @@
         set-to #((get-in chat ["effort" :run]) {:session {:state state} :bench {:efforts efforts}} %)]
     (is (= ["(effort :default)" "(effort :low)" "(effort :max)"]
            (closed (commands/completions chat "(effort " {:efforts #(efforts "m")}))))
-    (with-redefs [client/set-effort! #(swap! state assoc :effort %)]
+    (with-redefs [client/call! (fn [_ effort] (swap! state assoc :effort effort))]
       (is (= ["max" "default" "low"] (vec (repeatedly 3 #(set-to "cycle")))))
       (is (thrown-with-msg? Exception #"m accepts these effort levels: default, low, max" (set-to "xhigh")))
       (is (thrown-with-msg? Exception #"\(persist \"8h\" \"goal\"\)" (set-to "persistent")))

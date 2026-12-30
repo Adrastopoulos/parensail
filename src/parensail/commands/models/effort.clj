@@ -25,6 +25,6 @@
                (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use (persist \"8h\" \"goal\")." {})))
              (when (and known (not (some #{level} levels)))
                (throw (ex-info (str model " accepts these effort levels: " (str/join ", " levels) ".") {})))
-             (client/set-effort! (when-not (= level "default") level))
+             (client/call! :set-effort (when-not (= level "default") level))
              level)))
    :show (fn [{:keys [ui]} level] (term/note! ui (str "Effort: " level)))})
