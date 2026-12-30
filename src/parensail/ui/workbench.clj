@@ -62,7 +62,7 @@
                  (assoc @(:state repository) :scratch? (boolean (:scratch-origin settings))
                         :model model :effort effort :running-effort running-effort
                         :input (:input usage) :previous-input previous-input :window (capacity model)
-                        :running (:running @session)
+                        :running (:running @session) :goal (:goal @session)
                         :mode (:mode @policy) :direct? direct? :unsaved? (and (not direct?) (not store))
                         :interrupted? (and interrupted? (not running-effort))))))
      :workspace! #((:refresh! repository) (workspace))

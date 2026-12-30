@@ -365,6 +365,22 @@
             (is (str/starts-with? (str (:content continued)) "Continue the interrupted task."))
             (is (str/includes? (str (:content listed)) "running") "the crash does not stop background work")))))))
 
+(deftest a-goal-goes-on-by-itself-over-a-crash-until-its-check-agrees
+  (with-files
+    (fn [_ settings]
+      (with-app settings [(answer "I have a plan.")
+                          (cells "(goal/end :reached \"It is there.\")") (answer "Done, I think.")
+                          :crash
+                          (cells "(do (file/write \"done.txt\" \"x\") (goal/end :reached \"I wrote it.\"))") (answer "Now it is.")]
+        (fn [type! shows? all-requests]
+          (type! "(goal \"Write done.txt\" {:check \"test -f done.txt\"})")
+          (is (shows? "Goal reached"))
+          (is (.exists (io/file (:workspace settings) "done.txt")))
+          (let [turns (map #(str (:content (last (get-in % [:body :messages])))) (prompts @all-requests))]
+            (is (str/includes? (first turns) "Write done.txt"))
+            (is (str/includes? (nth turns 3) "does not agree"))
+            (is (= 6 (count turns)))))))))
+
 (deftest a-message-of-another-agent-is-answered-after-the-interface-crashes
   (with-files
     (fn [_ settings]
