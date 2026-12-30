@@ -580,13 +580,12 @@
 
 (defn- start-interface!
   "Runs for each new image, before anything else uses it."
-  [{:keys [peer glass draft labels interface image notes started offered touched said]} server link]
+  [{:keys [peer glass draft labels interface image started offered touched said]} server link]
   (locking peer (reset! peer {:link link}))
   (reset! offered nil)
   (push! server)
-  (let [[note] (reset-vals! notes nil)
-        ;; The screen of the interface before this one had these notes, which no chat saves.
-        told (swap! said #(cond-> % note (conj note)))
+  (let [;; The screen of the interface before this one had these notes, which no chat saves.
+        told @said
         [again?] (reset-vals! started true)
         colors (glass/colors glass)]
     (link/call! link :start (assoc interface :inline? (:inline? glass) :colors colors :draft @draft :attachments @labels
@@ -611,7 +610,7 @@
 
 (defn- wiring
   "What the live image can call and tell. self is an atom with the server."
-  [self {:keys [glass notes finished] :as base}]
+  [self {:keys [glass finished] :as base}]
   {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :change-rule
                              :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                              :memories :forget-memory :logins :login :logout :setup :use-service
@@ -623,10 +622,7 @@
    :hold! (fn [on?] (hold! @self on?))
    :on-start (fn [] (glass/starting! (:glass base)))
    :on-stage (fn [text] (glass/stage! (:glass base) text))
-   :on-note (fn [note] (reset! notes note))
-   :show-note! (fn []
-                 (when-let [note (first (reset-vals! notes nil))]
-                   (event! base {:type :notice :text note})))
+   :on-note (fn [note] (event! base {:type :notice :text note}))
    :on-change (fn [status]
                 (reset! (:confirmed base) #{})
                 (reset! (:offered base) nil)
@@ -684,10 +680,9 @@
                               (reset! tries continue-limit)
                               (image/recover! (:image @server) choice))})
         finished (promise)
-        notes (atom nil)
         base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "") :early (atom {:text "" :opened? false}) :touched (atom false) :said (atom [])
               :staged (atom {}) :labels (atom {})
-              :finished finished :notes notes :started (atom false) :offered (atom nil)
+              :finished finished :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:direct? :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}
         live (image/open settings (wiring server base))
         app (assoc base :image live)

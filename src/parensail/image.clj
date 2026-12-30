@@ -412,7 +412,7 @@
 (defn- set-aside!
   "Goes on with the release, because the changes do not work. The person can bring them
   back."
-  [{:keys [state start! on-note show-note! on-fatal] :as image} reason]
+  [{:keys [state start! on-note on-fatal] :as image} reason]
   (locking state
     (let [{:keys [entries closed? running]} @state]
       (when-not closed?
@@ -421,11 +421,9 @@
         (when on-note (on-note (str "Running the release, because the live changes do not work: " reason
                                     "\n(live :undo) brings them back.")))
         (changed! image)
-        (if (and running (not (link/closed? (:link running))))
-          (when show-note! (show-note!))
-          (when start!
-            (try (running! image)
-                 (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e))))))))))
+        (when (and start! (or (nil? running) (link/closed? (:link running))))
+          (try (running! image)
+               (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e)))))))))
 
 (defn- rests?
   "Whether another process can take over from the running one without a loss."
@@ -498,8 +496,8 @@
   nil)
 
 (defn- drop-unproven!
-  "Returns to the definitions of the last complete turn. Returns a note, or nil
-  if the running image had no newer change."
+  "Returns to the definitions of the last complete turn, and says so. Returns that note, or
+  nil if the running image had no newer change."
   [{:keys [state on-note] :as image} reason]
   (let [{:keys [entries proven evaluated? joining]} @state]
     (when (and (not joining) (or evaluated? (not= entries proven)))
@@ -527,9 +525,10 @@
             crashes (count (filter #(< (- now %) crash-window-nanos) falls))]
         (stop-image! image)
         (let [note (or (drop-unproven! image reason)
-                       (str "Parensail's live code restarted: " reason))]
+                       (let [note (str "Parensail's live code restarted: " reason)]
+                         (when on-note (on-note note))
+                         note))]
           (swap! state assoc :note note)
-          (when on-note (on-note note))
           (when start!
             (let [{:keys [joining entries]} @state]
               (cond
@@ -584,12 +583,11 @@
 (defn- roll-back!
   "Restores the last proven definitions in a new process, because a thread of
   the broken change could still run in this one."
-  [{:keys [state on-note] :as image} reason]
+  [{:keys [state] :as image} reason]
   (completely
    #(locking state
       (let [{:keys [entries]} @state]
         (when-let [note (drop-unproven! image reason)]
-          (when on-note (on-note note))
           (switch-to! image entries (:entries @state) true)
           note)))))
 
@@ -809,7 +807,7 @@
        (deliver
         (merge
          (select-keys image [:storage :active :natives :state])
-         (select-keys interface [:start! :hold! :on-start :on-stage :on-note :show-note! :on-change :on-fatal :confirm-continue!])
+         (select-keys interface [:start! :hold! :on-start :on-stage :on-note :on-change :on-fatal :confirm-continue!])
          {:options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
                                                   :compact :compact :checkpoint :checkpoint}]
@@ -819,9 +817,7 @@
                                         [op (fn [change] (when-let [receive! (get @active op)] (receive! change)))]))
                     :tells (assoc tells :defect
                                   (fn [text]
-                                    (Thread/startVirtualThread
-                                     #(when (roll-back! @self (str text))
-                                        (when-let [show! (:show-note! @self)] (show!))))
+                                    (Thread/startVirtualThread #(roll-back! @self (str text)))
                                     nil))}})))))
 
 (defn- divide
@@ -834,8 +830,7 @@
 (defn open
   "Prepares an image. Its process starts with the first use, or with start!.
   An interactive client adds the :calls and :tells of its interface. :start! gets
-  the link of each new process. :on-note receives text for the next one to show,
-  and nil when the user has seen it. :show-note! shows it in the running one.
+  the link of each new process. :on-note receives text for the person.
   :hold! gets true when keys must wait for the next process, and false when not.
   :on-start is called when a process begins to start, and :on-stage gets the stages of
   that. :on-change receives the status after a change, :on-fatal a reason to give up."
