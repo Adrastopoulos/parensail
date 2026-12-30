@@ -13,10 +13,11 @@
 (defn tracker [] (atom {:files (sorted-map) :used 0}))
 
 (defn- check-path [path]
-  ;; Paths are keys only. Never resolve even a symlink against the workspace.
+  ;; A review key for an added directory can start with ../. It is never opened as a path.
   (when-not (and (string? path) (<= (count path) 4096) (not (str/blank? path))
                  (not (re-find #"[\p{Cntrl}]" path))
-                 (not-any? #{"" "." ".."} (str/split path #"/" -1)))
+                 (let [parts (drop-while #{".."} (str/split path #"/" -1))]
+                   (and (seq parts) (not-any? #{"" "." ".."} parts))))
     (throw (ex-info "Expected a relative file path." {}))))
 
 (defn- snapshot [^String text room]
