@@ -431,7 +431,6 @@
   (locking roster
     (let [entry (change! env id assoc :collected? true)]
       (jobs/untell! background id)
-      (jobs/heard! background id)
       (outcome entry))))
 
 (defn- await! [{:keys [roster event!] :as env} ids]
