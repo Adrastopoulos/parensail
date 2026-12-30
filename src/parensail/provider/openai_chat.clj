@@ -28,10 +28,12 @@
       (= "tool" (:role message)) (recur (conj placed message) waiting more)
       :else (recur (conj (into placed waiting) message) [] more))))
 
-(defn- body [{:keys [model effort tool]} messages]
+(defn- body [{:keys [model effort tool output-limit]} messages]
   (cond-> {:model model :stream true :messages (after-results messages)
            :tools [{:type "function" :function tool}]}
-    effort (assoc :reasoning_effort effort)))
+    effort (assoc :reasoning_effort effort)
+    ;; OpenAI has a newer name, but other servers know only this one.
+    output-limit (assoc :max_tokens output-limit)))
 
 (defn- call-parts [event]
   (for [{:keys [index function]} (:tool_calls (:delta (first (:choices event))))]

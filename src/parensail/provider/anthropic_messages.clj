@@ -33,13 +33,13 @@
                              :input (tool-input (:arguments function))}))
                      tool_calls)}]))
 
-(defn- body [{:keys [model effort tool long-cache?]} messages]
+(defn- body [{:keys [model effort tool long-cache? output-limit]} messages]
   (let [{system true turns false} (group-by #(= "system" (:role %))
                                             (filter (comp seq :content) messages))]
     (cond-> {:model model
              :stream true
              ;; This field is required. Every current Claude model allows 64,000.
-             :max_tokens 64000
+             :max_tokens (or output-limit 64000)
              ;; The endpoint caches a prompt only on request.
              :cache_control (cond-> {:type "ephemeral"} long-cache? (assoc :ttl "1h"))
              ;; Else the endpoint keeps the code of a call back until it is complete.

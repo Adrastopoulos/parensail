@@ -33,11 +33,12 @@
               :content (str "The task deadline is " (.format utc deadline) ". This replaces the previous task deadline.")}]
             after)))
 
-(defn- body [{:keys [model effort deadline tool]} items]
+(defn- body [{:keys [model effort deadline tool output-limit]} items]
   ;; With store false, reasoning items hold their encrypted content, and the
   ;; next request sends them back.
   (cond-> {:model model :stream true :store false :input items
            :tools [(assoc tool :type "function" :strict true)]}
+    output-limit (assoc :max_output_tokens output-limit)
     ;; Persistent reasoning. The API refuses an effort beside it, and requires its clock.
     deadline (-> (update :tools conj {:type "clock"})
                  (assoc :include ["reasoning.encrypted_content"]
