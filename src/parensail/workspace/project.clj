@@ -112,10 +112,13 @@
                               "--no-color" "--no-heading" "--no-break" "--column" "-I" "-H" "-n" "-z" "-F"
                               "-e" text "--" path] (fn [in] (search/read-matches in text)))
          result (run "--untracked")
-         {:keys [exit stdout out]} (if (no-repository? result) (run "--no-index") result)]
+         {:keys [exit stdout out err cut?]} (if (no-repository? result) (run "--no-index") result)]
      (when-not (and (#{0 1} exit) stdout (str/blank? out))
        (throw (ex-info (or (not-empty (str/trim out)) "Search did not finish.") {})))
-     stdout)))
+     ;; Git skips what it cannot read and still exits with 0 or 1. Its other
+     ;; warnings, such as one about .gitattributes, do not mean a skipped file.
+     (cond-> stdout
+       (or cut? (re-find #"(?m)^(error: |warning: could not open directory )" (str err))) (assoc :truncated? true)))))
 
 (defn diff [workspace path]
   (let [paths (if path [path] [])
