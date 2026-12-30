@@ -35,6 +35,23 @@ release first 'echo one'
 install first
 expect one 'the first installation' 1
 
+# The newest version is here, so only its link comes back. Without the archives, a
+# second download would fail.
+rm "$home/.local/bin/parensail" "$work"/first/*.tar.gz
+install first
+expect one 'an installation without its link' 1
+
+# Another program with this name stays, as a file and as a link.
+echo other > "$work/other"
+for put in cp 'ln -s'; do
+    rm "$home/.local/bin/parensail"
+    $put "$work/other" "$home/.local/bin/parensail"
+    if install first > "$work/log" 2>&1; then echo 'Accepted another program as the command.' >&2; exit 1; fi
+    if [ "$(cat "$home/.local/bin/parensail")" != other ]; then echo 'Another program was replaced.' >&2; exit 1; fi
+done
+rm "$home/.local/bin/parensail"
+install first
+
 release changed 'echo changed'
 for file in "$work"/changed/*.tar.gz; do printf x >> "$file"; done
 refuse changed 'an archive with a wrong checksum'
