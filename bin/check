@@ -1,0 +1,13 @@
+#!/bin/sh
+# What a commit needs: bin/check [NAMESPACE ...]. Formats the code, looks for warnings and
+# runs the tests of these namespaces, or all tests. Ends at the first problem.
+set -eu
+
+cd "$(dirname "$0")/.."
+clojure-lsp format
+# Its remarks below a warning are no problem, but it prints them too.
+if ! found=$(clojure-lsp diagnostics --raw --diagnostics-level warning); then
+    echo "$found" | grep -v ': info: '
+    exit 1
+fi
+bin/test "$@"
