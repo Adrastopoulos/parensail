@@ -706,21 +706,21 @@
     (prompt! session background-news)))
 
 (defn receive!
-  "Runs on the regular turn lane. Works on one message of another agent, whose
+  "Runs on the regular turn lane. Works on the next message of another agent, whose
   sender gets the final answer. fallen? tells whether the interface that started
   this has crashed. Then the person did not stop anything, and another turn goes on."
-  [{:keys [settings event! state] :as session} id fallen?]
+  [{:keys [settings event! state] :as session} fallen?]
   (when-let [post (:post settings)]
-    (when-let [{:keys [caller messages] :as task} (a2a/claim! post id)]
+    (when-let [{:keys [id caller text] :as message} (a2a/claim! post)]
       (event! {:type :notice :text (str "Message from " (if (parse-uuid caller) (str "chat " (subs caller 0 8)) caller)
-                                        " · " (clipped (:text (peek messages))))})
+                                        " · " (clipped text))})
       (try
-        (prompt! session (a2a/notification task))
-        (a2a/finish-turn! post id :completed (:content (peek (:messages @state))))
+        (prompt! session (a2a/notification message))
+        (a2a/end! post id :completed (:content (peek (:messages @state))))
         (catch Throwable e
           (if (fallen?)
-            (do (a2a/give-back! post id) (event! {:type :peer-message :id id}))
-            (a2a/finish-turn! post id :failed "The turn ended without an answer."))
+            (do (a2a/give-back! post id) (event! {:type :peer-message}))
+            (a2a/end! post id :failed "The turn ended without an answer."))
           (throw e))))))
 
 (def ^:private worker-functions

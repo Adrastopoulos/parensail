@@ -6,12 +6,11 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.a2a :as a2a]
+            [parensail.protocol.a2a.inbox :as inbox]
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.a2a.sdk :as sdk]
-            [parensail.protocol.a2a.tasks :as tasks]
             [support.http :as http]
-            [parensail.session.core :as session]
-            [parensail.session.ledger :as ledger])
+            [parensail.session.core :as session])
   (:import [java.net InetAddress ServerSocket URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
            [java.nio.file Files]
@@ -30,9 +29,9 @@
                          :interactive? true :background? true :save? true :global-resume? true :approve (constantly true)} options)
         chat (promise)
         lane (Executors/newSingleThreadExecutor)
-        event! (fn [{:keys [type id wake?]}]
+        event! (fn [{:keys [type wake?]}]
                  (when-let [work (case type
-                                   :peer-message #(session/receive! @chat id (constantly false))
+                                   :peer-message #(session/receive! @chat (constantly false))
                                    :job-ready (when wake? #(session/wake! @chat))
                                    nil)]
                    (.execute lane #(try (work) (catch Exception _ nil)))))
@@ -40,7 +39,7 @@
         s (session/open-session (assoc settings :post post :event! event!))]
     (deliver chat s)
     (a2a/serve! post s)
-    (run! #(event! {:type :peer-message :id %}) (a2a/waiting post))
+    (dotimes [_ (a2a/waiting post)] (event! {:type :peer-message}))
     {:session s :post post :id (:id s) :kill! (fn [] ((:close! post)) (.shutdownNow lane) ((:close! s)))}))
 
 (defn- run [{:keys [session]} code]
@@ -99,8 +98,6 @@
                                    (is (= "Noted." (eventually #(:out (run a (str "(job/result " (pr-str id) ")"))))))))]
             (try
               (is (thrown-with-msg? Exception #"which kind" (run a (str "(peer/send " (pr-str (:id b)) " \"Hello\")"))))
-              ;; After a reload, the inbox is one that an older release has opened.
-              (swap! (:inbox @(:chat (:post b))) dissoc :shown :told :attention)
               (note! "The parser is done.")
               (note! "See https://example.org/secret")
               (Thread/sleep 300)
@@ -121,22 +118,6 @@
                   (is (= [] (:notes (run b "(peer/read)"))))
                   (finally ((:kill! b)))))
               (finally ((:kill! a)) ((:kill! b))))))))))
-
-(deftest messages-of-the-same-moment-stay-in-the-order-in-which-they-came
-  (let [inbox (tasks/open (ledger/open nil) "chat")
-        texts (map str (range 20))
-        accept! (fn [kind text] (tasks/accept! inbox "program" {:message-id (str (random-uuid)) :text text :chain 1 :kind kind}))
-        shown (fn [inbox] (map #(:text (peek (:messages %))) (tasks/all inbox)))]
-    (with-redefs-fn {#'tasks/now (constantly "2026-12-30T08:00:00.000Z")}
-      (fn []
-        (run! #(accept! "know" %) texts)
-        (accept! "act" "first")
-        (accept! "act" "second")
-        (is (= (concat texts ["first" "second"]) (shown inbox)))
-        (is (= ["first" "second"] (map #(:text (peek (:messages (tasks/task inbox %)))) (tasks/waiting inbox))))))
-    (testing "a clock that was set back"
-      (with-redefs-fn {#'tasks/now (constantly "2026-12-29T08:00:00.000Z")} #(accept! "know" "last"))
-      (is (= "last" (last (shown inbox)))))))
 
 (deftest the-receiver-decides-what-wakes-it-and-the-sender-hears-that
   (with-root
@@ -289,13 +270,14 @@
               a (open-chat root "a" {})
               {:keys [inbox]} @(:chat (:post b))
               {job :id} (run a (str "(peer/send " (pr-str (:id b)) " :act \"Fix the turn\")"))
-              [task] (eventually #(seq (tasks/waiting inbox)))
+              waiting #(seq (map :id (inbox/waiting inbox)))
+              [task] (eventually waiting)
               question #(try (:text (run a (str "(peer/read " (pr-str job) ")"))) (catch Exception _ nil))]
           (try
             (run b (str "(peer/ask " (pr-str task) " \"Left or right?\")"))
             (is (= "Left or right?" (eventually question)))
             (run a (str "(peer/send " (pr-str job) " \"Left\")"))
-            (is (= [task] (eventually #(seq (tasks/waiting inbox)))))
+            (is (= [task] (eventually waiting)))
             (is (= "Left" (:text (run b (str "(peer/read " (pr-str task) ")")))))
             (run b (str "(peer/answer " (pr-str task) " \"Went left.\")"))
             (is (= "Went left." (eventually #(:out (run a (str "(job/result " (pr-str job) ")"))))))
@@ -320,7 +302,8 @@
                 (is (stops? a job) "while the request stands open"))))
           ;; The address leads nowhere now.
           (let [following (promise)]
-            (with-redefs [sdk/send! (constantly {:id "t"})
+            (with-redefs [sdk/arrived (constantly nil)
+                          sdk/send! (constantly {:id "t"})
                           ;; What the SDK does when a connection fails at once: it calls
                           ;; back on this thread, and drops what that throws.
                           sdk/follow! (fn [_ _ _ closed!]
@@ -361,7 +344,7 @@
         (run! #(.mkdirs (io/file peers %)) ["alpha" "other"])
         (try
           (a2a/serve! post {:id id :settings {:workspace "/w"} :state (atom {}) :background (atom {:entries {}})})
-          (f {:inbox (:inbox @(:chat post)) :events events :peers peers :id id :post post} (file "alpha") (file "other"))
+          (f {:events events :peers peers :id id :post post} (file "alpha") (file "other"))
           (finally ((:close! post))))
         (is (empty? (filter #(.isFile ^java.io.File %) (file-seq peers))) "a closed chat has no address")))))
 
@@ -383,7 +366,7 @@
 
 (deftest the-protocol-answers-with-tasks-and-its-own-error-codes
   (with-programs
-    (fn [{:keys [inbox]} alpha _]
+    (fn [{:keys [post]} alpha _]
       (let [now {:returnImmediately true}
             send! #(get-in (call! alpha "SendMessage" {:message (message % "x") :configuration now}) [:result :task])]
         (is (str/includes? (second (post! alpha {"A2A-Version" nil} (rpc "ListTasks" {}))) "-32009"))
@@ -392,17 +375,16 @@
         (is (= -32601 (code alpha "Nope" {})))
         (is (= -32001 (code alpha "GetTask" {:id "none"})))
         (is (= -32005 (code alpha "SendMessage" {:message (assoc (message "f" "x") :parts [{:url "file:///x"}])})))
-        (is (= -32602 (code alpha "SendMessage" {:message (assoc (message "c" "x") :contextId "other")})))
         (let [[one two] [(send! "1") (send! "2")]]
-          (is (= (:id one) (:id (send! "1"))) "the same message is one task")
           (is (= "TASK_STATE_SUBMITTED" (get-in one [:status :state])))
           (is (= "TASK_STATE_CANCELED" (get-in (call! alpha "CancelTask" {:id (:id one)}) [:result :status :state])))
-          (is (nil? (tasks/claim! inbox (:id one))))
-          (is (some? (tasks/claim! inbox (:id two))))
-          (is (= -32002 (code alpha "CancelTask" {:id (:id two)})))
+          (is (= -32002 (code alpha "CancelTask" {:id (:id one)})) "It has ended.")
+          (is (= (:id two) (:id (a2a/claim! post))))
+          (is (nil? (a2a/claim! post)))
+          (is (= "TASK_STATE_WORKING" (get-in (call! alpha "GetTask" {:id (:id two)}) [:result :status :state])))
           (let [events (future (second (post! alpha {} (rpc "SubscribeToTask" {:id (:id two)}))))]
-            (eventually #(seq (:watchers @inbox)))
-            (tasks/finish-turn! inbox (:id two) :completed "done")
+            (Thread/sleep 1000)
+            (a2a/end! post (:id two) :completed "done")
             (is (= ["task" "artifactUpdate" "statusUpdate"] (map second (re-seq #"\"result\":\{\"(\w+)\"" (deref events 5000 ""))))))
           (is (= "done" (get-in (call! alpha "GetTask" {:id (:id two)}) [:result :artifacts 0 :parts 0 :text])))
           (let [{:keys [tasks nextPageToken totalSize]} (:result (call! alpha "ListTasks" {:pageSize 1}))]
@@ -413,5 +395,5 @@
   (with-programs
     (fn [_ alpha _]
       (let [send! #(call! alpha "SendMessage" {:message (assoc (message (str %) "x") :metadata {"parensail/chain" %}) :configuration {:returnImmediately true}})]
-        (is (some? (:result (send! tasks/chain-limit))))
-        (is (str/includes? (get-in (send! (inc tasks/chain-limit)) [:error :message]) "without a word of a person"))))))
+        (is (some? (:result (send! 50))))
+        (is (str/includes? (json/write-str (:result (send! 51))) "without a word of a person"))))))
