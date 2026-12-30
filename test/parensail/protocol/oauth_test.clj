@@ -282,7 +282,7 @@
   (with-server {}
     (fn [{:keys [state open]}]
       (with-open [session (open :approve nil)]
-        (let [operations (#'core/operations {:current (atom {:clients session}) :settings {} :peer (atom nil)
+        (let [operations (#'core/operations {:current (atom {:clients session :policy (atom {:mode :workspace})}) :settings {} :peer (atom nil)
                                              :image nil :glass nil :confirmed (atom #{}) :windows (atom {})})
               registry (commands/registry builtins/all false)
               run (fn [name & args] (commands/run! {:registry registry} name args))]
