@@ -137,6 +137,18 @@
             (is (lost? [(.exitValue process) (slurp (.getErrorStream process))])))
           (finally (.destroyForcibly process)))))))
 
+(deftest a-pipe-preserves-definitions-and-only-exits-between-cells
+  (with-directory!
+    (fn [root]
+      (let [forms (str "(defn add-one [n]\n  (inc n))\n"
+                       "(add-one 41)\n"
+                       "(count \"a\n\n(exit)\nb\")\n"
+                       "(exit)\n(spit \"after\" \"unexpected\")\n")
+            out (with-in-str forms
+                  (with-out-str (script/run! {:workspace (str root) :direct? true} nil)))]
+        (is (= ["42" "11"] (rest (str/split-lines out))))
+        (is (not (.exists (io/file root "after"))))))))
+
 (deftest a-command-fails-when-its-output-cannot-be-written
   (doseq [args [["--version"] ["acp" "--help"]]]
     (let [[exit out err] (apply run args)]
