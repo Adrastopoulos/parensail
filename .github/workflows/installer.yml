@@ -1,16 +1,20 @@
 name: Public installer
-# Runs the line of parensail.org on fresh machines after a release.
+# Test the public install command for the latest release and the tagged downloads for older ones.
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to install. Leave blank for the latest release.
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   install:
-    name: Install from parensail.org (${{ matrix.system }})
+    name: Install and start Parensail (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
@@ -18,8 +22,22 @@ jobs:
     runs-on: ${{ matrix.system }}
     timeout-minutes: 10
     steps:
+      - name: Select the release and its installation test
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          tag=${REQUESTED:-$latest}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a release tag such as v0.8.0.' >&2; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" != "$latest" ]; then
+            echo "source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
           persist-credentials: false
       - name: Take Java, Clojure and Git away from this machine
         run: |
@@ -34,4 +52,6 @@ jobs:
             sudo rm -f /usr/bin/java /usr/bin/javac
           fi
       - name: Install and use it as a new person
-        run: sh test/install/new-person.sh
+        env:
+          SOURCE: ${{ steps.release.outputs.source }}
+        run: sh test/install/new-person.sh ${SOURCE:+"$SOURCE"}
