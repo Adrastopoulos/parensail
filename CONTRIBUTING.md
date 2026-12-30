@@ -16,7 +16,7 @@ Run it again after a change of `src/parensail/platform/linux/apparmor`.
 
 ## Checks
 
-Run these before you commit:
+Run these before you commit. `bin/check [NAMESPACE ...]` does the first three or four in one step:
 
 | Check | Command |
 |---|---|
