@@ -751,7 +751,7 @@
              :network (str "REPL code and sh are offline." (when (contains? operations "host/run") " host/run has the network."))
              :host-actions (cond
                              read-only? "Disabled."
-                             (= mode :full) "No approval except for sign-ins and sensitive pushes. Personal command policy still applies."
+                             (= mode :full) "No approval, except to sign in. Personal command policy still applies."
                              (permissions/unattended? policy) "Blocked without a grant. The user is not asked."
                              (= mode :ask) "The user confirms each cell, and each host action without a grant."
                              :else "The user confirms each host action without a grant.")
@@ -975,10 +975,7 @@
                             (when command-policy
                               (cond
                                 (:outside-sandbox action) (policy/command! command-policy (:cwd action) (:outside-sandbox action))
-                                (:add-dir action) (policy/check! command-policy {:write (:add-dir action)})
-                                (:push action) (policy/command! command-policy (:workspace settings)
-                                                                (cond-> ["git" "push" (:remote action) (:push action)]
-                                                                  (:rewrite? action) (conj "--force-with-lease"))))))
+                                (:add-dir action) (policy/check! command-policy {:write (:add-dir action)}))))
             broker (assoc settings :meter meter :event! cell-event! :clients clients :paths paths :dirs dirs :web-results sources
                           :background background :wakes? wakes? :wake? #(some? (:running-effort @state))
                           :open-log! (fn [] (let [log (output/open (jobs/new-id))]

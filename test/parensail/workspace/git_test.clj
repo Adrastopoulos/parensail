@@ -41,13 +41,16 @@
     (try (f (repository! root))
          (finally (run! io/delete-file (reverse (file-seq root)))))))
 
-(defn- with-session [repo answer f]
-  (let [asked (atom [])
-        s (session/open-session {:workspace (str repo) :commands true :interactive? true :event! identity
-                                 :approve (fn [action] (swap! asked conj action) answer)})
-        cell #(try (session/evaluate! s %) (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-    (try (f cell asked)
-         (finally ((:close! s))))))
+(defn- with-session
+  ([repo answer f] (with-session repo answer {} f))
+  ([repo answer settings f]
+   (let [asked (atom [])
+         s (session/open-session (merge {:workspace (str repo) :commands true :interactive? true :event! identity
+                                         :approve (fn [action] (swap! asked conj action) answer)}
+                                        settings))
+         cell #(try (session/evaluate! s %) (catch clojure.lang.ExceptionInfo e (ex-message e)))]
+     (try (f cell asked)
+          (finally ((:close! s)))))))
 
 (defn- shell [line] (format "(let [{:keys [exit out err]} (sh %s)] (print exit out err))" (pr-str line)))
 
@@ -130,53 +133,44 @@
         (is (= "G Next" (git! linked "log" "-1" "--format=%G? %s")))
         (is (= "First change" (git! repo "log" "-1" "--format=%s")))))))
 
-(deftest only-new-commits-on-a-task-branch-are-pushed-without-consent
-  (with-repository
-    (fn [repo]
-      (let [server #(git! (io/file (.getParentFile (io/file repo)) "server") "log" "-1" "--format=%s" %)]
-        (with-session repo false
-          (fn [cell asked]
-            (cell (shell (str "git switch -q -c topic && " commit)))
-            (is (str/includes? (cell "(git/push)") ":pushed true"))
-            (is (= "Next" (server "topic")))
-            (is (empty? @asked))
-            (testing "a rewritten branch"
-              (cell (shell "git commit -q --amend -m Amended"))
-              (is (str/includes? (cell "(git/push)") "commits that this branch does not"))
-              (is (str/includes? (cell "(git/push {:force true})") "declined"))
-              (is (= [true false] ((juxt :rewrite? :routine?) (peek @asked)))))
-            (testing "the default branch, also when local refs claim another default"
-              (cell (shell "git switch -q main && git merge -q --ff-only topic && git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/topic"))
-              (is (str/includes? (cell "(git/push)") "declined"))
-              (is (= "main" (:push (peek @asked))))
-              (is (str/includes? (:changes (peek @asked)) "Amended")))
-            (is (= ["Next" "First change"] [(server "topic") (server "main")]))))
-        (with-session repo true
-          (fn [cell _]
-            (cell (shell "git switch -q topic"))
-            (is (str/includes? (cell "(git/push {:force true})") ":pushed true"))
-            (is (= "Amended" (server "topic")))))))))
-
-(deftest a-push-runs-its-hook-in-the-sandbox-and-stops-when-it-fails
+(deftest a-push-is-an-ordinary-command-outside-the-sandbox
   (with-repository
     (fn [repo]
       (let [root (.getParentFile (io/file repo))
-            hook (io/file repo ".git" "hooks" "pre-push")
-            outside (io/file root "outside")]
-        (spit hook (str "#!/bin/sh\nread local sha remote old; echo \"$1 $remote\"; echo x > " outside " || exit 3\n"))
-        (.setExecutable hook true)
-        (with-session repo :session
+            server #(git! (io/file root "server") "log" "-1" "--format=%s" "main")
+            commit! (fn [text & options]
+                      (spit (io/file repo "file") (str text "\n") :append true)
+                      (apply git! repo "commit" "-q" "-a" "-m" text options))
+            pushed? #(str/includes? % ":exit 0")]
+        (commit! "Two")
+        (with-session repo false
           (fn [cell asked]
-            (cell (shell (str "git switch -q -c topic && " commit)))
-            (let [result (cell "(git/push)")]
-              (is (str/includes? result "origin refs/heads/topic"))
-              (is (str/includes? result "Not pushed")))
-            (is (not (.exists outside)))
-            (is (str/includes? (cell "(git/push {:host-hook true})") ":pushed true"))
-            (is (.exists outside))
-            (cell (shell commit))
-            (is (str/includes? (cell "(git/push {:host-hook true})") ":pushed true"))
-            (is (= ["pre-push"] (map :hook @asked)))))))))
+            (is (str/includes? (cell "(git/push)") "declined"))
+            (is (= [["git" "push" "origin" "main"]] (map :outside-sandbox @asked)))))
+        (with-session repo :wide
+          (fn [cell asked]
+            (is (pushed? (cell "(git/push)")))
+            (commit! "Three")
+            (is (pushed? (cell "(git/push)")))
+            (is (= ["Three" 1] [(server) (count @asked)]))))
+        (testing "nobody can answer"
+          (commit! "Four")
+          (with-session repo false {:auto true} (fn [cell _] (is (str/includes? (cell "(git/push)") "unattended")))))
+        (testing "full access, where nothing about a push asks"
+          (with-session repo false {:full true}
+            (fn [cell asked]
+              (is (pushed? (cell "(git/push)")))
+              (commit! "Five" "--amend")
+              (is (not (pushed? (cell "(git/push)"))))
+              (is (= "Four" (server)))
+              (is (pushed? (cell "(git/push {:force true})")))
+              (is (= "Five" (server)))
+              (testing "a commit of somebody else that nobody has fetched"
+                (git! (io/file root "server") "update-ref" "refs/heads/main" "main~1")
+                (commit! "Six" "--amend")
+                (is (not (pushed? (cell "(git/push {:force true})"))))
+                (is (= "Three" (server))))
+              (is (empty? @asked)))))))))
 
 (deftest git-on-the-host-does-not-use-configuration-that-the-agent-can-write
   (with-repository
@@ -189,7 +183,6 @@
         (git! repo "config" "include.path" "../shared.gitconfig")
         (with-session repo true
           (fn [cell _]
-            (is (str/includes? (cell "(git/push)") "which the agent can change"))
             (is (str/includes? (cell "(git/fetch)") "which the agent can change"))))
         (spit (io/file repo "evil") (str "#!/bin/sh\ntouch " ran "\n"))
         (.setExecutable (io/file repo "evil") true)
@@ -200,7 +193,7 @@
           (fn [cell _]
             (is (str/includes? (cell (shell commit)) "The sandbox does not sign"))
             (is (not (str/includes? (cell (shell "cat \"$(git config core.excludesFile)\"")) "hidden words")))
-            (is (str/includes? (cell "(git/push)") "which the agent can change"))))
+            (is (str/includes? (cell "(git/fetch)") "which the agent can change"))))
         (is (not (.exists ran)))))))
 
 (deftest a-workspace-that-looks-like-a-bare-repository-gives-the-host-no-commands
@@ -218,25 +211,3 @@
       (with-session work true (fn [cell _] (is (str/starts-with? (cell (shell "echo ok")) "0 ok"))))
       (is (not (.exists ran)))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
-
-(deftest a-push-goes-to-the-checked-commit-and-names-the-real-destination
-  (with-repository
-    (fn [repo]
-      (let [root (.getParentFile (io/file repo))
-            hook (io/file repo ".git" "hooks" "pre-push")
-            server #(git! (io/file root "server") "log" "-1" "--format=%s" %)]
-        ;; The hook runs in the sandbox after the check, and moves the branch.
-        (spit hook "#!/bin/sh\ngit update-ref refs/heads/topic refs/heads/other\n")
-        (.setExecutable hook true)
-        (with-session repo false
-          (fn [cell asked]
-            (cell (shell (str "git switch -q -c other && echo o > o && git add o && git commit -q -m Other && git switch -q -c topic main && " commit)))
-            (is (str/includes? (cell "(git/push {:branch \"topic\"})") ":pushed true"))
-            (is (= "Next" (server "topic")))
-            (doseq [branch ["--all" "topic:main" "@{-1}" "refs/heads/topic" "../main" "+topic" ""]]
-              (is (not (str/includes? (cell (format "(git/push {:branch %s})" (pr-str branch))) ":pushed true")) branch))
-            (git! repo "config" "remote.origin.pushurl" (str (io/file root "elsewhere")))
-            (cell (shell "git switch -q main && git merge -q --ff-only other"))
-            (cell "(git/push)")
-            (is (str/ends-with? (:url (peek @asked)) "elsewhere"))
-            (is (= "First change" (server "main")))))))))

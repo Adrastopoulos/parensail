@@ -12,9 +12,9 @@ Code of the agent runs in a sandbox. It can write in the workspace and has no ne
 | `--auto` | runs | blocked, unless you allowed it |
 | `--full` | runs | runs with the rights of your account |
 
-`--full` is not a sandbox. Sign-ins and sensitive pushes still ask.
+`--full` is not a sandbox. It asks only to sign in.
 
-Commits, branches, and pushes of new commits to a task branch need no approval.
+Commits and branches need no approval. A push is a command outside the sandbox like any other.
 
 `(permissions)` in a chat shows and changes the mode and your approvals. `(permissions :keep)` saves the approvals for this project.
 
