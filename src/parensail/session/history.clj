@@ -71,11 +71,13 @@
       (throw (ex-info (str "Session storage must be a directory, not a link: " dir) {})))
     dir))
 
-(defn- stores [settings]
+(defn- stores
+  "Returns the store of each workspace below root."
+  [^File root]
   (filter (fn [^File file]
             (and (re-matches #"[0-9a-f]{64}" (.getName file))
                  (Files/isDirectory (.toPath file) no-follow)))
-          (.listFiles (root settings))))
+          (.listFiles root)))
 
 (defn- private! [^File file mode create]
   (let [permissions (PosixFilePermissions/fromString mode)
@@ -346,16 +348,17 @@
 (defn- global-metadata
   "Returns a function of a session file and its state. It adds the directory of
   the last save as :workspace. That is text for a person, never a path to open.
-  Older saves have none, but the store of this workspace has a known directory."
+  Older saves have none, but the store of this workspace has a known directory.
+  Without a workspace, no session is :local?."
   [{:keys [workspace]}]
-  (let [here (canonical workspace)
-        path (.getPath here)
-        own (digest here)]
+  (let [here (some-> workspace canonical)
+        path (some-> here File/.getPath)
+        own (some-> here digest)]
     (fn [{:keys [^File file] :as session} state]
       (let [own? (= own (.getName (.getParentFile file)))
             recorded (:workspace state)
             known (cond (string? recorded) recorded own? path)]
-        (assoc (metadata session state) :workspace known :local? (or own? (= path known)))))))
+        (assoc (metadata session state) :workspace known :local? (or own? (and (some? path) (= path known))))))))
 
 (defn recent
   "Returns a lazy sequence of the workspace's saved sessions, newest first."
@@ -367,10 +370,13 @@
 (defn all-recent
   "Returns a lazy sequence of the saved sessions of all workspaces, newest first,
   for a person to choose from. Each also has :workspace, the last known directory
-  or nil, and :local?, true if the session started or continued in this one."
-  [settings]
-  (let [describe (global-metadata settings)]
-    (->> (files (stores settings))
+  or nil, and :local?, true if the session started or continued in this one.
+  Settings without a :workspace are enough for a list outside a chat."
+  [{:keys [workspace] :as settings}]
+  (let [describe (global-metadata settings)
+        ;; Without a workspace, no worker runs that could change the storage.
+        dir (if workspace (root settings) (shared-directory settings))]
+    (->> (files (stores dir))
          (map #(describe % (summary %)))
          (filter :title))))
 
@@ -398,7 +404,7 @@
       :else (first matches))))
 
 (defn- find-anywhere [settings selector]
-  (find-file (files (stores settings)) selector ""))
+  (find-file (files (stores (root settings))) selector ""))
 
 (defn- find-session [{:keys [global-resume?] :as settings} selector]
   (cond
