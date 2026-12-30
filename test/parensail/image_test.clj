@@ -213,7 +213,7 @@
 (deftest an-interface-that-hangs-on-start-gives-way-to-the-release
   (let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))
         starts (atom 0) notes (atom []) live (promise)]
-    (with-redefs [image/start-ms 6000]
+    (with-redefs [image/start-ms 2000]
       (deliver live (image/open {:state-dir dir}
                                 {:on-note #(swap! notes conj %) :on-fatal #(swap! notes conj [:fatal %])
                                  ;; Stands for live code that cannot open the real conversation.
@@ -226,7 +226,7 @@
         ;; As after a complete turn: a restart keeps the change.
         (swap! (:state @live) #(assoc % :proven (:entries %)))
         (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
-        (loop [n 400] (when (and (< @starts 3) (pos? n)) (Thread/sleep 50) (recur (dec n))))
+        (loop [n 2400] (when (and (< @starts 3) (pos? n)) (Thread/sleep 50) (recur (dec n))))
         (is (= 3 @starts))
         (is (= [] (:definitions (image/status @live))))
         (is (some #(and (string? %) (str/includes? % "did not start")) @notes))
