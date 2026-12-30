@@ -39,6 +39,16 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 
 `:sign-in :openrouter` uses your account there in place of a key. For another service with OAuth and PKCE it is a map with `:authorization-endpoint`, `:token-endpoint`, `:scope`, `:client-id` and, for a fixed address, `:port` or `:redirect-uri`.
 
+A service that speaks more than one protocol, such as a gateway, has `:routes` for the models that need another one:
+
+```clojure
+{:gateway {:protocol :openai-chat
+           :base-url "https://example.org/v1"
+           :routes [{:models "claude-*" :protocol :anthropic-messages}]}}
+```
+
+`*` stands for any characters, and the first route that matches holds. All other models, and the model list, use the `:protocol` of the service. A route can have a `:base-url` of its own on the same host.
+
 `:responses-url` is the address of a gateway that also serves the Responses API.
 
 ## MCP servers

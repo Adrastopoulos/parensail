@@ -79,6 +79,15 @@
       (is (thrown-with-msg? Exception #":context-windows" (read-edn config)))))
   (is (= {:context-windows {}} (read-edn "{:context-windows {}}"))))
 
+(deftest routes-reach-the-connection-and-malformed-ones-name-their-service
+  (let [routes [{:models "claude-*" :protocol :anthropic-messages}]
+        config #(read-edn (pr-str {:provider :gateway :providers {:gateway {:base-url "http://localhost:1/v1" :routes %}}}))]
+    (is (= routes (:routes (config/connection-options (config/settings (config routes) {} {}) {}))))
+    (doseq [routes [{} ["claude-*"] [{}] [{:models "claude-*"}] [{:models "" :protocol :openai-chat}]
+                    [{:models ["a"] :protocol :openai-chat}] [{:models "a" :protocol "openai-chat"}]
+                    [{:models "a" :protocol :openai-chat :base-url nil}] [{:models "a" :protocol :openai-chat :url "x"}]]]
+      (is (thrown-with-msg? Exception #":routes of :gateway" (config routes)) (pr-str routes)))))
+
 (deftest a-price-belongs-to-one-model-and-the-profile-comes-first
   (let [settings (read-edn "{:prices {\"m\" {:input 4 :output 20}} :providers {:a {:prices {\"m\" {:input 1 :output 2 :cache-read 0.1}}}}}")]
     (is (= {:input 4 :output 20} (config/price settings "m")))

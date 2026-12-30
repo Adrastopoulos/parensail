@@ -17,7 +17,8 @@
            [java.nio.charset StandardCharsets]
            [java.time Duration Instant ZonedDateTime]
            [java.time.format DateTimeFormatter DateTimeParseException]
-           [java.util.concurrent CompletableFuture ExecutionException Future TimeUnit TimeoutException]))
+           [java.util.concurrent CompletableFuture ExecutionException Future TimeUnit TimeoutException]
+           [java.util.regex Pattern]))
 
 (def ^:private adapters
   {:openai-chat openai-chat/adapter
@@ -58,35 +59,64 @@
       (throw (ex-info "Use an HTTPS or loopback provider URL without credentials or a query." {})))
     base))
 
+(defn- origin [base-url]
+  (let [uri (URI. base-url)
+        scheme (.getScheme uri)]
+    [scheme (str/lower-case (.getHost uri)) (if (neg? (.getPort uri)) ({"https" 443 "http" 80} scheme) (.getPort uri))]))
+
+(defn- route
+  "A route of `connect` with its own connection. It has the key or sign-in of the
+  service, so it cannot lead to another host."
+  [{service :base-url :as connection} {:keys [models protocol base-url]}]
+  (when-not (adapters protocol)
+    (throw (ex-info (str "Unknown provider protocol in the route for " (pr-str models) ": " (pr-str protocol)) {})))
+  (let [base-url (if base-url (endpoint base-url) service)]
+    (when-not (= (origin service) (origin base-url))
+      (throw (ex-info (str "The route for " (pr-str models) " leads to another host than its service. Add that host as a service of its own.") {})))
+    {:pattern (re-pattern (str/join ".*" (map #(Pattern/quote %) (str/split models #"\*" -1))))
+     :connection (assoc connection :protocol protocol :base-url base-url)}))
+
+(defn- connection-for
+  "The connection that requests to this model use: that of the first route that matches."
+  [{:keys [routes] :as connection} model]
+  (or (some #(when (re-matches (:pattern %) model) (:connection %)) routes)
+      connection))
+
 (defn connect
   "Returns a reusable connection. :base-url includes the version path, such as
   https://api.openai.com/v1. A nil or blank :api-key sends no credential.
   :responses-url is for a gateway that also serves the Responses API. It is the base of
   that Responses endpoint, and :base-url then has the extended model catalog.
+  :routes is for a service that speaks more than one protocol. Each has :models, an ID
+  in which * stands for any characters, the :protocol for these models and, if it
+  differs, their :base-url. The first match holds. The model list, and each model
+  without a route, use the :protocol and :base-url of the service.
   :retry-waits replaces the seconds before each new try of a failed model request.
   An empty one means that nothing is sent again.
   In place of :api-key, a :sign-in has :token, a function that returns the credential
   for a request now, and :renew!, which gets a refused one and returns another or nil."
-  [{:keys [protocol base-url api-key sign-in responses-url retry-waits] :or {retry-waits default-retry-waits}}]
+  [{:keys [protocol base-url api-key sign-in responses-url routes retry-waits] :or {retry-waits default-retry-waits}}]
   (when-not (adapters protocol)
     (throw (ex-info (str "Unknown provider protocol: " (pr-str protocol)) {})))
   (let [api-key (when-not (str/blank? api-key) api-key)]
     ;; The HTTP client repeats an invalid header value in its error message.
     (when-not (re-matches #"[!-~]*" (str api-key))
       (throw (ex-info "The provider API key contains a space or an invalid character." {})))
-    (cond-> {:protocol protocol
-             :base-url (endpoint base-url)
-             :retry-waits retry-waits
-             ;; A function, so that a printed connection does not show the key.
-             :api-key (or (:token sign-in) (constantly api-key))
-             ;; The client does not follow redirects, which could send the key elsewhere.
-             :client (-> (HttpClient/newBuilder)
-                         (.version HttpClient$Version/HTTP_1_1)
-                         (.connectTimeout (Duration/ofSeconds 10))
-                         .build)}
-      sign-in (assoc :renew! (:renew! sign-in))
-      responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key
-                                        :retry-waits retry-waits})))))
+    (let [connection (cond-> {:protocol protocol
+                              :base-url (endpoint base-url)
+                              :retry-waits retry-waits
+                              ;; A function, so that a printed connection does not show the key.
+                              :api-key (or (:token sign-in) (constantly api-key))
+                              ;; The client does not follow redirects, which could send the key elsewhere.
+                              :client (-> (HttpClient/newBuilder)
+                                          (.version HttpClient$Version/HTTP_1_1)
+                                          (.connectTimeout (Duration/ofSeconds 10))
+                                          .build)}
+                       sign-in (assoc :renew! (:renew! sign-in)))]
+      (cond-> connection
+        (seq routes) (assoc :routes (mapv #(route connection %) routes))
+        responses-url (assoc :responses (connect {:protocol :openai-responses :base-url responses-url :api-key api-key
+                                          :retry-waits retry-waits}))))))
 
 (defn- connection-failed [cause]
   (ex-info (str "Provider connection failed: "
@@ -539,7 +569,7 @@
   :long-cache? asks the provider to keep the prompt for an hour, where the protocol
   offers that. It is for a chat that often waits longer than some minutes."
   [{:keys [connection model effort deadline emit observe tool long-cache? output-limit] :as request} messages]
-  (let [connection (if deadline (:responses connection) connection)
+  (let [connection (if deadline (:responses connection) (connection-for connection model))
         {:keys [path encode body decode stops]} (adapters (:protocol connection))
         source [(:protocol connection) (:base-url connection) model]
         wire (mapcat (fn [message]
