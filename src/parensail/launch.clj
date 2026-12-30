@@ -44,7 +44,7 @@
         chat? (contains? #{"" "resume"} command)
         tty? (terminal?)
         interactive? (and tty? (or chat (not prompt)) (not= "eval" command))
-        settings (assoc (merge {:memory true :mouse true} config opts location) :tty? tty? :direct? direct? :global-resume? (not= "acp" command)
+        settings (assoc (merge {:memory true :mouse true :commands true :agents true} config opts location) :tty? tty? :direct? direct? :global-resume? (not= "acp" command)
                         :file-mentions? (and chat? (boolean (or prompt tty?)))
                         :save? (and (not direct?) (not no-history) (or resume interactive? budget))
                         :configured-executables (:executables config)
