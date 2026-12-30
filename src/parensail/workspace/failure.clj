@@ -22,6 +22,21 @@
     (str/join "\n" (or (some->> (or (named err) (named out)) (take limit))
                        (take-last limit (or (seq err) out))))))
 
+(def ^:private asking
+  "Programs whose exit code 1 is the answer no, such as a search without a match."
+  #{"grep" "egrep" "fgrep" "rg" "diff" "cmp" "test" "[" "which" "pgrep"})
+
+(defn answers-no?
+  "Whether a command ended with exit code 1 only because the last program of its line
+  found nothing. After && or || it can also be the exit code of another program."
+  [args {:keys [exit err]}]
+  (boolean
+   (when (and (= 1 exit) (str/blank? err) (every? string? args))
+     (let [line (if (next args) (first args) (str/replace (str (first args)) #"(?s)'[^']*'|\"(?:\\.|[^\"\\])*\"" "_"))
+           end (last (remove str/blank? (str/split line #"[;\n]")))]
+       (when-not (re-find #"&&|\|\|" (str end))
+         (contains? asking (last (str/split (str (re-find #"\S+" (str (last (str/split (str end) #"\|"))))) #"/"))))))))
+
 (defn causes
   "The cause of the first of several failures, and then the last line of the last one."
   [[first & more]]

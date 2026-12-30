@@ -123,10 +123,10 @@
 
 (defn- returned!
   "Remembers the last command of a form, and all that failed. A command that failed
-  and printed nothing is an answer, such as that of a search without a match."
-  [{:keys [exit out err] :as result}]
+  and printed nothing is an answer, and so is a search without a match at the end of a line."
+  [{:keys [exit out err] :as result} args]
   (when-let [{:keys [state]} *run*]
-    (let [failed? (not (or (= 0 exit) (and (empty? out) (empty? err))))]
+    (let [failed? (not (or (= 0 exit) (and (empty? out) (empty? err)) (failure/answers-no? (take-while string? args) result)))]
       (swap! state #(cond-> (assoc % :last-failed (when failed? result)) failed? (update :failures (fnil conj []) result))))))
 
 (defn- unhandled
@@ -154,7 +154,7 @@
     (fn [& args]
       (let [value (walk/keywordize-keys
                    (request! #(send! out (:lane *run*) "call" {:id % :op op :args (mapv argument args)})))]
-        (when (#{"host/run" "project/run"} op) (returned! value))
+        (when (#{"host/run" "project/run"} op) (returned! value args))
         (if (and view? (instance? clojure.lang.IObj value))
           (vary-meta value assoc ::view op)
           value)))

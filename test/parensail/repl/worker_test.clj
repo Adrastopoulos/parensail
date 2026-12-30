@@ -29,7 +29,13 @@
                                  ["(do (host/run \"download\") (sh \"true\") nil)" []]
                                  ["(if (zero? (:exit (host/run \"download\"))) :done :too-old)" []]
                                  ["(try (sh! \"echo no; exit 1\") (catch Exception _ nil))" []]
-                                 ["(sh \"exit 1\")" []]]]
+                                 ["(sh \"exit 1\")" []]
+                                 ;; No match at the end of a line is no failure, but one before it, or an error, is.
+                                 ["(sh \"echo 3 files; grep -c 'a; b' /dev/null | grep 7\")" []]
+                                 ["(sh \"echo checked; which no-such-program\")" []]
+                                 ["(sh \"echo built; false && grep x /dev/null\")" [{:exit 1 :cause "built"}]]
+                                 ["(sh \"echo 'x; grep y'; exit 1\")" [{:exit 1 :cause "x; grep y"}]]
+                                 ["(sh \"echo a; grep x /no/such/file\")" [{:exit 2 :cause "grep: /no/such/file: No such file or directory"}]]]]
           (is (= expected (reported code)) code))))))
 
 (deftest the-first-command-that-failed-names-the-reason
