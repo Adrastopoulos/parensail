@@ -10,6 +10,13 @@
 ;; :before-call also gets :function and :args. A cell is "repl" with its code, and a new
 ;;   helper is "agent/spawn". It returns why the call must not run and what to do instead,
 ;;   or nil. If it fails or takes 10 seconds, the call does not run.
+;; :on-cell runs before an approved cell of a model that can write, not for a line
+;;   you type. It also gets :cell (an ID), :model and :effort. For a helper it gets
+;;   :agent-id and :agent-session (the helper's saved chat ID, or nil), and :workspace
+;;   is its worktree. :session is always your chat. Return nil or a function of one
+;;   argument. It gets :succeeded, :failed or :stopped when the cell ends, even in the
+;;   background. Cells can overlap, but only one callback runs at a time in a chat.
+;;   Each has 10 seconds. Errors do not stop work. Esc does not wait for the end hook.
 ;; :on-message also gets :role and :content. Nothing waits for it.
 ;; :on-waiting also gets :reason, which is "question", "done" or "failed", and :text. It is
 ;;   not called while work runs in the background.

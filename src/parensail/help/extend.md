@@ -13,6 +13,7 @@ Rules are Markdown files in `.agents/rules`, of a project or of your home. The f
 `:hooks-file` in the settings names a file with Clojure, which runs with the rights of your account. Its last value is a map of functions, all optional:
 
 - `:before-call` can refuse a call of the model.
+- `:on-cell` observes an approved cell that can write, before it starts and when it ends.
 - `:on-message` gets each prompt and answer.
 - `:on-waiting` is called when the chat has waited a minute for you.
 - `:beside` runs beside the chat.

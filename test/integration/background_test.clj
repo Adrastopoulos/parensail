@@ -70,6 +70,22 @@
       (session/prompt! s "How much?")
       (is (= "42" (sent requests 5))))))
 
+(deftest overlapping-cells-keep-their-own-end-hooks-until-the-work-finishes
+  (let [events (atom [])
+        observe (fn [{:keys [cell]}]
+                  (swap! events conj [:start cell])
+                  (fn [outcome] (swap! events conj [outcome cell])))]
+    (with-session {:hooks {:on-cell observe}}
+      [(cells {:wait 250 :code (until "go")}) (cells {:code "(sh! \"exit 2\")" :wait 30000}) (reply "Waiting.")]
+      (fn [{:keys [s open! woken!]}]
+        (session/prompt! s "Run both.")
+        (let [[[_ slow] [_ quick]] @events]
+          (is (not= slow quick))
+          (is (= [[:start slow] [:start quick] [:failed quick]] @events))
+          (open! "go")
+          (is (some? (woken!)))
+          (is (= [:succeeded slow] (last @events))))))))
+
 (deftest where-nobody-can-stop-a-cell-one-without-a-sign-of-work-ends-and-the-turn-goes-on
   (with-session {:background? false}
     [(cells {:code "(do (println \"before\") (Thread/sleep 600000))"})
