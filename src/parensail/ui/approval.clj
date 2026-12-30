@@ -10,10 +10,7 @@
   [action answer]
   (contains? (permissions/scopes action) answer))
 
-(defn- rights [{:keys [web mcp code host]}]
-  (str/join ", " (concat (when web ["the web"]) (map #(str "MCP " %) mcp) (when code ["code navigation"]) (when host ["host commands"]))))
-
-(defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments agent write? add-dir same-project? model
+(defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments add-dir same-project?
                          read-session save-definitions login widen control continue url] :as action}]
   (cond
     cell (str "Evaluate in workspace:\n" cell)
@@ -33,9 +30,7 @@
                                 " It may execute code from the project. Permission lasts until reset or a change of mode.")))
     GET (str "HTTP GET " (pr-str GET))
     search (str "Search via " provider " · " limit " results\n  " (pr-str search))
-    mcp (str "MCP " (symbol mcp) " · " (or tool "list tools") (when arguments (str " " (pr-str arguments))))
-    agent (str "Start an agent that " (if write? "writes on its own branch" "only reads")
-               (when-let [more (:rights action)] (str " and can use " (rights more))) " · " model "\n" agent)
+    mcp (str "MCP " (symbol mcp) " · " tool (when arguments (str " " (pr-str arguments))))
     add-dir (str "Let the agent also change files in " (pr-str add-dir) "?"
                  (when same-project? "\nIt is a worktree of this repository."))
     (:list-peers action) "Show this agent the titles and directories of your other open chats?"

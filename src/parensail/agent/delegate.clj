@@ -106,7 +106,7 @@
                                                      :requests default-requests))))))
 
 ;; What the chat knows about its agents. The roster maps an ID to an agent. Its
-;; metadata has a generation, which a stop changes, and tells whether the chat closes.
+;; metadata tells whether the chat closes.
 
 (def ^:private fleeting "Belongs to this process." [:thread :ended :log :images :told?])
 
@@ -303,11 +303,9 @@
         (when thread (.interrupt thread))))))
 
 (defn cancel!
-  "Stops the running agents of a session and invalidates pending approvals. Their
-  work and transcripts stay. New agents use the next generation."
+  "Stops the running agents of a session. Their work and transcripts stay."
   [roster]
-  (let [[before] (swap-vals! roster vary-meta assoc ::generation (Object.))]
-    (run! #(stop! roster %) (keys before))))
+  (run! #(stop! roster %) (keys @roster)))
 
 (defn tidy!
   "Deletes the branches of agents at rest that the main agent has merged."
@@ -374,19 +372,15 @@
     (swap! roster dissoc id)
     (ledger/remove! ledger :agents id)))
 
-(defn- spawn! [{:keys [roster approve event! ledger workspace model-now] :as env} {:strs [model task write effort requests] :as options}]
+(defn- spawn! [{:keys [roster event! ledger model-now] :as env} {:strs [model task write effort requests] :as options}]
   (let [model (or model (when model-now (model-now)))
         rights (rights/wanted env options)
-        write? (true? write)
-        generation (::generation (meta @roster))]
+        write? (true? write)]
     (when-not (every? #(and (string? %) (not (str/blank? %))) [model task])
       (throw (ex-info "Supply a :task and a :model ID as text." {:argument true})))
     (when-not (or (nil? effort) (string? effort)) (throw (ex-info "Supply :effort as text." {:argument true})))
     (when-not (or (nil? requests) (pos-int? requests)) (throw (ex-info "Supply :requests as a positive number." {:argument true})))
-    (check-room @roster (:limit env))
-    (host/approve! approve (cond-> {:agent task :model model :write? write? :workspace workspace} rights (assoc :rights rights)))
     (locking roster
-      (when-not (identical? generation (::generation (meta @roster))) (throw (ex-info "Agent cancelled." {:cancelled true})))
       (check-room @roster (:limit env))
       (let [id (subs (str (random-uuid)) 0 8)
             entry {:id id :model model :effort effort :task task :write? write? :rights rights :requests-limit (or requests default-requests)

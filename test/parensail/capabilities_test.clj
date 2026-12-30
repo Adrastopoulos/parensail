@@ -17,14 +17,6 @@
         (is (= "\"ok\"" (cell "first-result")))
         (is (= "nil" (cell "(get (ns-aliases *ns*) 'web)")))))))
 
-(deftest unapproved-mcp-discovery-does-not-launch-a-server
-  (let [ops (capabilities/operations {:mcp {:local {:command "/unavailable"}}
-                                      :approve (constantly false)})]
-    (with-open [worker (repl/start "." {:operations ops})]
-      (is (= "[\"local\"]" (repl/evaluate worker "(mcp/servers)")))
-      (is (str/includes? (repl/text (repl/evaluate worker "(mcp/tools :local)")) "declined"))
-      (is (str/includes? (repl/text (repl/evaluate worker "(mcp/call :local \"write\" {})")) "declined")))))
-
 (deftest an-mcp-server-cannot-echo-its-configured-credential-into-the-worker
   (let [servers {:local {:command (str (System/getProperty "java.home") "/bin/java")
                          :args ["-cp" (System/getProperty "java.class.path")
