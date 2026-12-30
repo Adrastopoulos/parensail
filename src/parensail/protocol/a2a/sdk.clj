@@ -86,13 +86,15 @@
       (isTaskRecorded [_ _] true)
       (recordOwnership [_ _ _ _]))))
 
+(defn- said "A text of the agent about a task." ^Message [^AgentEmitter emitter text]
+  (text-message (str (random-uuid)) Message$Role/ROLE_AGENT text (.getTaskId emitter) (.getContextId emitter) nil))
+
 (defn- end-task! [^AgentEmitter emitter outcome text]
-  (let [^Message said (text-message (str (random-uuid)) Message$Role/ROLE_AGENT text (.getTaskId emitter) (.getContextId emitter) nil)]
+  (let [said (said emitter text)]
     (case outcome
       :completed (do (.addArtifact emitter (List/of (TextPart. text)) "answer" "Answer" nil) (.complete emitter))
       :asked (.requiresInput emitter said)
       :failed (.fail emitter said)
-      :rejected (.reject emitter said)
       :canceled (.cancel emitter said))))
 
 (defn- incoming
@@ -103,7 +105,7 @@
 
 (defn- agent-executor
   "The chat as the agent of the SDK."
-  ^AgentExecutor [{:keys [accept! open? withdraw!]}]
+  ^AgentExecutor [{:keys [refusal accept! open? withdraw!]}]
   (reify AgentExecutor
     (execute [_ context emitter]
       (let [task (.getTask context)
@@ -112,14 +114,17 @@
         (if (open? (.getTaskId context))
           ;; It has joined the history of a task that the chat works on.
           (status! (.status task))
-          (let [message (incoming (.getMessage context))]
-            (status! (TaskStatus. TaskState/TASK_STATE_SUBMITTED))
-            (let [end (accept! (assoc message :caller caller :reply? (some? task)))]
-              (if (vector? end)
-                (let [[outcome text] end] (end-task! emitter outcome text))
-                ;; A stream of the SDK lasts as long as this. When the chat closes, the
-                ;; task stays open for its next start.
-                (try @end (catch InterruptedException _))))))))
+          (let [message (assoc (incoming (.getMessage context)) :caller caller :reply? (some? task))]
+            ;; The first event is what the sender gets back, so a refusal must be that.
+            (if-let [reason (refusal message)]
+              (status! (TaskStatus. TaskState/TASK_STATE_REJECTED (said emitter reason) nil))
+              (do (status! (TaskStatus. TaskState/TASK_STATE_SUBMITTED))
+                  (let [end (accept! message)]
+                    (if (string? end)
+                      (end-task! emitter :completed end)
+                      ;; A stream of the SDK lasts as long as this. When the chat closes, the
+                      ;; task stays open for its next start.
+                      (try @end (catch InterruptedException _))))))))))
     (cancel [_ context emitter]
       ;; Only the person stops a turn. One that has begun goes on, but nobody gets its
       ;; answer. To refuse would end the task as failed in the SDK.
@@ -145,8 +150,8 @@
 (defn card-text [url] (JsonUtil/toJson (card url)))
 
 (defn server
-  "The server of one chat. Its :accept! takes a message, and returns an outcome with a text or
-  a promise of the end. :open? tells whether the chat works on a task, and :withdraw! says
+  "The server of one chat. Its :refusal says why it does not take a message, or nil. Its
+  :accept! takes one, and returns the answer or a promise of the end. :open? tells whether the chat works on a task, and :withdraw! says
   that its sender has canceled it."
   [url ^Executor executor ledger chat]
   (let [store (store ledger)
