@@ -40,4 +40,4 @@ The agent says when it is reached, and then the check decides: a shell line that
 
 `(persist "8h" "goal")` works without you until the goal is reached or the time is over. What needs an answer from you does not run then.
 
-When a chat gets long, a summary replaces its older messages for the model. The full conversation stays saved, and `(recall "text")` searches it.
+When a chat gets long, a summary replaces its older messages for the model. `(compact)` does this now. Pass a string, as in `(compact "Keep the file names")`, to say what to keep. The full conversation stays saved, and `(recall "text")` searches it.
