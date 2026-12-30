@@ -35,7 +35,7 @@ The first start asks for a model service and a model. What it finds on your comp
 
 `(setup)` in a chat adds another service, changes the model, signs in again or removes a service. Before a chat, `parensail setup` does the same. The answers are in `~/.config/parensail/config.edn`, which you can also edit yourself. `(setup)` keeps your comments and all other entries.
 
-`parensail --help` lists the commands and options, and `parensail help` the pages of the manual.
+`parensail --help` lists the commands and options, and `parensail help` the pages of [the manual](src/parensail/help).
 
 ## The sandbox
 

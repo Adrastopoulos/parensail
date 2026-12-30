@@ -1,6 +1,23 @@
 ;; An example for :hooks-file. It keeps helper agents from using up a budget: it reads
 ;; a forecast now and then, and refuses new helpers while the budget would run out
 ;; before it is renewed. The last value of the file is the map of hooks.
+;;
+;; Each function gets a map with :session, :workspace, :saved?, :agent? (true for a helper
+;; agent) and four functions: (note! text) tells the model with its next result or prompt,
+;; (tell! text) also starts a turn, (notice! text) shows you a line, and
+;; (mcp "server" "tool" {...}) calls a tool of a server in the settings.
+;;
+;; :before-call also gets :function and :args. A cell is "repl" with its code, and a new
+;;   helper is "agent/spawn". It returns why the call must not run and what to do instead,
+;;   or nil. If it fails or takes 10 seconds, the call does not run.
+;; :on-message also gets :role and :content. Nothing waits for it.
+;; :on-waiting also gets :reason, which is "question", "done" or "failed", and :text. It is
+;;   not called while work runs in the background.
+;; :beside can loop and sleep. It is interrupted at the end of the chat, and starts again
+;;   after (reload) and in another directory.
+;; :functions maps "space/name" to its :usage and to :invoke, which gets the map and then
+;;   the arguments.
+;; :memory is in shared-memory.clj.
 (require '[clojure.data.json :as json]
          '[clojure.java.shell :as shell]
          '[clojure.string :as str])
