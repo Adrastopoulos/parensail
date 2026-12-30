@@ -379,12 +379,14 @@
 (defn- running! [{:keys [state options start! on-start on-stage] :as image}]
   (locking state
     (when (:closed? @state) (fail "The session is closed."))
-    (let [{:keys [running entries]} @state]
+    (let [{:keys [running entries joining]} @state
+          ;; The release, while the changes start beside it.
+          entries (if joining [] entries)]
       (if (and running (not (link/closed? (:link running))))
         running
         (let [_ (stop-image! image)
               _ (when on-start (on-start))
-              started (spawn! entries options {:on-end #(fallen! image %) :changed? #(modified? image)
+              started (spawn! entries options {:on-end #(fallen! image %) :changed? #(and (not (:joining @state)) (modified? image))
                                                :on-process #(closable! image %) :on-failed #(settled! image) :on-stage on-stage})]
           (swap! state assoc :running started :evaluated? false)
           (when start!
@@ -399,32 +401,108 @@
           (settled! image)
           started)))))
 
-(defn- run-or-release!
-  "Starts the image. The person must get an interface, so live changes that
-  cannot start are set aside."
-  [{:keys [state start! on-note] :as image}]
+(defn- leave-changes!
+  "Stops the changed process that was to take over from the release. Returns whether
+  there was one."
+  [{:keys [state]}]
+  (let [[{:keys [joining]}] (swap-vals! state dissoc :joining)]
+    (when-let [stop! (some-> joining deref :stop!)] (stop!))
+    (some? joining)))
+
+(defn- set-aside!
+  "Goes on with the release, because the changes do not work. The person can bring them
+  back."
+  [{:keys [state start! on-note show-note! on-fatal] :as image} reason]
   (locking state
-    (try (running! image)
-         (catch clojure.lang.ExceptionInfo e
-           (let [{:keys [entries closed?]} @state]
-             (when (or closed? (not start!) (empty? entries)) (throw e))
-             (swap! state #(-> % (assoc :entries [] :proven []) (update :versions conj entries)))
-             (when on-note
-               (on-note (str "Running the release, because the live changes did not start: " (ex-message e)
-                             "\n(live :undo) brings them back.")))
-             (changed! image)
-             (running! image))))))
+    (let [{:keys [entries closed? running]} @state]
+      (when-not closed?
+        (leave-changes! image)
+        (swap! state #(-> % (assoc :entries [] :proven [] :falls []) (update :versions conj entries)))
+        (when on-note (on-note (str "Running the release, because the live changes do not work: " reason
+                                    "\n(live :undo) brings them back.")))
+        (changed! image)
+        (if (and running (not (link/closed? (:link running))))
+          (when show-note! (show-note!))
+          (when start!
+            (try (running! image)
+                 (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e))))))))))
+
+(defn- rests?
+  "Whether another process can take over from the running one without a loss."
+  [{:keys [state active]}]
+  (let [link (get-in @state [:running :link])]
+    (boolean (and link (nil? @active)
+                  (try (when (link/call! link :rests?)
+                         ;; What it has drawn, with the draft, arrives before the answer.
+                         (link/settle! link)
+                         true)
+                       (catch clojure.lang.ExceptionInfo _ false))))))
+
+(defn- take-over!
+  "Lets the changed process beside the release take its place, if nothing runs. Returns
+  whether it did."
+  [{:keys [state start! hold!] :as image} joining beside]
+  (locking state
+    (when (identical? joining (:joining @state))
+      ;; Keys wait from here on, so that the draft is complete.
+      (when hold! (hold! true))
+      (if-not (rests? image)
+        (do (when hold! (hold! false)) false)
+        (let [{:keys [running]} @state]
+          (swap! state #(-> % (dissoc :joining) (assoc :running beside :evaluated? false)))
+          ((:stop! running))
+          (swap! (:life beside) assoc :open? false :resting 0)
+          (try (start! (:link beside))
+               (opened! beside)
+               (catch Throwable e
+                 (stop-image! image)
+                 (set-aside! image (if (:closed (ex-data e)) (why beside) (ex-message e)))))
+          true)))))
+
+(defn- join!
+  "Starts a process with the changes beside the release, and gives it the interface
+  between two turns."
+  [{:keys [state options] :as image} joining]
+  (let [mine? #(and (identical? joining (:joining @state)) (not (:closed? @state)))]
+    (try
+      (let [beside (spawn! (:entries @state) options
+                           {:on-end #(fallen! image %) :changed? (constantly true)
+                            :on-process (fn [{:keys [stop!]}]
+                                          (clojure.core/reset! joining {:stop! stop!})
+                                          (when-not (mine?) (stop!)))})]
+        ;; It waits for the end of a turn, which can take hours.
+        (opened! beside)
+        (loop []
+          (cond (not (mine?)) ((:stop! beside))
+                (link/closed? (:link beside)) (fail (why beside))
+                (and (rests? image) (take-over! image joining beside)) nil
+                :else (do (Thread/sleep 250) (recur)))))
+      (catch Throwable e
+        (when (mine?) (set-aside! image (ex-message e)))))))
+
+(defn- open-interface!
+  "The person gets the interface of the release at once. Changes of an earlier session or
+  process start beside it and take over when they can."
+  [{:keys [state start!] :as image}]
+  (locking state
+    (leave-changes! image)
+    (if (and start! (seq (:entries @state)))
+      (let [joining (atom nil)]
+        (swap! state assoc :joining joining)
+        (running! image)
+        (Thread/startVirtualThread #(join! image joining)))
+      (running! image))))
 
 (defn start! [image]
-  (run-or-release! image)
+  (open-interface! image)
   nil)
 
 (defn- drop-unproven!
   "Returns to the definitions of the last complete turn. Returns a note, or nil
   if the running image had no newer change."
   [{:keys [state on-note] :as image} reason]
-  (let [{:keys [entries proven evaluated?]} @state]
-    (when (or evaluated? (not= entries proven))
+  (let [{:keys [entries proven evaluated? joining]} @state]
+    (when (and (not joining) (or evaluated? (not= entries proven)))
       (let [lost (remove (set proven) entries)
             note (str "Live change rolled back" (when (seq lost) (str " (" (str/join ", " (map :name lost)) ")")) ": " reason)]
         ;; Until a new process runs, code of the old one can still act.
@@ -434,24 +512,33 @@
         (changed! image)
         note))))
 
+(def ^:private crash-window-nanos 20000000000)
+(def ^:private change-window-nanos
+  "Changes that worked once can fail much more slowly, for example when they stop drawing."
+  300000000000)
+
 (defn- recover-from-fall! [{:keys [state start! on-fatal on-note] :as image} running]
   (locking state
     (if-not (and (identical? (:link running) (get-in @state [:running :link])) (not (:closed? @state)))
       (:note @state)
       (let [reason (why running)
             now (System/nanoTime)
-            falls (conj (filterv #(< (- now %) 20000000000) (:falls @state)) now)]
+            {:keys [falls]} (swap! state update :falls #(conj (filterv (fn [fall] (< (- now fall) change-window-nanos)) %) now))
+            crashes (count (filter #(< (- now %) crash-window-nanos) falls))]
         (stop-image! image)
-        (swap! state assoc :falls falls)
         (let [note (or (drop-unproven! image reason)
                        (str "Parensail's live code restarted: " reason))]
           (swap! state assoc :note note)
           (when on-note (on-note note))
-          (cond
-            (and start! (>= (count falls) crash-limit)) (on-fatal (str "The live interface keeps stopping: " reason
-                                                                       ". Start with --clean to ignore saved changes."))
-            start! (try (run-or-release! image)
-                        (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e)))))
+          (when start!
+            (let [{:keys [joining entries]} @state]
+              (cond
+                ;; The release has ended. The changes still start beside the next one.
+                (and joining (< crashes crash-limit)) (try (running! image) (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e))))
+                (and (not joining) (seq entries) (>= (count falls) crash-limit)) (set-aside! image reason)
+                (>= crashes crash-limit) (on-fatal (str "The live interface keeps stopping: " reason))
+                :else (try (open-interface! image)
+                           (catch clojure.lang.ExceptionInfo e (on-fatal (ex-message e)))))))
           note)))))
 
 (defn- fallen!
@@ -489,7 +576,9 @@
         (catch clojure.lang.ExceptionInfo _
           (stop-image! image)
           ;; A client without an interface starts the next process when needed.
-          (if (:start! image) (run-or-release! image) (swap! state assoc :evaluated? false)))))
+          (if (:start! image)
+            (try (running! image) (catch clojure.lang.ExceptionInfo _ (open-interface! image)))
+            (swap! state assoc :evaluated? false)))))
     (changed! image)))
 
 (defn- roll-back!
@@ -508,6 +597,7 @@
   "The person asked for a restart: with the :last proven definitions, or :release."
   [{:keys [state on-note] :as image} choice]
   (locking state
+    (leave-changes! image)
     ;; The old process counts as changed until it has gone.
     (when (modified? image) (swap! state assoc :evaluated? true))
     (let [{:keys [entries proven]} @state
@@ -519,7 +609,7 @@
       (swap! state #(cond-> (assoc % :entries target :proven target :falls [])
                       (not= entries target) (update :versions conj entries)))
       (when on-note (on-note note))
-      (when (:start! image) (run-or-release! image))
+      (when (:start! image) (open-interface! image))
       (changed! image))))
 
 (defn person-present! [{:keys [state]}]
@@ -536,8 +626,15 @@
           (person-present! image)
           (fail (str "Changed live code reached its limit of " (dec n) " model requests.")))))))
 
+(defn- check-joined!
+  "A change of the release would be lost when the changed process takes over."
+  [{:keys [state]}]
+  (when (:joining @state)
+    (fail "The saved live changes have not taken over yet. They do that when this turn ends. Change live code after that.")))
+
 (defn redefine! [{:keys [state] :as image} name source]
   (check-definition! name source)
+  (check-joined! image)
   (current! image)
   (locking state
     (let [{:keys [entries]} @state
@@ -562,6 +659,7 @@
 
 (defn evaluate! [{:keys [state] :as image} code]
   (when-not (and (string? code) (not (str/blank? code))) (fail "Supply Clojure code as text."))
+  (check-joined! image)
   (let [{:keys [link]} (current! image)]
     (swap! state assoc :evaluated? true)
     (changed! image)
@@ -569,7 +667,8 @@
 
 (defn- replace-all! [{:keys [state active on-note] :as image} entries versions]
   (try-out! image entries)
-  (let [{before :entries} @state
+  (let [;; The release has none of the changes that were to join it.
+        before (if (leave-changes! image) [] (:entries @state))
         ;; Only a new process is free of the replaced code and its threads. It
         ;; would end a running turn, so then the process still counts as changed.
         restart? (nil? @active)]
@@ -675,7 +774,8 @@
         ;; An older journal may not meet the rules. It must stay usable.
         strict? (transcript? (into [{:role "system"}] messages))
         {:keys [link] :as running} (current! image)
-        started (:entries @state)
+        ;; A turn of the release says nothing about the changes that wait beside it.
+        started (when-not (:joining @state) (:entries @state))
         note (:note @state)]
     (try
       (clojure.core/reset! active (turn-calls image params request transcript strict?))
@@ -709,7 +809,7 @@
        (deliver
         (merge
          (select-keys image [:storage :active :natives :state])
-         (select-keys interface [:start! :on-start :on-stage :on-note :show-note! :on-change :on-fatal :confirm-continue!])
+         (select-keys interface [:start! :hold! :on-start :on-stage :on-note :show-note! :on-change :on-fatal :confirm-continue!])
          {:options {:calls (into (or calls {})
                                  (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
                                                   :compact :compact :checkpoint :checkpoint}]
@@ -736,6 +836,7 @@
   An interactive client adds the :calls and :tells of its interface. :start! gets
   the link of each new process. :on-note receives text for the next one to show,
   and nil when the user has seen it. :show-note! shows it in the running one.
+  :hold! gets true when keys must wait for the next process, and false when not.
   :on-start is called when a process begins to start, and :on-stage gets the stages of
   that. :on-change receives the status after a change, :on-fatal a reason to give up."
   [settings & [interface]]
@@ -761,14 +862,16 @@
   (completely
    #(locking state
       (let [[entries stale] (divide (:entries @state))]
+        (leave-changes! image)
         (stop-image! image)
         (swap! state assoc :entries entries :proven entries :versions [] :stale stale :evaluated? false :falls [])
         (when on-note (on-note note))
-        (run-or-release! image)
+        (open-interface! image)
         (changed! image)))))
 
 (defn close! [{:keys [state] :as image}]
   (when image
     ;; A start or a trial has the lock until its process ends.
     (when-let [stop! (:starting (swap! state assoc :closed? true))] (stop!))
+    (leave-changes! image)
     (locking state (stop-image! image))))

@@ -96,13 +96,13 @@
 
 (defn- start-keys!
   "Handles keys in order, on a thread of their own. The editor may not be reading, and
-  keys must not hold up other messages."
+  keys must not hold up other messages. A promise among them is delivered in its turn."
   [^LinkedBlockingQueue keys]
   (doto (Thread. ^Runnable
          #(while true
             ;; Wait first, then find the function: it can change meanwhile.
             (let [text (.take keys)]
-              (try (pulse/work (fn [] (console/input! text)))
+              (try (if (string? text) (pulse/work (fn [] (console/input! text))) (deliver text true))
                    (catch Throwable e (pulse/defect! e)))))
                  "console-keys")
     (.setDaemon true) .start))
@@ -134,6 +134,12 @@
                             (console/start! options)
                             (pulse/stage! "interface open")
                             (pulse/drawing! #(console/alive?))))
+             :rests? (fn []
+                       ;; First the keys that have arrived, then a frame with the draft.
+                       (let [handled (promise)]
+                         (.put keys handled)
+                         @handled
+                         (and (console/rests?) (console/alive?))))
              :controls (fn [] (console/usages))
              :control (fn [name args] (console/control! name args))
              :define (work (fn [name source]

@@ -4,6 +4,8 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
+            [parensail.image :as image]
+            [parensail.image.store :as store]
             [parensail.security.sandbox :as sandbox]
             [parensail.server :as server]
             [parensail.ui.glass :as glass]
@@ -32,23 +34,33 @@
 
 (defn- plain [text] (str/replace (str text) #"\033\[[0-9;]*m" ""))
 
+(defn- change
+  "A live change as an earlier session saved it."
+  [name source]
+  {:name name :source source :base (#'image/base name)})
+
+(def ^:private marked
+  "The status below the draft then names the model as MARKED m."
+  (change "parensail.ui.ribbon/safe" "(defn- safe [s] (if (= \"m\" s) \"MARKED m\" (str s)))"))
+
 (defn- with-app
-  "Runs the application. Calls opened! with a function that types, as soon as there is a
+  "Runs the application, with :changes that are saved. Calls opened! with a function that types, as soon as there is a
   terminal. Then calls f with that function, one that waits until the screen has a text,
   and the future of the application."
-  [settings answers opened! f]
+  [{:keys [changes] :as settings} answers opened! f]
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0))))
         workspace (doto (io/file root "work") .mkdir)
         settings (merge {:workspace (str workspace) :state-dir (io/file root "state") :guidance-dir (io/file root "none")
                          :model "m" :save? true :interactive? true}
-                        settings)
+                        (dissoc settings :changes))
+        _ (when changes (store/save! {:state-dir (io/file root "state")} nil changes nil))
         screens (LinkedBlockingQueue.)
         ;; A change of the screen is an event, so nothing here has to look again and again.
-        shows! (fn [text]
+        shows! (fn [& texts]
                  (loop [seen []]
                    (let [{:keys [frame starting]} (.take screens)
                          shown (plain (str/join "\n" (cons starting (:rows frame))))]
-                     (if (str/includes? shown text) (conj seen shown) (recur (conj seen shown))))))]
+                     (if (every? #(str/includes? shown %) texts) (conj seen shown) (recur (conj seen shown))))))]
     (try
       (http/with-provider :openai-chat (model answers)
         (fn [connection _]
@@ -91,3 +103,35 @@
           (type! "\003")
           (is (nil? @running))
           (is (not (.isAlive ^Process @process))))))))
+
+(deftest saved-changes-take-over-from-the-release-and-the-draft-stays
+  (with-app {:changes [marked]} [] (fn [type!] (type! "half a thought"))
+    (fn [type! shows! running]
+      (let [seen (shows! "half a thought" "MARKED m")]
+        (is (some #(and (str/includes? % "half a thought") (not (str/includes? % "MARKED"))) seen)))
+      (type! " more")
+      (shows! "half a thought more" "MARKED m")
+      (type! "\003")
+      (shows! "Ask anything")
+      (type! "(exit)\r")
+      @running)))
+
+(deftest saved-changes-wait-for-the-end-of-a-turn
+  (let [slow (fn [exchange] (Thread/sleep 4000) ((answer "Slow answer.") exchange))]
+    (with-app {:changes [marked]} [slow] (fn [type!] (type! "Question\r"))
+      (fn [type! shows! running]
+        (is (not-any? #(str/includes? % "MARKED") (shows! "Slow answer.")))
+        ;; The new interface shows the same chat.
+        (shows! "Question" "Slow answer." "MARKED m")
+        (type! "(exit)\r")
+        @running))))
+
+(deftest saved-changes-that-fail-leave-the-release-with-a-note
+  (with-app {:changes [(change "parensail.ui.ribbon/safe" "(def safe (throw (ex-info \"Broken\" {})))")]}
+    [(answer "Still here.")] (fn [_])
+    (fn [type! shows! running]
+      (shows! "safe: Broken" "(live :undo) brings them back")
+      (type! "Are you there?\r")
+      (shows! "Still here.")
+      (type! "(exit)\r")
+      @running)))

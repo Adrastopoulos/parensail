@@ -4,12 +4,14 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.image :as image]
+            [parensail.image.store :as store]
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.link :as link]
             [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file.attribute FileAttribute]
+           [java.util.concurrent LinkedBlockingQueue]))
 
 (defn- cell [id code]
   (http/sse {:choices [{:delta {:reasoning_content (str "private-" id)
@@ -207,19 +209,16 @@
           (is (= 1 (count (filter #(= "system" (:role %)) (sent requests 4)))))
           (is (not-any? #(some (comp #{"x"} :id) (:tool_calls %)) (sent requests 4))))))))
 
-(deftest an-interface-that-cannot-open-or-stops-drawing-gives-way-to-the-release
-  (doseq [[broken problem]
-          [;; Neither happens in a trial, which has no draft and no real chat.
-           [(changed "parensail.ui.console/start!" "(let [direct? (= :repl action)" "(let [_ (when (seq draft) (while true)) direct? (= :repl action)")
-            #"computed for 5 seconds"]
-           [(str "(defn alive? [] (when (seq (:prompt @(:state @client/current))) (while true)) true)") #"computed for 5 seconds"]]
-          :let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))
-                opens? (not (str/includes? broken "alive?"))
-                name (if (str/includes? broken "alive?") "parensail.ui.console/alive?" "parensail.ui.console/start!")
-                events (java.util.concurrent.LinkedBlockingQueue.) live (promise)
-                view {:id "1" :state {:model "m" :prompt "real"} :policy {:mode :workspace} :settings {:workspace "/real"}
-                      :meter {} :skills {} :sources [] :web-results [] :functions {} :jobs {} :windows {} :build {:mode :installed}
-                      :live {:definitions [] :saved? true :undo 0}}]]
+(defn- with-interface
+  "Calls f with an image that has a terminal interface, and with the queue of what that
+  reports: [:open definitions] for each interface, [:note text] and [:fatal text]."
+  [saved f]
+  (let [dir (.toFile (Files/createTempDirectory "start" (make-array FileAttribute 0)))
+        events (LinkedBlockingQueue.) live (promise)
+        view {:id "1" :state {:model "m" :prompt "real"} :policy {:mode :workspace} :settings {:workspace "/real"}
+              :meter {} :skills {} :sources [] :web-results [] :functions {} :jobs {} :windows {} :build {:mode :installed}
+              :live {:definitions [] :saved? true :undo 0}}]
+    (when saved (store/save! {:state-dir dir} nil saved nil))
     (deliver live (image/open {:state-dir dir}
                               {:on-note #(.put events [:note %]) :on-fatal #(.put events [:fatal %])
                                :calls (zipmap [:git-status :catalog :chats :candidates :directories :jobs] (repeat (constantly nil)))
@@ -228,22 +227,53 @@
                                          (link/tell! link :session view)
                                          (link/call! link :start {:draft "real draft"})
                                          (.put events [:open (:definitions (image/status @live))]))}))
-    (try
-      (image/start! @live)
-      (is (= [:open []] (.take events)))
-      ;; As after a complete turn: a restart keeps the change.
-      (image/redefine! @live name broken)
-      (swap! (:state @live) #(assoc % :proven (:entries %)))
-      (.destroyForcibly ^Process (get-in @(:state @live) [:running :process]))
-      ;; One that cannot open is set aside. One that opens and then fails again and
-      ;; again ends the application, which says how to start without it.
-      (let [seen (loop [seen []]
-                   (let [[kind :as event] (.take events)]
-                     (if (or (= :fatal kind) (= [:open []] event)) (conj seen event) (recur (conj seen event)))))]
-        (is (if opens? (= [:open []] (peek seen)) (= :fatal (first (peek seen)))) (pr-str seen))
-        (is (some (fn [[kind text]] (and (= :note kind) (re-find problem text))) seen) (pr-str seen)))
-      (finally (image/close! @live)
-               (run! io/delete-file (reverse (file-seq dir)))))))
+    (try (f @live events)
+         (finally (image/close! @live)
+                  (run! io/delete-file (reverse (file-seq dir)))))))
+
+(deftest an-interface-that-cannot-open-or-stops-drawing-gives-way-to-the-release
+  (doseq [[name broken]
+          [;; Neither happens in a trial, which has no draft and no real chat.
+           ["parensail.ui.console/start!"
+            (changed "parensail.ui.console/start!" "(let [direct? (= :repl action)" "(let [_ (when (seq draft) (while true)) direct? (= :repl action)")]
+           ["parensail.ui.console/alive?"
+            "(defn alive? [] (when (seq (:prompt @(:state @client/current))) (while true)) true)"]]]
+    (with-interface nil
+      (fn [live ^LinkedBlockingQueue events]
+        (image/start! live)
+        (is (= [:open []] (.take events)))
+        ;; As after a complete turn: a restart keeps the change.
+        (image/redefine! live name broken)
+        (swap! (:state live) #(assoc % :proven (:entries %)))
+        (.destroyForcibly ^Process (get-in @(:state live) [:running :process]))
+        ;; One that cannot open is set aside at once, one that opens and then fails after
+        ;; the third time. The person has the release before and after.
+        (let [seen (loop [seen []]
+                     (let [[kind :as event] (.take events)]
+                       (if (or (= :fatal kind) (= [:open []] event)) (conj seen event) (recur (conj seen event)))))]
+          (is (= [:open []] (peek seen)) (pr-str seen))
+          (is (some (fn [[kind text]] (and (= :note kind) (re-find #"computed for 5 seconds" text))) seen) (pr-str seen)))))))
+
+(deftest saved-changes-that-wait-for-a-turn-can-be-taken-back-but-not-changed
+  (let [name "parensail.live.kept/answer"]
+    (with-interface [{:name name :source "(def answer 42)"}]
+      (fn [live ^LinkedBlockingQueue events]
+        ;; A turn runs, so the changes wait.
+        (reset! (:active live) {})
+        (image/start! live)
+        (is (= [:open [name]] (.take events)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"have not taken over" (image/evaluate! live "1")))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"have not taken over"
+                              (image/redefine! live "parensail.live.kept/other" "(def other 1)")))
+        (image/reset! live)
+        (is (= [] (:definitions (image/status live))))
+        (is (thrown? clojure.lang.ExceptionInfo (image/evaluate! live "parensail.live.kept/answer")))))
+    (with-interface [{:name name :source "(def answer 42)"}]
+      (fn [live ^LinkedBlockingQueue events]
+        (image/start! live)
+        ;; The release, and then the process with the changes.
+        (dotimes [_ 2] (is (= [:open [name]] (.take events))))
+        (is (= "42" (image/evaluate! live "parensail.live.kept/answer")))))))
 
 (deftest undoing-a-change-during-a-turn-does-not-end-that-turn-and-a-later-reset-removes-evaluated-code
   (let [send (changed "parensail.agent.loop/send!" "(:description start)" "(str (:description start) \"LIVE STEP\")")]
