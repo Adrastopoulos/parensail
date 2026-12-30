@@ -18,6 +18,11 @@
 
 ;; Messages
 
+(defn notification?
+  "Whether a prompt only says that a message has come."
+  [text]
+  (boolean (re-find #"^(?:Message|Reply to your question) from another agent \(" text)))
+
 (defn full? "Whether the agent has to answer or read something before more can come." [{:keys [messages notes]}]
   (or (<= message-limit (count @messages)) (<= note-limit (count (:unread @notes)))))
 

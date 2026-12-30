@@ -9,14 +9,17 @@
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.a2a.inbox :as inbox]
             [parensail.protocol.a2a.sent :as sent]
+            [parensail.protocol.desktop :as desktop]
             [parensail.session.history :as history]
             [parensail.session.ledger :as ledger]
+            [parensail.session.watch :as watch]
             [parensail.workspace.host :as host])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.io OutputStream]
            [java.net InetAddress InetSocketAddress URI]
            [java.nio.charset StandardCharsets]
            [java.time Instant]
+           [java.util LinkedHashSet]
            [java.util.concurrent CompletableFuture Executor Executors Flow$Publisher Flow$Subscriber Flow$Subscription LinkedBlockingQueue TimeUnit]))
 
 (def ^:private size-limit (* 256 1024))
@@ -49,11 +52,6 @@
   [{:keys [id] :as task}]
   (str (notice task) " Your final answer goes back to that agent. To ask it something first, use (peer/ask " (pr-str id)
        " \"question\") and end your turn."))
-
-(defn notification?
-  "Whether a prompt only says that a message has come."
-  [text]
-  (boolean (re-find #"^(?:Message|Reply to your question) from another agent \(" text)))
 
 (defn- beside-turn [{:keys [id] :as task}]
   (str (notice task) " To answer during this turn, use (peer/answer " (pr-str id)
@@ -228,6 +226,47 @@
                                              (catch Exception _ nil))]
                  {:done (boolean (and (string? id) (boolean? allow) (answer! id allow)))})))))
 
+(defn changed!
+  "Pass an event to this chat's attached readers, if it has any."
+  [post event]
+  (when-let [tracker (some-> post :chat deref :tracker)] (watch/changed! tracker event)))
+
+(defn- apply-action!
+  "Only the person can reach this path. A generation ends with the owner of the chat."
+  [chat {:keys [generation id op text question allow] :as request}]
+  ;; Pin the target and reserve the request together. Never hold the publication lock
+  ;; across a call to the terminal: the call can wait for a change of session.
+  (let [{:keys [desktop! answer!]}
+        (locking chat
+          (let [{:keys [tracker accepted] :as current} @chat]
+            (when (and tracker (= generation (:generation tracker)) (= (:chat request) (:id current))
+                       (string? id) (<= 1 (count id) 128) (desktop/remember! accepted id))
+              current)))]
+    (boolean
+     (and desktop!
+          (case op
+            "answer" (and (string? question) (boolean? allow) (answer! question allow))
+            "send" (and (string? text) (not (str/blank? text)) (<= (count text) 65536)
+                        (desktop! op {:text text}))
+            ("stop" "close") (desktop! op {})
+            false)))))
+
+(defn- serve-desktop! [chat current ^HttpExchange exchange]
+  (let [bytes (.readNBytes (.getRequestBody exchange) (inc size-limit))
+        {:keys [op generation cursor] :as request}
+        (when (and (json? exchange) (<= (alength bytes) size-limit))
+          (try (json/read-str (String. bytes StandardCharsets/UTF_8) :key-fn keyword :extra-data-fn json/on-extra-throw)
+               (catch Exception _ nil)))
+        tracker (:tracker current)]
+    (cond
+      (not (and tracker (= (:id current) (:chat request)))) (refuse! exchange 404 "Chat not open")
+      (= "summary" op) (respond! exchange 200 (json/write-str (watch/summary tracker)))
+      (= "view" op) (let [view (try (watch/view tracker generation cursor)
+                                    (catch clojure.lang.ExceptionInfo e (if (:closed (ex-data e)) :closed (throw e))))]
+                      (if (= :closed view) (refuse! exchange 409 "Chat replaced")
+                          (respond! exchange 200 (json/write-str {:view view}))))
+      :else (respond! exchange 200 (json/write-str {:done (apply-action! chat request)})))))
+
 (defn- handler [{:keys [url chat]}]
   (reify HttpHandler
     (handle [_ exchange]
@@ -241,6 +280,10 @@
             (or (.getFirst headers "Origin") (not= (.getAuthority (URI/create url)) (.getFirst headers "Host")))
             (refuse! exchange 403 "Forbidden")
             (= ["GET" "/.well-known/agent-card.json"] [method path]) (respond! exchange 200 (sdk "card-text" url))
+            (= ["POST" "/desktop"] [method path])
+            (if (and secret (peers/person? secret (bearer exchange)))
+              (serve-desktop! chat current exchange)
+              (refuse! exchange 401 "Unauthorized"))
             (#{["GET" "/question"] ["POST" "/answer"]} [method path])
             (if (and secret (peers/person? secret (bearer exchange)))
               (serve-person! current method exchange)
@@ -262,7 +305,9 @@
       (:secret (ledger/put! ledger :peers "secret" {:secret (peers/secret)}))))
 
 (defn- withdraw! [{:keys [settings chat]}]
-  (when-let [{:keys [id]} (first (reset-vals! chat nil))] (peers/withdraw! settings id)))
+  (when-let [{:keys [id tracker]} (locking chat (first (reset-vals! chat nil)))]
+    (when tracker (watch/close! tracker))
+    (peers/withdraw! settings id)))
 
 (defn serve!
   "Says which session now gets the messages. Another chat than before means that
@@ -283,7 +328,11 @@
                                                  :open? (fn [id] (some #(= id (:id %)) (inbox/messages inbox)))
                                                  :withdraw! (fn [id] (some-> (inbox/remove! inbox id) :end (deliver true)))}))))
                 :outbox (or outbox (sent/open settings ledger id))}]
-    (reset! chat opened)
+    (locking chat
+      (when-let [tracker (:tracker @chat)] (watch/close! tracker))
+      (reset! chat (cond-> opened
+                     (and (:desktop! session) (:store session))
+                     (assoc :desktop! (:desktop! session) :tracker (watch/open session) :accepted (LinkedHashSet.)))))
     (peers/publish! settings {:id id :url url :secret (:secret opened) :workspace workspace})
     (sent/resume! session (:outbox opened))
     (when-not server

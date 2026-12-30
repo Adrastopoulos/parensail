@@ -215,6 +215,16 @@
 (defn- send! [app text]
   (interaction/enqueue! app text :steer #(client/prompt! text)))
 
+(defn desktop!
+  "A desktop sends a message, never terminal keys, forms or shell commands."
+  [chat op text]
+  (when-let [{:keys [ui] :as current} @app]
+    (when (= chat (:id @client/current))
+      (case op
+        "send" (do (term/echo! ui text) (send! current text) true)
+        "stop" (do (interaction/stop! current) true)
+        false))))
+
 (defn- submit-line! [{:keys [ui direct?] :as app} input]
   (let [[kind line] (commands/parse input)
         form? (or direct? (= :form kind))

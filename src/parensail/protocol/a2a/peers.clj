@@ -104,12 +104,17 @@
         (let [request (-> (HttpRequest/newBuilder (URI/create (str url path)))
                           (.header "Authorization" (str "Bearer " (token secret person-name)))
                           (.header "Content-Type" "application/json")
-                          (.timeout (Duration/ofSeconds 5))
+                          (.timeout (Duration/ofSeconds (if (= "view" (:op body)) 25 5)))
                           (.method method (HttpRequest$BodyPublishers/ofString (if body (json/write-str body) ""))) .build)
               response (.send client request (HttpResponse$BodyHandlers/ofString))]
           (if (= 200 (.statusCode response)) (json/read-str (.body response) :key-fn keyword) :older)))
       (catch IOException _ :closed))
     :closed))
+
+(defn desktop!
+  "Sends one operator request. An unknown effect is never sent again."
+  [settings id op fields]
+  (as-person settings id "POST" "desktop" (assoc fields :chat id :op op)))
 
 (defn question
   "What an open chat asks the person now: :id, the whole :text and its :folder. An empty

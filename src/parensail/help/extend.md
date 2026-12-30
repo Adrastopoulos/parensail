@@ -12,6 +12,7 @@ Rules are Markdown files in `.agents/rules`, of a project or of your home. The f
 
 `:hooks-file` in the settings names a file with Clojure, which runs with the rights of your account. Its last value is a map of functions, all optional:
 
+- `:activity` adds rows to the desktop when you open or refresh a chat. It receives only `{:session id}` and returns a vector of `{:id "…" :label "…" :state "…"}`. The agent does not get these rows.
 - `:before-call` can refuse a call of the model.
 - `:on-cell` observes an approved cell that can write, before it starts and when it ends.
 - `:on-message` gets each prompt and answer.

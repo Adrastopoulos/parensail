@@ -44,7 +44,8 @@
         part (System/getenv "PART")]
     (when (empty? names) (stop! "No test files found. Add a *_test.clj file under test."))
     (doseq [n requested] (when-not (available n) (no-tests! n)))
-    (run! compile '[parensail.main parensail.image.start parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])
+    (run! compile '[parensail.main parensail.image.start parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk
+                    parensail.protocol.workspace parensail.session.owner])
     (spit "target/running/names" (str (str/join "\n" (if (str/blank? part) selected (select-part selected requested part))) "\n"))))
 
 (defn- run-one! [n]
