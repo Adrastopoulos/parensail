@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
           test "$(cat answer)" = 42
-          test "$(printf '(def n 41)\n(inc n)\n(exit)\n' | "$cli" repl | tail -1)" = 42
+          test "$(printf '(def n 41)\n(inc n)\n/quit\n' | "$cli" repl | tail -1)" = 42
           test "$("$cli" --auto eval '(:exit (project/run "clojure" "-Sdescribe"))')" = 0
           cd "$GITHUB_WORKSPACE"
           test "$("$cli" --auto eval '(:exit (project/run "clojure" "-Srepro" "-M:test" "-n" "parensail.commands-test"))')" = 0
