@@ -2,10 +2,13 @@
 program says READY, the window gets another size. When it says WINCH at the end of a
 line, somebody types Ctrl+C.
 terminal.py PROGRAM ARGUMENT ..."""
-import fcntl, os, pty, select, struct, sys, termios, time
+import fcntl, os, pty, select, signal, struct, sys, termios, time
 
 pid, terminal = pty.fork()
 if pid == 0:
+    # A script that starts this with & makes it ignore Ctrl+C, and each program would inherit that.
+    for ignored in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(ignored, signal.SIG_DFL)
     # A shell between them, as at a prompt: the program is not the first of its session.
     os.execv("/bin/sh", ["sh", "-c", '"$@"; exit $?', "sh"] + sys.argv[1:])
 shown, sized, typed, started = b"", False, False, time.time()
