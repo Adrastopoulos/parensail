@@ -57,11 +57,11 @@
   "The tasks of a chat, which a restart keeps."
   ^TaskStore [ledger]
   (let [tasks (InMemoryTaskStore.)]
-    (doseq [json (vals (ledger/entries ledger :tasks))] (.save tasks (JsonUtil/fromJson json Task) false))
+    (doseq [json (vals (ledger/entries ledger :a2a))] (.save tasks (JsonUtil/fromJson json Task) false))
     (reify
       TaskStore
       (save [_ task replicated?]
-        (ledger/put! ledger :tasks (.id task) (JsonUtil/toJson task))
+        (ledger/put! ledger :a2a (.id task) (JsonUtil/toJson task))
         (.save tasks task replicated?))
       (get [_ id] (.get tasks id))
       (delete [_ id] (.delete tasks id))
