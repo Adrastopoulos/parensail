@@ -64,6 +64,7 @@
 
 (defn wake! [id] (try (call! :wake id) (finally (link/settle! @core))))
 (defn updated! [] (try (call! :updated) (finally (link/settle! @core))))
+(defn pursue! [] (try (call! :pursue) (finally (link/settle! @core))))
 (defn receive! [] (try (call! :receive) (finally (link/settle! @core))))
 (defn aside! [question] (call! :aside question))
 (defn evaluate! [code] (try (call! :evaluate code) (finally (link/settle! @core))))

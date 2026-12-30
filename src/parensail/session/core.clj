@@ -26,6 +26,7 @@
             [parensail.hooks :as hooks]
             [parensail.workspace.host :as host]
             [parensail.image :as image]
+            [parensail.agent.goal :as goal]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.mcp :as mcp]
             [parensail.session.media :as media]
@@ -436,7 +437,7 @@
         (event! {:type :result :id id :text (or (ex-message e) "Interrupted") :error? true})
         (throw e)))))
 
-(declare functions)
+(declare functions prompt!)
 
 (defn- run-turn! [{:keys [settings] :as session} params messages prompt]
   ;; The same loop runs in the live image, or in this process for a client
@@ -569,7 +570,7 @@
                      {:messages (conj messages (merge {:role "user"} (attachment/content prompt)))
                       :context #(:context @state) :update! #(swap! state update :context %) :job compaction
                       :capacity (capacity/of settings model measured #(tell-unlisted! session model)) :images #(media/room-used images %) :recall? true
-                      :notice? #(or (= background-news %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
+                      :notice? #(or (= background-news %) (goal/prompt? %) (a2a/notification? %)) :asked #(some-> (:post settings) a2a/asked)
                       :on-cut #(tell-cut! session model %)
                       :complete (cuttable session
                                           (complete (assoc request :until end :deadline (when persistent? end)
@@ -620,6 +621,16 @@
       (delegate/tidy! (:agent-env session))
       (doseq [message (drop (inc (count messages)) completed) :when (= "assistant" (:role message))]
         (hooks/heard! (:hooks-run session) message)))))
+
+(defn pursue!
+  "Runs on the regular turn lane. Takes the next step to the goal of the chat, and returns
+  whether that was a turn."
+  [{:keys [state background goals event!] :as session}]
+  (goal/pursue! goals {:evaluate! (partial evaluate! session) :running #(jobs/running background) :event! event!
+                       :prompt! (fn [text]
+                                  (let [before (count (:messages @state))]
+                                    (prompt! session text)
+                                    (boolean (some #(= "tool" (:role %)) (drop before (:messages @state))))))}))
 
 (defn- within! [^Duration budget run!]
   (if-not budget
@@ -1021,6 +1032,7 @@
                              (lost! {:state state :worker worker :event! event!} @worker)))
             left (or (:left kept) (unfinished/open ledger background event!))
             heard! (fn [] (unfinished/heard! left) (delegate/heard! agent-env))
+            goals (or (:goals kept) (goal/open ledger event!))
             operations (cond-> inspect
                          connection
                          (assoc "session/recall"
@@ -1040,6 +1052,7 @@
                          navigation (into (code/operations navigation broker))
                          true (into (jobs/operations broker))
                          (and wakes? (:post settings)) (into (a2a/operations broker))
+                         wakes? (into (goal/operations goals))
                          (not read-only?) (assoc "project/add-dir"
                                                  {:usage (str "(project/add-dir \"/absolute/path\") asks the user to let you also change files there,"
                                                               " such as a worktree of this repository.")
@@ -1049,7 +1062,7 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :signs signs :condition #(condition state meter signs background question) :asking asking :question question :answer! answer! :refused refused :ledger ledger :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            session {:id id :signs signs :condition #(condition state meter signs background question) :asking asking :question question :answer! answer! :refused refused :ledger ledger :goals goals :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary
