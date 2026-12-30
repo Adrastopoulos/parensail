@@ -279,8 +279,6 @@
           (is (not (str/includes? (pr-str found) "private body")))
           (write! home path (skill "check" "Shared." "updated"))
           (is (str/ends-with? (invoke found "skill/load" "check") "updated")))
-        (let [explicit (config/settings {:guidance-dir (str global)} {} {"HOME" (str home)})]
-          (is (empty? (:skills (guidance/discover (assoc explicit :workspace (str workspace)))))))
         (write! workspace path (skill "check" "Project."))
         (refused #"user:check or workspace:check"
                  (invoke (guidance/discover settings) "skill/load" "check"))

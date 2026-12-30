@@ -21,14 +21,6 @@
   (let [home (str (System/getProperty "user.home") "/")]
     (if (str/starts-with? (str file) home) (str "~/" (subs (str file) (count home))) (str file))))
 
-(defn- guidance-root [path]
-  (cond
-    (nil? path) (default-dir)
-    (and (string? path) (str/starts-with? path "~/"))
-    (io/file (System/getProperty "user.home") (subs path 2))
-    (and (string? path) (.isAbsolute (io/file path))) (io/file path)
-    :else (throw (ex-info ":guidance-dir must be an absolute path or start with ~/." {}))))
-
 (defn- price? [price]
   (and (map? price) (:input price) (:output price)
        (every? #{:input :output :cache-read :cache-write :cache-write-long} (keys price))
@@ -98,8 +90,8 @@
     (when (= "persistent" effort)
       (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use --persist TIME or (persist \"8h\" \"goal\")." {})))
     (assoc config
-           :guidance-dir (guidance-root (:guidance-dir config))
-           :user-home (when-not (:guidance-dir config) (user-home env))
+           :guidance-dir (default-dir)
+           :user-home (user-home env)
            :provider provider :profile profile
            :model-override (:model opts) :effort-override (:effort opts)
            :model (or (:model opts) (env "PARENSAIL_MODEL") (:model profile) (:model config))

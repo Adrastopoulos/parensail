@@ -104,7 +104,9 @@
                                [(str (io/file checkout "test" "support" "trial.clj")) (System/getProperty "user.dir") (str home)]))
                   (.redirectErrorStream true)
                   (.redirectOutput (ProcessBuilder$Redirect/to log)))
-        _ (doto (.environment builder) (.remove "PARENSAIL_CONFIG") (.put "XDG_STATE_HOME" (str (io/file home "state"))))
+        _ (doto (.environment builder) (.remove "PARENSAIL_CONFIG")
+            ;; The instructions and rules of who builds this do not belong in the trial.
+            (.put "HOME" (str home)) (.put "XDG_CONFIG_HOME" (str (io/file home "config"))) (.put "XDG_STATE_HOME" (str (io/file home "state"))))
         exit (.waitFor (.start builder))
         processes (io/file home "processes")]
     (when-not (and (zero? exit)
