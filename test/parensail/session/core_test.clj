@@ -8,6 +8,7 @@
             [parensail.security.permissions :as permissions]
             [parensail.provider :as provider]
             [parensail.repl.host :as repl]
+            [parensail.agent.jobs :as jobs]
             [support.http :as http]
             [support.turns :as turns]
             [parensail.session.core :as session]
@@ -42,6 +43,33 @@
                  exchange))))))
 
 (defn- last-work [requests] (last (filter :body (remove notes? requests))))
+
+(deftest a-repl-that-starts-while-its-chat-closes-ends-with-the-chat
+  (let [workspace (.toFile (Files/createTempDirectory "closing" (make-array FileAttribute 0)))
+        start repl/start]
+    (try
+      (doseq [[begin! outcome] [[#(session/evaluate! % "(spit \"ran\" \"x\")") InterruptedException]
+                                ;; The REPL that starts before the first cell needs it.
+                                [session/warm! nil]]]
+        (let [starting (promise) closed (promise) started (promise)]
+          (with-redefs [repl/start (fn [& args]
+                                     (deliver starting true)
+                                     ;; Neither the start nor the end of a chat can hurry the other.
+                                     (try @closed (catch InterruptedException _ @closed))
+                                     (let [worker (apply start args)] (deliver started worker) worker))]
+            (let [s (session/open-session {:workspace workspace :interactive? true :event! identity :approve (constantly true)})
+                  work (future (try (begin! s) nil (catch Throwable e (class e))))
+                  _ @starting
+                  closing (future ((:close! s)))]
+              (while (not (jobs/closed? (:background s))) (Thread/sleep 5))
+              (when outcome @closing)
+              (deliver closed true)
+              @closing
+              (is (= outcome @work))
+              (is (.waitFor ^Process (:process @started) 30 java.util.concurrent.TimeUnit/SECONDS))
+              (is (nil? @(:worker s)))))))
+      (is (empty? (.list workspace)) "the cell of a closed chat does not run")
+      (finally (run! io/delete-file (reverse (file-seq workspace)))))))
 
 (deftest a-resumed-chat-hears-once-that-its-definitions-are-gone
   (let [root (.toFile (Files/createTempDirectory "fresh" (make-array FileAttribute 0)))
