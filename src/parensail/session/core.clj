@@ -38,6 +38,7 @@
             [parensail.security.policy :as policy]
             [parensail.workspace.process :as process]
             [parensail.workspace.project :as project]
+            [parensail.agent.question :as question]
             [parensail.provider :as provider]
             [parensail.agent.recall :as recall]
             [parensail.repl.host :as repl]
@@ -60,8 +61,8 @@
 (def ^:private ^:dynamic *cell*
   "The evaluation that this thread serves: whether the person :denied? a request,
   the images :attached, the :command that runs, :away? when no turn waits for it
-  any more, the :clock that stops while the person is asked, the :shown ID of the
-  cell on the screen, and the failure of a command that the cell left :unhandled."
+  any more, the :clock that stops while the person is asked, the :budget of its
+  questions to a model, the :shown ID of the cell on the screen, and the failure of a command that the cell left :unhandled."
   nil)
 
 (defn- tagged
@@ -70,7 +71,8 @@
   (if-let [id (:shown *cell*)] (assoc event :cell id) event))
 
 (defn- new-cell [shown]
-  {:shown shown :unhandled (volatile! nil) :denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})})
+  {:shown shown :unhandled (volatile! nil) :denied? (volatile! nil) :attached (atom []) :command (atom nil) :away? (volatile! false) :clock (atom {:paused 0 :questions 0})
+   :budget (question/budget)})
 
 (defn- image-messages [{:keys [messages pending pending-images]}]
   (cond-> (vec messages) (seq pending-images) (conj {:role "user" :content pending :images pending-images})))
@@ -1047,6 +1049,8 @@
                                 {:usage (str "(session/recent [n [opts]]) last 1-20 tool titles, excerpts and recall indices (default 8)."
                                              " Use {:before index} to move back, including when you lack search terms.")
                                  :invoke (fn [& args] (apply recall/recent (:messages @state) args))})
+                         ;; The prelude defines helpers. It does not spend tokens.
+                         connection (into (question/operations (assoc broker :model-now #(:model @state) :budget-now #(when @worker (:budget *cell*)))))
                          (and store (:global-resume? settings) (not read-only?)) (into (transcript/operations broker))
                          (not read-only?) (into (capabilities/operations broker))
                          navigation (into (code/operations navigation broker))
