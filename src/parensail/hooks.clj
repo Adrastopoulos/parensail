@@ -14,7 +14,7 @@
 
 (def ^:private taken
   "Namespaces of the REPL that are not free for the person's functions."
-  #{"agent" "app" "clojure" "code" "file" "git" "host" "io" "job" "json" "mcp" "memory" "peer" "policy" "project" "repl" "rule"
+  #{"agent" "app" "clojure" "code" "file" "git" "goal" "host" "io" "job" "json" "mcp" "memory" "model" "peer" "policy" "project" "repl" "rule"
     "runtime" "self" "session" "sh" "skill" "str" "user" "web"})
 
 (defn- check! [ok? & text]
