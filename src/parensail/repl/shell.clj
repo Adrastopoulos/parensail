@@ -17,7 +17,7 @@
   (constantly nil))
 
 (def ^:dynamic *returned!*
-  "Gets the result of each command that the cell itself has to look at."
+  "Gets the result of each command that the cell itself has to look at, and its arguments."
   (constantly nil))
 
 (defn- drain [^InputStream stream encoding]
@@ -57,7 +57,7 @@
   Options such as :dir and :in follow, as for clojure.java.shell/sh."
   [& args]
   (let [result (run args)]
-    (*returned!* result)
+    (*returned!* result args)
     result))
 
 (def ^:private shown-limit 4000)
