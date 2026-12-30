@@ -1,9 +1,13 @@
 (ns integration.examples-test
   "The files in examples do what they say."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [are deftest is]]
-            [parensail.security.policy :as policy]))
+            [parensail.platform.program :as program]
+            [parensail.security.policy :as policy])
+  (:import [java.nio.file Files LinkOption]
+           [java.nio.file.attribute FileAttribute]))
 
 (load-file "examples/programs.clj")
 (alias 'programs 'programs)
@@ -71,3 +75,20 @@
   (is (= [{:program "git" :args ["push"] :env {"GIT_DIR" "a b"}}] (:programs (programs/of-line "GIT_DIR='a b' git push"))))
   (is (= {"A" "1"} (:env (last (:programs (programs/of-line "env A=1 ls"))))))
   (is (= [{:program "git" :args ["commit" "-m" "a; env"] :env {}}] (:programs (programs/of-argv ["/usr/bin/git" "commit" "-m" "a; env"])))))
+
+(deftest a-lasting-chat-opens-the-chat-that-it-began-wherever-the-status-has-its-id
+  (let [root (.toFile (.toRealPath (Files/createTempDirectory "lasting" (make-array FileAttribute 0)) (make-array LinkOption 0)))
+        ;; JSON writes this name with an escape.
+        dir (str (doto (io/file root "Büro") .mkdir))
+        old {:id "old" :workspace dir}
+        moved {:workspace "/elsewhere" :id "moved"}
+        other {:id "other" :workspace "/elsewhere"}
+        status (fn [& chats] (str/join "\n" (map #(json/write-str % :escape-slash false) chats)))]
+    (try
+      (doseq [chat [{:workspace dir :title "test" :id "abc"} {:id "abc" :workspace dir :title "test"}]
+              [before after] [["" (status chat)]
+                              [(status old moved) (status (assoc moved :workspace dir) other chat old)]]]
+        (let [{:keys [exit out]} (program/ask! {:seconds 20 :errors? true} "sh" "test/support/lasting-chat.sh" dir before after)]
+          (is (= 0 exit) out)
+          (is (str/includes? (str out) "\nresume\nabc\n") out)))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
