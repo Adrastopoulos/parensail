@@ -1,5 +1,6 @@
 (ns parensail.config-test
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.config :as config])
   (:import [java.io File]))
@@ -10,6 +11,21 @@
       (spit file text)
       (config/read-config (.getPath file))
       (finally (.delete file)))))
+
+(deftest a-broken-settings-file-is-named-with-the-line-and-without-its-content
+  (doseq [[text line] [["{:provider :l\n :providers {:l {:model \"sk-1\"}\n" 2]
+                       ["{:provider :l\n :key 1sk-1 :model \"m\"}" 2]
+                       ["{:provider :l :model \"sk-1\" :full}" 1]
+                       ["" nil]
+                       [":model \"sk-1\"" nil]]]
+    (let [file (File/createTempFile "parensail-config" ".edn")]
+      (try
+        (spit file text)
+        (let [error (try (config/read-config (str file)) nil (catch Exception e e))]
+          (is (str/includes? (ex-message error) (str file)))
+          (is (= (some-> line str) (second (re-find #"line (\d+)" (ex-message error)))) text)
+          (is (not (str/includes? (pr-str (Throwable->map error)) "sk-1"))))
+        (finally (.delete file))))))
 
 (deftest credentials-for-the-environment-endpoint-never-follow-a-profile-switch
   (let [env {"PARENSAIL_API_KEY" "env-only" "PARENSAIL_BASE_URL" "https://example.org/v1"

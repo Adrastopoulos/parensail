@@ -4,7 +4,8 @@
             [clojure.string :as str]
             [parensail.hooks :as hooks]
             [parensail.protocol.mcp.config :as mcp-config]
-            [parensail.security.policy :as policy]))
+            [parensail.security.policy :as policy])
+  (:import [clojure.lang LineNumberingPushbackReader]))
 
 (defn- default-dir []
   (io/file (or (System/getenv "XDG_CONFIG_HOME") (io/file (System/getProperty "user.home") ".config"))
@@ -35,12 +36,21 @@
       (.isAbsolute (io/file path)) (io/file path)
       :else (io/file (System/getProperty "parensail.workspace" ".") path))))
 
+(defn- read-settings [file]
+  (with-open [in (LineNumberingPushbackReader. (io/reader file))]
+    (let [config (try (edn/read {:eof nil} in)
+                      (catch RuntimeException e
+                        ;; The message of the reader can quote a key from the file.
+                        (let [line (or (second (re-find #"starting at line (\d+)" (str (ex-message e)))) (.getLineNumber in))]
+                          (throw (ex-info (str "The settings in " file " are not valid EDN. Look near line " line " for a bracket or a quote that is missing.") {})))))]
+      (when-not (map? config) (throw (ex-info (str "The settings in " file " must be a map in { }.") {})))
+      config)))
+
 (defn read-config [path]
   ;; Project files are editable by the worker. Never discover executable settings there.
   (let [file (settings-file path)]
     (if (or path (System/getenv "PARENSAIL_CONFIG") (.exists file))
-      (let [config (edn/read-string (slurp file))]
-        (when-not (map? config) (throw (ex-info "Expected a configuration map." {})))
+      (let [config (read-settings file)]
         (when (and (contains? config :executables) (not (vector? (:executables config))))
           (throw (ex-info "Expected a vector of file paths for :executables." {})))
         (doseq [key [:command-timeout-seconds]]
