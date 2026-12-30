@@ -27,6 +27,16 @@
               (is (= effort (get-in with-effort (into [:body] effort-path))))
               (is (not (contains? (:body without-effort) (first effort-path)))))))))))
 
+(deftest a-limit-of-the-output-is-sent-and-its-refusal-can-be-told-from-others
+  (doseq [[protocol key end] [[:openai-chat :max_tokens {:choices [{:delta {:content "It"} :finish_reason "length"}]}]
+                              [:openai-responses :max_output_tokens {:type "response.incomplete" :response {:incomplete_details {:reason "max_output_tokens"}}}]
+                              [:anthropic-messages :max_tokens {:type "message_delta" :delta {:stop_reason "max_tokens"}}]]]
+    (testing protocol
+      (with-provider protocol [(sse end)]
+        (fn [connection requests]
+          (is (:output-limit? (ex-data (error-of #(complete connection prompt :output-limit 500)))))
+          (is (= 500 (get-in (first @requests) [:body key]))))))))
+
 (deftest http-errors-report-the-status-and-message-without-the-credential
   (doseq [[body message] [[(json/write-str {:error {:message (str "Bad key " api-key)}}) ": Bad key [redacted]"]
                           [(json/write-str [{:error {:message "Bad key"}}]) ": Bad key"]
