@@ -15,6 +15,6 @@
    :run (fn ([{:keys [session]}] (:model @(:state session)))
           ([_ id]
            (when-not (and (string? id) (re-matches #"\S+" id)) (throw (ex-info "Usage: (model \"id\")" {})))
-           (client/set-model! id)
+           (client/call! :set-model id)
            id))
    :show (fn [{:keys [ui]} id] (term/note! ui (str "Model: " id)))})

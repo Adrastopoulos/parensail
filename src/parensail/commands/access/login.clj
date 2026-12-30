@@ -10,8 +10,8 @@
 (def command
   {:repl? true :args "[server]"
    :help "List the sign-ins of your MCP servers and model services, or sign in to one through the browser"
-   :run (fn ([_] (vec (client/logins)))
-          ([_ server] (client/login! server) [{:server server :state :signed-in}]))
+   :run (fn ([_] (vec (client/call! :logins)))
+          ([_ server] (client/call! :login server) [{:server server :state :signed-in}]))
    :show (fn [{:keys [ui]} logins]
            (let [width (reduce max 1 (map (comp count :server) logins))]
              (term/message! ui (if (seq logins)

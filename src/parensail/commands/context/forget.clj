@@ -4,5 +4,5 @@
 
 (def command
   {:args "id" :required? true :help "Remove one fact from memory"
-   :run (fn [_ id] (client/forget-memory! id) id)
+   :run (fn [_ id] (client/call! :forget-memory id) id)
    :show (fn [{:keys [ui]} id] (term/note! ui (str "Removed " id ".")))})
