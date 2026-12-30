@@ -75,6 +75,22 @@
           (is (not (str/starts-with? (cell (shell (str "cat " (.getParent (io/file repo)) "/key"))) "0")))
           (is (empty? @asked)))))))
 
+(deftest a-new-signing-key-counts-for-the-next-commit-of-an-open-chat
+  (with-repository
+    (fn [repo]
+      (let [root (.getParentFile (io/file repo)) signers (io/file root "signers") next-key (str (io/file root "next"))]
+        (with-session repo true
+          (fn [cell _]
+            (is (str/includes? (cell (shell commit)) "done"))
+            (sh "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-C" "next" "-f" next-key)
+            (git! repo "config" "user.signingkey" (str next-key ".pub"))
+            ;; The person has given up the old key.
+            (io/delete-file (io/file root "key"))
+            (spit signers (str email " " (slurp (str next-key ".pub"))) :append true)
+            (is (str/includes? (cell (shell commit)) "done"))))
+        (is (= ["G Next" "G Next" "G First change"] (str/split-lines (git! repo "log" "--format=%G? %s"))))
+        (is (apply distinct? (str/split-lines (git! repo "log" "-2" "--format=%GF"))))))))
+
 (deftest hooks-and-configuration-stay-as-they-were
   (with-repository
     (fn [repo]

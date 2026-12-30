@@ -142,18 +142,32 @@ exit 1;
     (boolean (or (re-find (re-pattern (str "\\Atree [0-9a-f]{40,64}\\n(?:parent [0-9a-f]{40,64}\\n)*author [^\\n]*\\ncommitter " person)) text)
                  (re-find (re-pattern (str "\\Aobject [0-9a-f]{40,64}\\ntype [a-z]+\\ntag [^\\n]+\\ntagger " person)) text)))))
 
-(defn- sign [{:keys [workspace program key literal? scratch]} ^bytes data]
-  (let [file (File/createTempFile "object" nil (io/file scratch))
-        signature (io/file (str file ".sig"))]
-    (try
-      (io/copy data file)
-      (let [command (host/command workspace (cond-> [program "-Y" "sign" "-n" "git" "-f" key]
-                                              literal? (conj "-U")
-                                              true (conj (str file))))
-            _ (.putAll (.environment command) quiet-ssh)
-            {:keys [exit]} (host/execute command nil 60)]
-        (when (and (zero? exit) (.isFile signature)) (slurp signature)))
-      (finally (.delete file) (.delete signature)))))
+(defn- signing-key
+  "The user.signingkey of the configuration as it is now: a file, or the key itself."
+  [workspace]
+  (output workspace "config" "--type=path" "--get" "user.signingkey"))
+
+(defn- sign
+  "Reads the key and the program for each signature, because the user can change them
+  while a chat is open. The configuration must still be out of the agent's reach."
+  [{:keys [workspace scratch]} ^bytes data]
+  (check-config! workspace)
+  (when-let [key (signing-key workspace)]
+    (let [literal (or (second (re-matches #"(?s)key::(.*)" key)) (re-matches #"(?s)(?:ssh|ecdsa|sk)-.*" key))
+          program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")
+          temporary #(File/createTempFile % nil (io/file scratch))
+          key-file (when literal (doto ^File (temporary "key") (spit literal)))
+          ^File file (temporary "object")
+          signature (io/file (str file ".sig"))]
+      (try
+        (io/copy data file)
+        (let [command (host/command workspace (cond-> [program "-Y" "sign" "-n" "git" "-f" (str (or key-file key))]
+                                                literal (conj "-U")
+                                                true (conj (str file))))
+              _ (.putAll (.environment command) quiet-ssh)
+              {:keys [exit]} (host/execute command nil 60)]
+          (when (and (zero? exit) (.isFile signature)) (slurp signature)))
+        (finally (.delete file) (.delete signature) (some-> ^File key-file .delete))))))
 
 (def ^:private object-limit 1048576)
 
@@ -218,12 +232,6 @@ exit 1;
     (.setExecutable file true)
     (str file)))
 
-(defn- signing-key [workspace scratch]
-  (when-let [key (output workspace "config" "--type=path" "--get" "user.signingkey")]
-    (if-let [literal (or (second (re-matches #"(?s)key::(.*)" key)) (re-matches #"(?s)(?:ssh|ecdsa|sk)-.*" key))]
-      (let [file (io/file scratch "key.pub")] (spit file literal) {:key (str file) :literal? true})
-      {:key key})))
-
 (defn- config-env
   "Settings for Git in the sandbox, which cannot read the user's own file."
   [settings]
@@ -245,7 +253,7 @@ exit 1;
         reason (cond (not= "ssh" format) "This signature format is not available in the sandbox."
                      (not trusted?) "The sandbox does not sign, because the Git configuration includes a file that the agent can change."
                      (nil? email) "The sandbox does not sign, because Git has no user.email.")
-        key (when (and signed? (nil? reason)) (signing-key workspace private))
+        key (when (and signed? (nil? reason)) (signing-key workspace))
         reason (or reason (when-not key "The sandbox does not sign, because Git has no user.signingkey."))
         ignore (when trusted? (ignore-file workspace))
         settings (concat [["gc.auto" "0"] ["maintenance.auto" "false"]
@@ -261,10 +269,9 @@ exit 1;
                            [["gpg.format" format] ["user.signingkey" "parensail"]
                             [(if (= "openpgp" format) "gpg.program" (str "gpg." format ".program"))
                              (script! dir "sign" (if reason (refusal reason) helper))]]))
-        env (config-env settings)
-        program (or (output workspace "config" "--type=path" "--get" "gpg.ssh.program") "ssh-keygen")]
+        env (config-env settings)]
     ;; Last, because only :close! ends it.
-    (merge {:env env} (when key (serve! dir (merge key {:workspace workspace :scratch private :email email :program program}))))))
+    (merge {:env env} (when key (serve! dir {:workspace workspace :scratch private :email email})))))
 
 (defn open
   "What a sandboxed command needs to commit as this user: :env, a directory to
