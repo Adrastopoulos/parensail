@@ -79,9 +79,11 @@
       (is (thrown-with-msg? Exception #":context-windows" (read-edn config)))))
   (is (= {:context-windows {}} (read-edn "{:context-windows {}}"))))
 
-(deftest routes-reach-the-connection-and-malformed-ones-name-their-service
+(deftest malformed-routes-and-lists-name-their-service
   (let [routes [{:models "claude-*" :protocol :anthropic-messages}]
         config #(read-edn (pr-str {:provider :gateway :providers {:gateway {:base-url "http://localhost:1/v1" :routes %}}}))]
+    (doseq [list ["models" "" :models]]
+      (is (thrown-with-msg? Exception #":list of :a" (read-edn (pr-str {:providers {:a {:list list}}}))) (pr-str list)))
     (is (= routes (:routes (config/connection-options (config/settings (config routes) {} {}) {}))))
     (doseq [routes [{} ["claude-*"] [{}] [{:models "claude-*"}] [{:models "" :protocol :openai-chat}]
                     [{:models ["a"] :protocol :openai-chat}] [{:models "a" :protocol "openai-chat"}]

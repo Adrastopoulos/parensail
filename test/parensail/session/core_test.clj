@@ -301,9 +301,10 @@
                                                                {:slug "plain" :supported_reasoning_levels [{:effort "high"}]}]}))]
     (http/with-provider :openai-chat
       [catalog (apply http/sse (turns/tool-turn :openai-responses)) (apply http/sse (turns/text-turn :openai-responses))
-       (answer "attended") catalog (answer "plain")]
+       (apply http/sse (turns/text-turn :openai-responses)) catalog (apply http/sse (turns/text-turn :openai-responses))]
       (fn [{:keys [base-url]} requests]
-        (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :responses-url (str base-url "/alternate")})
+        (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :list "/models?client_version="
+                                            :routes [{:models "*" :protocol :openai-responses :base-url (str base-url "/alternate")}]})
               s (session/open-session {:connection connection :workspace "." :model "deep" :effort "high"
                                        :interactive? true :event! identity})
               limit (Duration/ofMinutes 90)]
@@ -324,10 +325,10 @@
                   (is (re-find #"^The task deadline is \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\. This replaces" (:content deadline)))))
               (is (some #(= "sealed" (:encrypted_content %)) (get-in continued [:body :input])))
               (doseq [{:keys [target body]} [attended plain]]
-                (is (= "POST /v1/chat/completions" target))
-                (is (= "high" (:reasoning_effort body))))
-              (is (str/includes? (pr-str (peek (get-in plain [:body :messages]))) "time limit is 1h30m"))
-              (is (not (str/includes? (pr-str (peek (get-in attended [:body :messages]))) "time limit"))))
+                (is (= "POST /v1/alternate/responses" target))
+                (is (= {:effort "high"} (:reasoning body))))
+              (is (str/includes? (pr-str (peek (get-in plain [:body :input]))) "time limit is 1h30m"))
+              (is (not (str/includes? (pr-str (peek (get-in attended [:body :input]))) "time limit"))))
             (finally ((:close! s)))))))))
 
 (deftest stopping-a-form-ends-its-commands-and-keeps-every-definition
