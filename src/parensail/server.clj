@@ -86,10 +86,12 @@
 (defn- event!
   "Shows an event. A notice from before the interface starts waits for it, and one
   from after its end is printed when the terminal is free."
-  [{:keys [peer unsent]} event]
-  (if-let [{:keys [link]} @peer]
-    (link/tell! link :event event)
-    (when (= :notice (:type event)) (swap! unsent conj event))))
+  [{:keys [peer unsent said]} event]
+  (let [notice? (= :notice (:type event))]
+    (if-let [{:keys [link]} @peer]
+      (do (when notice? (swap! said #(vec (take-last 20 (conj % (:text event))))))
+          (link/tell! link :event event))
+      (when notice? (swap! unsent conj event)))))
 
 ;; Turns that outlive their interface
 
@@ -142,7 +144,9 @@
 (defn- lasting!
   "Runs a turn for the interface. If that crashes meanwhile, the next one goes on,
   and so does the next process if this one dies."
-  [{:keys [peer lost tries] :as server} seconds run!]
+  [{:keys [peer lost tries touched said] :as server} seconds run!]
+  (reset! touched true)
+  (reset! said [])
   (let [link (:link @peer)
         fallen? #(boolean (and link (link/closed? link)))
         end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))
@@ -202,18 +206,24 @@
 (def ^:private early-limit "The characters that can wait for the interface." 100000)
 
 (defn- type!
-  "Gives typed text to the interface. What comes while none is open waits for the next
-  one. Before the first one there is no draft and no work, so there Ctrl+C leaves."
+  "Gives typed text to the interface. What comes while none is open, or while another
+  one is to take over, waits for the next one. Before the first one there is no draft and no work, so there Ctrl+C leaves."
   [{:keys [peer early finished]} text]
   (locking early
     (let [{:keys [link ready?]} @peer
-          {:keys [opened?] :as before} @early
+          {:keys [opened? held?] :as before} @early
           waiting (str (:text before) text)]
       (cond
-        (and ready? (or (= "" waiting) (link/tell! link :input waiting))) (reset! early {:text "" :opened? true})
+        (and ready? (not held?) (or (= "" waiting) (link/tell! link :input waiting))) (reset! early {:text "" :opened? true})
         (and (not opened?) (str/includes? text "\u0003")) (deliver finished :exit)
         :else (swap! early assoc :text (subs waiting 0 (min early-limit (count waiting))))))
     nil))
+
+(defn- hold!
+  "Keeps typed text back, or gives it to the interface again."
+  [{:keys [early] :as server} on?]
+  (locking early (swap! early assoc :held? on?))
+  (when-not on? (type! server "")))
 
 (defn- pasted-images [readings]
   (some (fn [paths] (when (every? media/image-file? paths) (mapv media/read-file paths))) readings))
@@ -556,20 +566,23 @@
 
 (defn- start-interface!
   "Runs for each new image, before anything else uses it."
-  [{:keys [peer glass draft labels interface image notes started offered]} server link]
+  [{:keys [peer glass draft labels interface image notes started offered touched said]} server link]
   (locking peer (reset! peer {:link link}))
   (reset! offered nil)
   (push! server)
   (let [[note] (reset-vals! notes nil)
+        ;; The screen of the interface before this one had these notes, which no chat saves.
+        told (swap! said #(cond-> % note (conj note)))
         [again?] (reset-vals! started true)
         colors (glass/colors glass)]
-    (link/call! link :start (assoc interface :inline? (:inline? glass) :colors colors :draft @draft :attachments @labels :note note :again? again?))
+    (link/call! link :start (assoc interface :inline? (:inline? glass) :colors colors :draft @draft :attachments @labels
+                                   :note (when (seq told) (str/join "\n" told)) :again? again? :touched? @touched))
     ;; A slow terminal can answer while the interface opens and takes no messages yet.
     (let [now (glass/colors glass)]
       (when-not (= colors now) (link/tell! link :colors now))))
   (link/tell! link :size (glass/region glass))
   (locking peer (swap! peer #(when % (assoc % :ready? true))))
-  (type! server "")
+  (hold! server false)
   (continue-lost! server)
   (when (first (reset-vals! (:again server) false)) (link/tell! link :event {:type :updated}))
   ;; An image may have stopped between a completion event and its queued turn.
@@ -591,6 +604,7 @@
                      [op (fn [& args] (apply (get (:operations @self) op) args))]))
    :tells (tells base)
    :start! (fn [link] (start-interface! @self @self link))
+   :hold! (fn [on?] (hold! @self on?))
    :on-start (fn [] (glass/starting! (:glass base)))
    :on-stage (fn [text] (glass/stage! (:glass base) text))
    :on-note (fn [note] (reset! notes note))
@@ -611,7 +625,7 @@
   ;; The release that started this process can have kept the terminal.
   (platform/leave-terminal!)
   (let [;; The release before can have had no such entry.
-        server (merge {:chosen (atom nil) :early (atom {:text "" :opened? true})} server)
+        server (merge {:chosen (atom nil) :early (atom {:text "" :opened? true}) :touched (atom true) :said (atom [])} server)
         image (image/rewire image (wiring self server))
         server (assoc server :image image :settings (assoc settings :image image))
         server (assoc server :operations (operations server))]
@@ -655,7 +669,7 @@
                               (image/recover! (:image @server) choice))})
         finished (promise)
         notes (atom nil)
-        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "") :early (atom {:text "" :opened? false})
+        base {:self server :again (atom false) :peer peer :lost (atom nil) :tries tries :unsent (atom []) :glass glass :current (atom nil) :windows (atom {}) :chosen (atom nil) :confirmed (atom #{}) :draft (atom "") :early (atom {:text "" :opened? false}) :touched (atom false) :said (atom [])
               :staged (atom {}) :labels (atom {})
               :finished finished :notes notes :started (atom false) :offered (atom nil)
               :interface (assoc (select-keys settings [:action :verbose :trace :resume :welcome :message]) :mouse? (:mouse settings))}

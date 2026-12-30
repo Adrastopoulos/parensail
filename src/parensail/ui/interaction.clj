@@ -245,6 +245,11 @@
 (defn busy? [{:keys [^ThreadPoolExecutor runner]}]
   (or (pos? (.getActiveCount runner)) (not (.isEmpty (.getQueue runner)))))
 
+(defn rests?
+  "Whether nothing runs or waits here that would end with this process."
+  [{:keys [^ThreadPoolExecutor forms asides] :as app}]
+  (and (not (busy? app)) (zero? (.getActiveCount forms)) (.isEmpty (.getQueue forms)) (empty? @asides)))
+
 (defn form!
   "Runs what the person typed, beside the agent and never behind its turn.
   Returns a promise that is delivered at the end."
