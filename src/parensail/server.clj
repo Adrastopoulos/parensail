@@ -649,6 +649,7 @@
                         :staged (:staged base)
                         :controls #(controls @server)
                         :approve #(glass/ask! glass %)
+                        :asked #(glass/asked glass) :answer-asked! #(glass/answer! glass %1 %2)
                         :event! #(event! base %))
         app (assoc app :settings settings)
         app (assoc app :operations (operations app))]

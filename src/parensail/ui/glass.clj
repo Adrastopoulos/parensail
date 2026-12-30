@@ -214,7 +214,7 @@
   [{:keys [^ReentrantLock asking on-pause waiting] :as glass} action]
   (.lockInterruptibly asking)
   (let [decision (promise)
-        panel {:request (approval/panel action) :action action :decision decision}]
+        panel {:request (approval/panel action) :action action :decision decision :id (str (random-uuid))}]
     (try
       (reset! waiting panel)
       (on-pause true)
@@ -266,6 +266,18 @@
         (release-held! glass)
         (resized! glass)
         (.unlock asking)))))
+
+(defn asked
+  "The :id and :action of the request that waits for the person now, or nil."
+  [{:keys [waiting]}]
+  (some-> @waiting (select-keys [:id :action])))
+
+(defn answer!
+  "Gives the answer of the person that came from another screen. It is true for once, or
+  false. Returns whether the request with this ID was still open."
+  [{:keys [waiting]} id allow?]
+  (let [{:keys [decision] open :id} @waiting]
+    (boolean (and id (= id open) (deliver decision (true? allow?))))))
 
 (defn withdraw!
   "Ends the pending request without consent. The live image can call this."

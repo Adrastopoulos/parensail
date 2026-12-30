@@ -52,7 +52,8 @@ cell and host permissions apply before it runs, as for any other action.
   --resume [ID]         Resume any ID here; no ID selects the latest local chat
   --sessions            List saved chats across directories
   --chats               Show all open chats on one screen, those that wait for you first.
-                        A question is answered in its chat. q leaves
+                        Enter shows a question with its whole command and its folder. There y
+                        allows it once and n refuses it. q leaves
   --status              Say for scripts what each open chat does, in one line of JSON each.
                         state is idle, works, asks (it waits for you), silent (it does not
                         answer) or unknown (an older release), and quietSeconds is the
@@ -417,7 +418,7 @@ for sensitive work. Resuming restores the conversation, not live variables or gr
                    (println (str "Parensail " (or version "from a checkout") (when revision (str " (" (subs revision 0 7) ")"))))
                    0)
         :chats (do (if (and (terminal?) (glass/able?))
-                     (overview/show! #(peers/conditions {}))
+                     (overview/show! {:conditions #(peers/conditions {}) :question #(peers/question {} %) :answer! #(peers/answer! {} %1 %2 %3)})
                      (println (term/display (overview/text (peers/conditions {})))))
                    0)
         :status (do (run! #(println (json/write-str % :escape-slash false)) (peers/conditions {})) 0)

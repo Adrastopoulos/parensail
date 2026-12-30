@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.a2a :as a2a]
             [parensail.protocol.a2a.peers :as peers]
@@ -194,6 +194,45 @@
           (let [settings {:state-dir (io/file root "state")}]
             (peers/publish! settings {:id "hangs" :url (str "http://127.0.0.1:" (.getLocalPort silent) "/") :secret "s" :workspace "/w"})
             (is (= [{:id "hangs" :workspace "/w" :state "silent"}] (peers/conditions settings)))))))))
+
+(deftest the-person-can-answer-one-question-of-another-chat-once
+  (with-root
+    (fn [root]
+      (let [waiting (atom nil)
+            ;; What `glass` does for a chat with a terminal.
+            approve (fn [action] (let [decision (promise)] (reset! waiting {:id (str (random-uuid)) :action action :decision decision}) @decision))
+            answer-asked! (fn [id allow?] (boolean (and (= id (:id @waiting)) (deliver (:decision @waiting) allow?))))]
+        (io/make-parents (io/file root "state/peers/watcher/x"))
+        (http/with-provider :openai-chat [(cell "(host/run \"touch one\")") (cell "(host/run \"touch two\")") (answer "Done.")]
+          (fn [connection _]
+            (let [{:keys [session id kill! post]} (open-chat root "a" {:connection connection :commands true :approve approve
+                                                                       :asked #(some-> @waiting (select-keys [:id :action])) :answer-asked! answer-asked!})
+                  settings (:settings session)
+                  asks #(let [asked (peers/question settings id)] (when (:id asked) asked))
+                  turn (future (session/prompt! session "Make files"))
+                  first-asked (eventually asks)
+                  made? #(.exists (io/file root "a" %))]
+              (try
+                (is (= [(str "Run on host: touch one\nIn " (pr-str (:workspace settings))) (:workspace settings)] ((juxt :text :folder) first-asked)))
+                (testing "no other token can do this"
+                  (let [secret (:secret @(:chat post))]
+                    (doseq [shown [nil "x" (peers/token secret "status") (peers/token secret "watcher") (peers/token secret "person") (peers/token "other" "/person")]]
+                      (is (= 401 (.statusCode ^java.net.http.HttpResponse
+                                  (.send (HttpClient/newHttpClient)
+                                         (-> (HttpRequest/newBuilder (URI/create (str (:url post) "answer"))) (.header "Authorization" (str "Bearer " shown))
+                                             (.POST (HttpRequest$BodyPublishers/ofString (json/write-str {:id (:id first-asked) :allow true}))) .build)
+                                         (HttpResponse$BodyHandlers/ofString)))) shown))))
+                (is (not (peers/answer! settings id "another" true)))
+                (is (true? (peers/answer! settings id (:id first-asked) true)))
+                (is (not (peers/answer! settings id (:id first-asked) true)) "It holds once.")
+                (let [second-asked (eventually #(when-let [asked (asks)] (when (not= (:id asked) (:id first-asked)) asked)))]
+                  (is (str/includes? (:text second-asked) "touch two") "Allowing one command allows no other.")
+                  (is (true? (peers/answer! settings id (:id second-asked) false))))
+                (deref turn 20000 nil)
+                (is (= [true false] (map made? ["one" "two"])))
+                (is (= {} (peers/question settings id)))
+                (is (empty? (:grants @(:policy session))))
+                (finally (some-> @waiting :decision (deliver false)) (kill!))))))))))
 
 (deftest a-message-outlives-a-crash-of-either-side-and-has-one-answer
   (with-root
