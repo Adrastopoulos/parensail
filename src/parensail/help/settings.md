@@ -44,12 +44,13 @@ A service that speaks more than one protocol, such as a gateway, has `:routes` f
 ```clojure
 {:gateway {:protocol :openai-chat
            :base-url "https://example.org/v1"
-           :routes [{:models "claude-*" :protocol :anthropic-messages}]}}
+           :routes [{:models "claude-*" :protocol :anthropic-messages}
+                    {:models "gpt-*" :protocol :openai-responses}]}}
 ```
 
 `*` stands for any characters, and the first route that matches holds. All other models, and the model list, use the `:protocol` of the service. A route can have a `:base-url` of its own on the same host.
 
-`:codex-url` is the address of a gateway that also serves the Codex API.
+`:list` is the address of the model list below `:base-url`, if it is not `/models`. A gateway for Codex can have a second list at `"/models?client_version="`. It also tells the context window and the effort levels of each model, and which models have persistent reasoning. `--persist` uses that for a model with the protocol `:openai-responses`.
 
 ## MCP servers
 

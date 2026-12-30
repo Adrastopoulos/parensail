@@ -114,6 +114,15 @@
         (is (= [nil api-key nil nil nil nil] (map #(get-in % [:headers "x-api-key"]) @requests)))
         (is (not (contains? (:headers (first @requests)) "anthropic-version")))))))
 
+(deftest persistent-reasoning-needs-the-responses-protocol
+  (with-provider :openai-chat
+    (repeat (respond 200 {} (json/write-str {:models [{:slug "a" :supported_reasoning_levels [{:effort "persistent"}]}
+                                                      {:slug "b" :supported_reasoning_levels [{:effort "persistent"}]}]})))
+    (fn [{:keys [base-url]} _]
+      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :routes [{:models "a" :protocol :openai-responses}]})]
+        (is (provider/persistent? connection "a"))
+        (is (not (provider/persistent? connection "b")))))))
+
 (deftest a-route-renews-the-sign-in-of-its-service
   (with-provider :openai-chat
     [(respond 401 {} "{}") (apply sse (text-turn :anthropic-messages))]
@@ -139,12 +148,12 @@
                                                {:slug "a" :context_window 200000 :supported_reasoning_levels []}]}))
      (respond 200 {} (json/write-str {:data [{:id "a"}]}))]
     (fn [{:keys [base-url]} requests]
-      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :codex-url (str base-url "/codex") :api-key api-key})]
+      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :list "/models?client_version=" :api-key api-key})]
         (is (= [{:id "a" :context-window 200000 :efforts []}
                 {:id "b" :context-window 272000 :efforts ["low" "max"] :persistent? true}]
                (provider/catalog connection)))
         (is (= "GET /v1/models?client_version=" (:target (first @requests))))
-        (is (thrown-with-msg? Exception #":codex-url" (provider/catalog connection)))))))
+        (is (= [{:id "a"}] (provider/catalog connection)) "a service that does not know the parameter")))))
 
 ;; The fields of GET /v1/models at platform.claude.com/docs/en/api/models/list.
 (deftest the-input-limit-of-an-anthropic-model-is-its-window

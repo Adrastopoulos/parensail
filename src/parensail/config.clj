@@ -68,7 +68,9 @@
                 :let [windows (:context-windows scope {})]]
           (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
             (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
-        (doseq [[id {:keys [routes]}] (:providers config)]
+        (doseq [[id {:keys [list routes]}] (:providers config)]
+          (when-not (or (nil? list) (and (string? list) (str/starts-with? list "/")))
+            (throw (ex-info (str "Expected :list of " id " to be an address below :base-url, such as \"/models\".") {})))
           (when-not (or (nil? routes) (and (vector? routes) (every? route? routes)))
             (throw (ex-info (str "Expected :routes of " id " to be a vector of {:models \"claude-*\" :protocol :anthropic-messages}, with optional :base-url.") {}))))
         (doseq [scope (cons config (vals (:providers config)))
@@ -134,7 +136,7 @@
 (defn connection-options [{:keys [profile provider settings-file]} env]
   (let [file (or settings-file (default-file))
         setup (if (= file (default-file)) "parensail setup" (str "parensail --config '" file "' setup"))
-        {:keys [protocol base-url api-key-env api-key-file codex-url routes]} profile
+        {:keys [protocol base-url api-key-env api-key-file list routes]} profile
         api-key (cond api-key-env (env api-key-env)
                       api-key-file (try (str/trim (slurp api-key-file))
                                         (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
@@ -144,5 +146,5 @@
     (when (and api-key-env (str/blank? api-key))
       (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `" setup "`.") {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
-      codex-url (assoc :codex-url codex-url)
+      list (assoc :list list)
       routes (assoc :routes routes))))
