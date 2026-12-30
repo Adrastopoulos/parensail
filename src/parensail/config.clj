@@ -100,6 +100,7 @@
     (when (= "persistent" effort)
       (throw (ex-info "Persistent is a way to work on a long task, not an effort level. Use --persist TIME or (persist \"8h\" \"goal\")." {})))
     (assoc config
+           :settings-file (settings-file (:config opts))
            :guidance-dir (default-dir)
            :user-home (user-home env)
            :provider provider :profile profile
@@ -121,16 +122,17 @@
   (or (get-in settings [:profile :prices model])
       (get-in settings [:prices model])))
 
-(defn connection-options [{:keys [profile provider]} env]
-  (let [{:keys [protocol base-url api-key-env api-key-file responses-url]} profile
+(defn connection-options [{:keys [profile provider settings-file]} env]
+  (let [file (or settings-file (default-file))
+        setup (if (= file (default-file)) "parensail setup" (str "parensail --config '" file "' setup"))
+        {:keys [protocol base-url api-key-env api-key-file responses-url]} profile
         api-key (cond api-key-env (env api-key-env)
                       api-key-file (try (str/trim (slurp api-key-file))
                                         (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
                       (not provider) (env "PARENSAIL_API_KEY"))]
     (when (str/blank? base-url)
-      (throw (ex-info (str "No model service is set. `parensail setup` asks for one, or name it in "
-                           (default-file) " or PARENSAIL_BASE_URL.") {})))
+      (throw (ex-info (str "No model service is set. `" setup "` asks for one, or name it in " file " or PARENSAIL_BASE_URL.") {})))
     (when (and api-key-env (str/blank? api-key))
-      (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `parensail setup`.") {})))
+      (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `" setup "`.") {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
       responses-url (assoc :responses-url responses-url))))
