@@ -18,8 +18,16 @@
       (print "Allow once? [y/N] ") (flush))
     (= "y" (read-line))))
 
+(defn- read-cell []
+  (when-let [line (read-line)]
+    (when-not (= "(exit)" (second (commands/parse line)))
+      (loop [code line]
+        (if-let [more (when (commands/unfinished? code) (read-line))]
+          (recur (str code "\n" more))
+          code)))))
+
 (defn run!
-  "Answers :prompt, or evaluates :eval or each line of the input. render! shows the answer
+  "Answers :prompt, or evaluates :eval or each cell of the input. render! shows the answer
   while it arrives, and is nil where only the last text counts."
   [{:keys [eval prompt budget verbose tty? image-files] :as settings} render!]
   (let [images (mapv #(media/read-file (workspace/resolve-path (System/getProperty "parensail.workspace" ".") %)) image-files)
@@ -56,9 +64,9 @@
                        (print text)
                        (when-not (str/ends-with? text "\n") (println))
                        (flush))))
-        :else (doseq [line (take-while #(and % (not= "(exit)" (second (commands/parse %)))) (repeatedly read-line))
-                      :when (not (str/blank? line))]
-                (println (term/display (repl/text (session/evaluate! session line))))))
+        :else (doseq [code (take-while some? (repeatedly read-cell))
+                      :when (not (str/blank? code))]
+                (println (term/display (repl/text (session/evaluate! session code))))))
       (finally
         ((:close! session))
         (image/close! live)
