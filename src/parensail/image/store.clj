@@ -7,7 +7,7 @@
   (:import [java.io IOException]
            [java.nio.channels FileChannel]
            [java.nio.charset StandardCharsets]
-           [java.nio.file CopyOption Files LinkOption OpenOption Path StandardCopyOption StandardOpenOption]
+           [java.nio.file Files LinkOption OpenOption Path StandardOpenOption]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]))
 
 (def ^:private limit 1048576)
@@ -35,13 +35,10 @@
     (try (read-profile (.toPath (io/file (history/shared-directory settings) "live.json")))
          (catch IOException e (throw (ex-info "Cannot read the private live profile." {} e))))))
 
-(defn- replace! [^Path dir path data]
+(defn- replace! [^Path dir data]
   (let [bytes (.getBytes (json/write-str data :escape-unicode false) StandardCharsets/UTF_8)]
     (when (> (alength bytes) limit) (throw (ex-info "Live profile exceeds 1 MiB." {})))
-    (let [temp (Files/createTempFile dir ".live-" ".json" attributes)]
-      (try (Files/write temp bytes (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/SYNC]))
-           (Files/move temp path (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))
-           (finally (Files/deleteIfExists temp))))))
+    (history/write-private! (.toFile dir) "live.json" bytes)))
 
 (defn save! [settings revision entries previous]
   (when (:no-history settings) (throw (ex-info "This session does not persist data." {})))
@@ -60,6 +57,6 @@
             (throw (ex-info "Another session is saving changes. Try again after it finishes." {})))
           (when-not (= revision (:revision (read-profile path)))
             (throw (ex-info "Another session changed the saved image. Reopen it before saving." {})))
-          (replace! dir path data)
+          (replace! dir data)
           data)))
     (catch IOException e (throw (ex-info "Cannot save the private live profile." {} e)))))

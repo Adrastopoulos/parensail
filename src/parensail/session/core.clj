@@ -52,7 +52,8 @@
             [parensail.workspace.web :as web])
   (:import [java.io Closeable]
            [java.time Duration Instant]
-           [java.time.temporal ChronoUnit]))
+           [java.time.temporal ChronoUnit]
+           [java.util.concurrent CompletableFuture TimeUnit]))
 
 (def ^:dynamic *lane*
   "Whose evaluation this thread serves: the \"agent\", or the \"person\" at the prompt."
@@ -673,11 +674,9 @@
   "Most of the heap is garbage after a turn, and nothing collects it while the chat rests."
   [{:keys [state]}]
   (let [{:keys [messages]} @state]
-    (Thread/startVirtualThread
-     (fn []
-       (Thread/sleep (long rest-ms))
-       (let [now @state]
-         (when (and (nil? (:running-effort now)) (identical? messages (:messages now))) (System/gc)))))))
+    (.execute (CompletableFuture/delayedExecutor (long rest-ms) TimeUnit/MILLISECONDS)
+              #(let [now @state]
+                 (when (and (nil? (:running-effort now)) (identical? messages (:messages now))) (System/gc))))))
 
 (defn prompt!
   "Runs one turn. The prompt is text or, with images, a map of :content and :images."

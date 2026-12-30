@@ -8,7 +8,7 @@
             [parensail.security.policy :as policy]
             [parensail.session.attachment :as attachment])
   (:import [java.io File]
-           [java.util.concurrent Executors ExecutorService RejectedExecutionException TimeUnit]))
+           [java.util.concurrent CompletableFuture Executors ExecutorService RejectedExecutionException TimeUnit]))
 
 (def limit-ms "How long a call waits for its check." 10000)
 
@@ -135,15 +135,13 @@
   hook gets the :reason and the :text, once. Nobody waits for it."
   [{{:keys [on-waiting]} :hooks :keys [context ^ExecutorService messages] :as run} waiting still?]
   (when on-waiting
-    (Thread/startVirtualThread
-     (fn []
-       (Thread/sleep (long patience-ms))
-       (when (still?)
-         ;; The chat can close at this moment.
-         (try (.execute messages #(report! run "on-waiting"
-                                           (try (on-waiting (merge context waiting)) nil (catch Throwable e e))
-                                           "The chat goes on."))
-              (catch RejectedExecutionException _)))))
+    (.execute (CompletableFuture/delayedExecutor (long patience-ms) TimeUnit/MILLISECONDS)
+              #(when (still?)
+                 ;; The chat can close at this moment.
+                 (try (.execute messages (fn [] (report! run "on-waiting"
+                                                         (try (on-waiting (merge context waiting)) nil (catch Throwable e e))
+                                                         "The chat goes on.")))
+                      (catch RejectedExecutionException _))))
     nil))
 
 (defn functions
