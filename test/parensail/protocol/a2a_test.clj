@@ -10,7 +10,8 @@
             [parensail.protocol.a2a.sdk :as sdk]
             [parensail.protocol.a2a.tasks :as tasks]
             [support.http :as http]
-            [parensail.session.core :as session])
+            [parensail.session.core :as session]
+            [parensail.session.ledger :as ledger])
   (:import [java.net InetAddress ServerSocket URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
            [java.nio.file Files]
@@ -120,6 +121,22 @@
                   (is (= [] (:notes (run b "(peer/read)"))))
                   (finally ((:kill! b)))))
               (finally ((:kill! a)) ((:kill! b))))))))))
+
+(deftest messages-of-the-same-moment-stay-in-the-order-in-which-they-came
+  (let [inbox (tasks/open (ledger/open nil) "chat")
+        texts (map str (range 20))
+        accept! (fn [kind text] (tasks/accept! inbox "program" {:message-id (str (random-uuid)) :text text :chain 1 :kind kind}))
+        shown (fn [inbox] (map #(:text (peek (:messages %))) (tasks/all inbox)))]
+    (with-redefs-fn {#'tasks/now (constantly "2026-12-30T08:00:00.000Z")}
+      (fn []
+        (run! #(accept! "know" %) texts)
+        (accept! "act" "first")
+        (accept! "act" "second")
+        (is (= (concat texts ["first" "second"]) (shown inbox)))
+        (is (= ["first" "second"] (map #(:text (peek (:messages (tasks/task inbox %)))) (tasks/waiting inbox))))))
+    (testing "a clock that was set back"
+      (with-redefs-fn {#'tasks/now (constantly "2026-12-29T08:00:00.000Z")} #(accept! "know" "last"))
+      (is (= "last" (last (shown inbox)))))))
 
 (deftest the-receiver-decides-what-wakes-it-and-the-sender-hears-that
   (with-root
