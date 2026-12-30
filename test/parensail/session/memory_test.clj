@@ -11,7 +11,8 @@
             [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
-           [java.nio.file.attribute FileAttribute]))
+           [java.nio.file.attribute FileAttribute]
+           [java.util Locale]))
 
 (defn- with-project [f]
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "memory" (make-array FileAttribute 0))))
@@ -75,6 +76,27 @@
         (let [{:keys [text] n :count} (memory/recall! (files/open settings "/p") "Which rounding does the invoice service use?")]
           (is (<= 1 n 6))
           (is (str/includes? (second (str/split-lines text)) "RoundingPolicy")))))))
+
+(deftest names-of-two-letters-find-a-fact-and-common-short-words-do-not
+  (with-project
+    (fn [_ settings]
+      (let [store (files/open settings "/p")
+            fact "CI runs on Go 1.22; UI tests need X11."
+            locale (Locale/getDefault)]
+        (save! store fact)
+        (save! store "It is OK if we need to do some of the work in stages.")
+        (try
+          (Locale/setDefault (Locale/of "tr" "TR"))
+          (doseq [words ["CI" "ci" "Go" "GO" "go" "UI" "ui"]]
+            (is (= [fact] (map :text (memory/find-facts store words))) words))
+          (doseq [prompt ["It is?" "in" "to" "of" "we" "do" "ok" "22"]]
+            (is (nil? (memory/recall! store prompt)) prompt))
+          (finally (Locale/setDefault locale)))
+        (let [{:keys [text] n :count} (memory/recall! store "What does CI need for Go?")]
+          (is (= 1 n))
+          (is (str/includes? (str text) fact)))
+        (is (nil? (memory/recall! store "UI")))
+        (is (= 1 (:count (memory/recall! (files/open settings "/p") "is it the ui?"))))))))
 
 (deftest a-damaged-line-loses-only-its-own-fact-and-nothing-is-saved-without-history
   (with-project
