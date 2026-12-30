@@ -300,6 +300,7 @@
       :status (when (= "Thinking" (:text event)) ((:discover! bench)))
       nil)
     (case (:type event)
+      :goal (interaction/enqueue! app "Goal" :background client/pursue!)
       :peer-message (interaction/enqueue! app "Message from another agent" :background client/receive!)
       :updated (interaction/enqueue! app "Continue after the update" :background client/updated!)
       :continue (do (term/note! (:ui app) "Continuing the task.")

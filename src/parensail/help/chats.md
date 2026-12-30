@@ -28,6 +28,14 @@ Open chats can send each other messages. Ask the agent for it.
 
 ## Long work
 
+A goal keeps the agent at work, turn after turn, until it is reached:
+
+```
+(goal "--check \"bin/test\" --hours 8 The new parser replaces the old one")
+```
+
+The agent says when it is reached, and then the check decides: a shell line that must end with 0, or a Clojure form that must be true. Without a check, its word counts. `(goal)` shows where it stands, as does the status line. Esc pauses, `(goal "resume")` goes on, and `(goal "clear")` forgets it. A goal stops after 50 turns, or `--turns N`. It survives a restart. It changes no permission, so a question waits for you.
+
 `(persist "8h" "goal")` works without you until the goal is reached or the time is over. What needs an answer from you does not run then.
 
 When a chat gets long, a summary replaces its older messages for the model. The full conversation stays saved, and `(recall "text")` searches it.

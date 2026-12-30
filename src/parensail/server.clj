@@ -16,6 +16,7 @@
             [parensail.workspace.host :as host]
             [parensail.session.history :as history]
             [parensail.image :as image]
+            [parensail.agent.goal :as goal]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.link :as link]
             [parensail.ui.links :as links]
@@ -59,7 +60,7 @@
    :skills (:skills session) :rules (:rules session) :sources (:sources session) :web-results @(:web-results session)
    :functions (update-vals (session/functions session) :usage)
    :jobs (update-vals @(:jobs session) #(select-keys % [:model :task :write? :requests :doing :state :question]))
-   :running (jobs/running (:background session))
+   :running (jobs/running (:background session)) :goal (goal/label (:goals session))
    :hooks (:hooks session)
    :worker? (some? @(:worker session))
    :open-page? (some? (:open-page! session))
@@ -79,8 +80,8 @@
           (when (or changed? (not= now (:view sent))) (link/tell! link :changed))
           (swap! peer #(when % (assoc % :view now))))))))
 
-(defn- watch! [server {:keys [state policy paths web-results jobs background]}]
-  (doseq [source [state policy paths web-results jobs background]]
+(defn- watch! [server {:keys [state policy paths web-results jobs background goals]}]
+  (doseq [source [state policy paths web-results jobs background (:state goals)]]
     (add-watch source ::push (fn [_ _ before after] (when-not (identical? before after) (push! server))))))
 
 (defn- event!
@@ -103,14 +104,17 @@
 (defn- continue-lost!
   "Goes on with a turn that ended because its interface crashed. Both the end of
   the turn and the start of the next interface call this, in either order."
-  [{:keys [peer lost] :as server}]
+  [{:keys [current peer lost] :as server}]
   (locking peer
     (let [{:keys [link ready?]} @peer]
       (when (and ready? (not (link/closed? link)))
         (when-let [{:keys [end tries]} (first (reset-vals! lost nil))]
           (let [seconds (when end (quot (- end (System/nanoTime)) 1000000000))]
             (cond
-              (> tries continue-limit) (event! server {:type :notice :text "This task was cut off several times. Use (continue) to go on."})
+              (> tries continue-limit) (do (goal/pause! (:goals @current) "")
+                                           (event! server {:type :notice :text "This task was cut off several times. Use (continue) to go on."}))
+              ;; The next turn for the goal looks at what this one has done.
+              (goal/active? (:goals @current)) (goal/announce-again! (:goals @current))
               (or (nil? seconds) (pos? seconds)) (link/tell! link :event (cond-> {:type :continue} seconds (assoc :seconds seconds))))))))))
 
 (defn- name-chat!
@@ -144,7 +148,7 @@
 (defn- lasting!
   "Runs a turn for the interface. If that crashes meanwhile, the next one goes on,
   and so does the next process if this one dies."
-  [{:keys [peer lost tries touched said] :as server} seconds run!]
+  [{:keys [current peer lost tries touched said] :as server} seconds run!]
   (reset! touched true)
   (reset! said [])
   (let [link (:link @peer)
@@ -152,13 +156,16 @@
         end (when seconds (+ (System/nanoTime) (* 1000000000 (long seconds))))
         end-turn! (begin-turn! server seconds)]
     (try
-      (run!)
-      (reset! tries 0)
+      (let [ran? (run!)]
+        (reset! tries 0)
+        ;; Only a turn makes the next one due.
+        (when-not (false? ran?) (goal/turn-ended! (:goals @current) nil)))
       nil
       (catch Throwable e
-        (when (fallen?)
-          (reset! lost {:end end :tries (swap! tries inc)})
-          (continue-lost! server))
+        (if (fallen?)
+          (do (reset! lost {:end end :tries (swap! tries inc)})
+              (continue-lost! server))
+          (goal/turn-ended! (:goals @current) e))
         (throw e))
       (finally (end-turn!)))))
 
@@ -508,12 +515,24 @@
       :reloadable (fn [] (session/reloadable? (session)))
       :cancel-work (fn []
                      (when-let [post (:post settings)] (a2a/cancel! post "The user stopped the work of this chat."))
+                     (goal/pause! (:goals (session)) "You stopped all work.")
                      ((:cancel-work! (session)))
                      nil)
       :jobs (fn [] (jobs/listing (:background (session))))
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [_] (lasting! server nil #(session/wake! (session))))
+      :pursue (fn [] (lasting! server nil #(boolean (session/pursue! (session)))))
+      :goal (fn [action & args]
+              (let [goals (:goals (session))
+                    said (case action
+                           :show (goal/describe goals)
+                           :start (apply goal/start! goals args)
+                           :pause (do (goal/pause! goals "You asked for it.") (goal/describe goals))
+                           :resume (goal/resume! goals)
+                           :clear (goal/clear! goals))]
+                (goal/announce! goals)
+                said))
       :receive (fn []
                  (let [link (:link @peer)]
                    (session/receive! (session) #(boolean (and link (link/closed? link)))))
@@ -578,6 +597,8 @@
   (link/tell! link :size (glass/region glass))
   (locking peer (swap! peer #(when % (assoc % :ready? true))))
   (hold! server false)
+  (when-let [{:keys [goals state]} @(:current server)]
+    (when-not (or @(:lost server) (:running-effort @state)) (goal/announce-again! goals)))
   (continue-lost! server)
   (when (first (reset-vals! (:again server) false)) (link/tell! link :event {:type :updated}))
   ;; An image may have stopped between a completion event and its queued turn.
@@ -595,7 +616,7 @@
                              :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                              :memories :forget-memory :logins :login :logout :setup :use-service
                              :candidates :git-status :directories :catalog :reloadable :cancel-work
-                             :jobs :job-result :stop-job :wake :receive :aside :update :updated :live :copy :finish]]
+                             :jobs :job-result :stop-job :wake :pursue :goal :receive :aside :update :updated :live :copy :finish]]
                      [op (fn [& args] (apply (get (:operations @self) op) args))]))
    :tells (tells base)
    :start! (fn [link] (start-interface! @self @self link))

@@ -46,7 +46,7 @@
 (defn- facts
   "What the status shows at the right, in order. The last number is how soon a
   fact gives way in a narrow terminal. The access mode never does."
-  [{:keys [model effort running-effort activity direct? mode interrupted? unsaved? running] :as view}]
+  [{:keys [model effort running-effort activity direct? mode interrupted? unsaved? running goal] :as view}]
   (let [next-level (not-empty (safe effort))
         level (when next-level
                 (str (when (and activity running-effort (not= next-level running-effort))
@@ -54,7 +54,8 @@
                      next-level))
         [context tone] (context-label view)]
     (remove (comp nil? first)
-            [[(when (pos? (or running 0)) (str running " in background")) :muted 8]
+            [[goal :accent 7]
+             [(when (pos? (or running 0)) (str running " in background")) :muted 8]
              [(cond interrupted? "interrupted" unsaved? "no history") :warn 3]
              [(case mode :read-only "read-only" :full "full access" :auto "auto" :ask "ask" nil)
               (if (#{:read-only :full} mode) :warn :muted) 9]
