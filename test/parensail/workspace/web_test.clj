@@ -167,8 +167,12 @@
     (doseq [web [nil false {:search false} {:search nil} true {} {:search true} {:api-key-env "OLD"}]]
       (is (= {} (web/operations {:web web :mcp mcp}))))
     (is (nil? (web/check! named mcp)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"different server"
+                          (web/check! (assoc named :fallback {:server :alias :tool "other"})
+                                      {:engine {:url "https://example.org/mcp"} :alias {:url "https://example.org/mcp" :trust true}})))
     (doseq [web ["exa" {:search "exa"} {:search {:server :other :tool "find"}} {:search {:server :engine}}
-                 {:search {:server :engine :tool "find" :arguments "max"}} {:search {:server :engine :tool " "}} {:search {:server "engine" :tool "find"}}]]
+                 {:search {:server :engine :tool "find" :arguments "max"}} {:search {:server :engine :tool " "}} {:search {:server "engine" :tool "find"}}
+                 {:fallback (:search named)} (assoc named :fallback (:search named)) (assoc named :fallback {:server :absent :tool "find"})]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Expected :web" (web/check! web mcp))))))
 
 (deftest reading-source-windows-never-repeats-requests-or-follows-redirects
@@ -189,6 +193,8 @@
                         (with-open [response exchange]
                           (let [path (str (.getRequestURI response))]
                             (swap! seen conj path)
+                            (.add (.getResponseHeaders response) "Set-Cookie" "private-cookie")
+                            (.add (.getResponseHeaders response) "X-Private" "private-header")
                             (if (= path "/redirect")
                               (do (.set (.getResponseHeaders response) "Location" "/private")
                                   (.sendResponseHeaders response 302 -1))
@@ -203,6 +209,8 @@
       (let [first-part (open article)
             second-part (open article (:next first-part))]
         (is (= "Docs & API" (:title first-part)))
+        (is (= {"content-type" "text/html; charset=utf-8"} (:headers first-part)))
+        (is (nil? (:headers second-part)))
         (is (= text (str (:text first-part) (:text second-part))))
         (is (nil? (:next second-part)))
         (is (= ["/article"] @seen))

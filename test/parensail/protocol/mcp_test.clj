@@ -173,19 +173,89 @@
           (is (zero? (sent)))))
       (finally (stop)))))
 
-(deftest a-failed-catalog-is-not-replayed-or-silently-retried
+(deftest a-throttled-endpoint-pauses-all-its-tools-without-replaying-the-request
   (let [down? (atom true)
-        {:keys [url stop]} (start-http (fn [r]
-                                         (if @down? [429 {"Content-Type" "application/json"} "{}"] (mcp-http r))))
-        servers {:remote {:url url}}]
+        clock (atom 0)
+        notices (atom [])
+        {:keys [url requests stop]} (start-http (fn [r]
+                                                  (if @down? [429 {"Content-Type" "application/json"} "{}"] (mcp-http r))))
+        servers {:remote {:url url} :alias {:url url}}]
     (try
-      (with-open [clients (mcp/open-session servers)]
-        (let [ops (capabilities/operations {:mcp servers :clients clients})
-              tools (get-in ops ["mcp/tools" :invoke])]
-          (is (thrown-with-msg? Exception #"429" (tools "remote")))
-          (reset! down? false)
-          (is (= "refuse" (:name (tools "remote" "refuse"))))))
+      (with-redefs [mcp/now #(deref clock)]
+        (with-open [clients (mcp/open-session servers {:event! #(swap! notices conj %)})]
+          (let [ops (capabilities/operations {:mcp servers :clients clients :web {:search {:server :remote :tool "find"}}
+                                              :approve (fn [_] (throw (AssertionError. "No permission needed for a blocked server")))})
+                tools (get-in ops ["mcp/tools" :invoke])]
+            (is (thrown-with-msg? Exception #"429" (tools "remote")))
+            (reset! down? false)
+            (let [sent (count @requests)]
+              (is (pos? sent))
+              (doseq [operation [#((get-in ops ["web/search" :invoke]) "term")
+                                 #((get-in ops ["mcp/call" :invoke]) "alias" "echo" {})
+                                 #(tools "remote" {"refresh" true})]]
+                (let [error (try (operation) nil (catch clojure.lang.ExceptionInfo e e))]
+                  (is (:not-sent (ex-data error)))
+                  (is (nil? (:http-status (ex-data error))))
+                  (is (not (str/includes? (str error) "429")))))
+              (is (= [:notice] (mapv :type @notices)))
+              (is (str/includes? (:text (first @notices)) "429"))
+              (reset! clock 60000000000)
+              (is (= sent (count @requests)))
+              (is (= "refuse" (:name (tools "remote" "refuse"))))))))
       (finally (stop)))))
+
+(deftest a-second-search-server-only-gets-an-approved-query-after-a-real-transport-limit
+  (let [mode (atom :limited)
+        primary (start-http (fn [{:keys [body] :as request}]
+                              (let [{:strs [method id]} (when (seq body) (json/read-str body))]
+                                (if (= "tools/call" method)
+                                  (case @mode
+                                    :limited [429 {} "do not quote the response"]
+                                    :refused [403 {} "refused"]
+                                    :empty [200 {"Content-Type" "application/json"}
+                                            (json/write-str {:jsonrpc "2.0" :id id :result {:content [] :structuredContent {:results []}}})]
+                                    :reported [200 {"Content-Type" "application/json"}
+                                               (json/write-str {:jsonrpc "2.0" :id id
+                                                                :result {:isError true :content [{:type "text" :text "HTTP 429"}]}})])
+                                  (mcp-http request)))))
+        backup (start-http (fn [{:keys [body] :as request}]
+                             (let [{:strs [method id]} (when (seq body) (json/read-str body))]
+                               (if (= "tools/call" method)
+                                 [200 {"Content-Type" "application/json"}
+                                  (json/write-str {:jsonrpc "2.0" :id id :result {:content [] :structuredContent
+                                                                                  {:results [{:title "Model 17B" :url "https://example.org/17b"}]}}})]
+                                 (mcp-http request)))))
+        servers {:first {:url (:url primary)} :second {:url (:url backup)}}
+        search {:server :first :tool "search" :arguments {:scope "manuals"}}
+        fallback {:server :second :tool "find"}
+        approved (atom [])
+        notices (atom [])
+        calls (fn [source] (keep (fn [{:keys [body]}]
+                                   (let [{:strs [method params]} (when (seq body) (json/read-str body))]
+                                     (when (= "tools/call" method) params))) @(:requests source)))
+        run (fn [clients options permit?]
+              (let [ops (capabilities/operations {:mcp servers :clients clients :web options
+                                                  :approve (fn [action] (swap! approved conj (:provider action)) (permit? action))})]
+                ((get-in ops ["web/search" :invoke]) "model variants")))]
+    (try
+      (with-open [clients (mcp/open-session servers {:event! #(swap! notices conj %)})]
+        (is (thrown-with-msg? Exception #"429" (run clients {:search search} (constantly true))))
+        (is (= [:notice] (mapv :type @notices)))
+        (is (empty? @(:requests backup)))
+        (is (thrown-with-msg? Exception #"Not sent" (mcp/call clients :first "fetch" {})))
+        (is (thrown-with-msg? Exception #"declined" (run clients {:search search :fallback fallback} (constantly false))))
+        (is (empty? @(:requests backup)))
+        (is (= ["Model 17B"] (map :title (run clients {:search search :fallback fallback} (constantly true)))))
+        (is (= ["first/search" "second/find" "second/find"] @approved))
+        (is (= [{"name" "find" "arguments" {"query" "model variants"}}] (calls backup)))
+        (is (= 1 (count (calls primary)))))
+      (doseq [outcome [:refused :empty :reported]]
+        (reset! mode outcome)
+        (with-open [clients (mcp/open-session servers)]
+          (let [ask #(run clients {:search search :fallback fallback} (constantly true))]
+            (if (= :empty outcome) (is (= [] (ask))) (is (thrown? Exception (ask))))
+            (is (= 1 (count (calls backup)))))))
+      (finally ((:stop primary)) ((:stop backup))))))
 
 (deftest a-person-can-keep-the-key-of-a-server-in-a-file
   (let [{:keys [url stop requests]} (start-http mcp-http)

@@ -88,7 +88,7 @@
     (:git session) (into (git/operations session))
     (seq mcp) (into (mcp-operations session))
     web (into (web-operations session))
-    web (assoc "web/read" {:example "(web/read \"https://example.org\")" :usage "(web/read url) raw GET: :status, response :headers, the HTML or other :body, and any :location"
+    web (assoc "web/read" {:example "(web/read \"https://example.org\")" :usage "(web/read url) raw GET: :status, selected response :headers, the HTML or other :body, and a redirect :location"
                            :invoke (partial host/fetch approve)}
                "web/page" {:example "(web/page \"https://example.org\")" :usage (str "(web/page url) GET and extract readable source text. Continue with (web/page url :next-value)"
                                                                                      " on the last page without another request. Redirects require separate approval. Cite the URL.")

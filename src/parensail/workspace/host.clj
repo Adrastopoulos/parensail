@@ -167,14 +167,15 @@
               handler (HttpResponse$BodyHandlers/limiting (HttpResponse$BodyHandlers/ofString) 1048576)
               response (.send client request handler)
               header #(.orElse (.firstValue (.headers response) %) nil)
-              location (header "location")
+              status (.statusCode response)
+              location (when (<= 300 status 399) (header "location"))
               content-type (header "content-type")
-              ;; They tell what serves a page. The rest is the same everywhere.
+              ;; The result goes into the chat. Never copy cookies, challenges or custom headers.
               headers (into (sorted-map)
-                            (for [[name values] (.map (.headers response))
-                                  :when (not (#{":status" "date" "content-length" "connection" "keep-alive" "transfer-encoding"} name))]
-                              [name (let [text (str/join "; " values)] (subs text 0 (min 300 (count text))))]))]
-          (cond-> {:status (.statusCode response) :headers headers :body (.body response)}
+                            (for [name (cond-> ["content-type" "content-language" "last-modified" "retry-after"] location (conj "location"))
+                                  :let [text (header name)] :when text]
+                              [name (subs text 0 (min 300 (count text)))]))]
+          (cond-> {:status status :headers headers :body (.body response)}
             location (assoc :location location)
             content-type (assoc :content-type content-type))))
       (catch IOException e (throw (ex-info "HTTP read failed or exceeded 1 MiB." {} e))))))

@@ -11,7 +11,7 @@
             ServerParameters]
            [io.modelcontextprotocol.client.transport.customizer McpSyncHttpClientRequestCustomizer]
            [io.modelcontextprotocol.json McpJsonDefaults McpJsonMapper TypeRef]
-           [io.modelcontextprotocol.spec McpClientTransport McpError McpSchema
+           [io.modelcontextprotocol.spec McpClientTransport McpError McpSchema McpTransportException
             McpSchema$CallToolRequest McpSchema$Implementation]
            [java.io BufferedWriter Closeable IOException]
            [java.lang ProcessHandle]
@@ -143,7 +143,7 @@
        (catch Exception _ nil)))
 
 ;; connections holds nil after close.
-(defrecord Session [servers connections access]
+(defrecord Session [servers connections access limited]
   Closeable
   (close [_]
     (run! disconnect (vals (locking connections
@@ -161,7 +161,7 @@
   :headers maps a header to a shell line that prints its value, and :oauth sets up
   the sign-in in the browser. For options see parensail.protocol.mcp.access/open."
   ([servers] (open-session servers nil))
-  ([servers options] (->Session servers (atom {}) (access/open options))))
+  ([servers options] (->Session servers (atom {}) (access/open options) (atom {}))))
 
 (defn attended
   "The same session for calls that may ask a person to sign in, with approve."
@@ -208,7 +208,8 @@
         ;; prefix. Never derive it from arbitrary JSON or server instructions.
         status (when (:url config)
                  (or refused
-                     (some-> (re-find #"^Received unexpected status code: (\d{3})(?:,|$)" message) second parse-long)))
+                     (when (instance? McpTransportException cause)
+                       (some-> (re-find #"^Received unexpected status code: (\d{3})(?:,|$)" message) second parse-long))))
         message (if (= 429 status) "HTTP 429 (rate limited)." (redact config message))]
     ;; The cause can hold the request headers, so do not attach it.
     (ex-info (str "MCP server " server ": " (subs message 0 (min 4000 (count message))))
@@ -247,7 +248,31 @@
   (or (get servers server)
       (throw (ex-info (str "Unknown MCP server: " server) {}))))
 
+;; A 429 from this transport has no response headers. Refuse new work for a minute
+;; on this endpoint, including other tools and names for it. Never wait or replay.
+(defn- now [] (System/nanoTime))
+
+(defn- paused [server]
+  (ex-info (str "Not sent: calls to MCP server " server " are paused. Don't wait or retry. Use another source or report the gap.")
+           {:server server :rate-limited true :not-sent true}))
+
+(defn available!
+  "Throws before asking for permission if this server has already refused requests."
+  [{:keys [limited] :as session} server]
+  (when-let [url (:url (config-of session server))]
+    (when-let [until (get @limited url)]
+      (when (pos? (- until (now))) (throw (paused server))))))
+
+(defn- limit! [{:keys [limited access]} server url]
+  (let [at (now)
+        [before after] (swap-vals! limited #(if (some-> (get % url) (- at) pos?) % (assoc % url (+ at 60000000000))))]
+    (when (and (not (identical? before after)) (:event! access))
+      ((:event! access) {:type :notice :text (str "The server " (name server) " reached its rate limit (HTTP 429). Calls to it are paused for a minute. Nothing will retry automatically.")})))
+  (ex-info (str "MCP server " server " reached its rate limit (HTTP 429). Don't wait or retry. Use another source or report the gap.")
+           {:server server :rate-limited true :http-status 429}))
+
 (defn- request [session server send]
+  (available! session server)
   (let [config (config-of session server)]
     (binding [secrets/*known* (atom #{})]
       (try
@@ -255,7 +280,9 @@
                           (send-with-credentials session server config send)
                           (send-once session server config nil send)))
         (catch InterruptedException e (throw e))
-        (catch Exception e (throw (failure server config e)))))))
+        (catch Exception e
+          (let [error (failure server config e)]
+            (throw (if (= 429 (:http-status (ex-data error))) (limit! session server (:url config)) error))))))))
 
 (defn tools [session server]
   (mapv (fn [{:keys [name description inputSchema]}]
@@ -287,6 +314,7 @@
 (defn known-tool
   "A tool of the server, or nil if the server does not list it."
   [session server tool]
+  (available! session server)
   (some #(when (= tool (:name %)) %) (catalog session server false)))
 
 (defn call [session server tool arguments]
