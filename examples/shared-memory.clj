@@ -1,8 +1,16 @@
 ;; An example for :hooks-file. It adds the store "shared" to the memory: a Hindsight server
 ;; that a team uses together. Name the server in config.edn, for example
 ;; :mcp {:hindsight {:url "https://memory.example.org/mcp" :token-env "MEMORY_TOKEN"}}
-;; For another product, change the four functions. The last value of the file is the map
-;; of hooks.
+;; For another product, change the functions. The last value of the file is the map of hooks.
+;;
+;; Each function gets the map that hooks.clj explains, and then its arguments. :find gets
+;; words and a limit, and :list a limit. Both return facts: {:id … :text … :sources …}.
+;; :save gets a fact, and :correct an ID and a fact. Both return the new ID, if there is one.
+;; :forget gets an ID. Only :find is required.
+;;
+;; The store gets a fact only with (memory/save "…" {:scope "shared"}), and the words of
+;; each (memory/find "words"). With :with-prompts true it also gets each prompt. It has 10
+;; seconds to answer, and 3 before a prompt. With --no-history it gets nothing.
 (require '[clojure.data.json :as json]
          '[clojure.string :as str])
 

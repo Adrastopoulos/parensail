@@ -1,35 +1,51 @@
 # Settings
 
-The settings file, and which page explains each entry.
+The settings file, and what each entry does.
 
-The file is `~/.config/parensail/config.edn`. `--config FILE` or the variable `PARENSAIL_CONFIG` names another one. `(setup)` in a chat and `parensail setup` write the entries for model services, and keep your comments and all other entries.
+The file is `~/.config/parensail/config.edn`. The first start writes it with a model service, web search, commands and helper agents. `(setup)` in a chat and `parensail setup` change the services later, and keep your comments and all other entries. An option on the command line wins over the file.
 
 ```clojure
-{:provider :local
- :model "model-id"
- :providers {:local {:protocol :openai-chat
-                     :base-url "http://localhost:8000/v1"}}
+{:provider :work
+ :providers {:work {:protocol :anthropic-messages
+                    :base-url "https://example.org/v1"
+                    :api-key-env "WORK_KEY"
+                    :model "model-id"}}
+ :mcp {:tracker {:url "https://example.org/mcp" :token-env "TRACKER_TOKEN"}
+       :notes {:command "notes-server" :args ["--stdio"]}}
+ :commands true
  :agents {:limit 8}}
 ```
 
-An option on the command line wins over the file.
-
-| Entry | Page |
+| Entry | What it does |
 |---|---|
-| `:provider` `:model` `:effort` `:providers` `:context-windows` `:prices` | services |
-| `:web` | web |
-| `:mcp` `:mcp-file` | mcp |
-| `:full` `:executables` `:home-paths` `:policy-file` | permissions |
-| `:guidance-dir` | instructions |
-| `:hooks-file` | hooks |
-| `:memory` | memory |
-| `:agents` `:peers` | agents |
-| `:language-servers` | code |
-| `:mouse` | editor |
+| `:provider` `:model` `:effort` | Choose the service, the model and the reasoning effort |
+| `:providers` | The model services, see below |
+| `:context-windows` | `{"model-id" 128000}`, for a model whose service does not tell its window |
+| `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `(status)` then shows what a chat costs |
+| `:mcp` | MCP servers, see below |
+| `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. Entries in `:mcp` win |
+| `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for `(web)` searches. `true` allows reading pages only |
+| `:commands` | `true` lets the agent ask for commands outside the sandbox |
+| `:agents` | `true` allows helper agents. `{:limit 8}` also sets how many run at a time |
+| `:full` | `true` starts each chat as `--full` does |
+| `:executables` `:home-paths` | Programs, and paths of your home, that the sandbox can read |
+| `:policy-file` `:hooks-file` `:init-file` | Your own Clojure, by the name of a file beside the settings: a policy, hooks, and functions for the REPL in the sandbox |
+| `:memory` `:peers` `:mouse` | `false` turns off the memory of projects, messages between chats, or the mouse |
+| `:language-servers` | `{:clojure {:command ["/path/clojure-lsp"] :extensions ["clj"]}}` changes or adds one |
+| `:command-timeout-seconds` | Ends a command that takes longer. Without it there is no limit |
 
-`parensail help services` shows a page, and so does `(help "services")` in a chat.
+## Model services
 
-## Entries without a page
+`:protocol` is `:openai-chat`, `:openai-responses` or `:anthropic-messages`. `:base-url` includes the version. The key comes from the variable `:api-key-env` or the file `:api-key-file`.
 
-- `:init-file` names a file with Clojure beside the settings. It runs in the sandbox before the first cell, so you and the agent have its functions. Opening a chat does not run it.
-- `:command-timeout-seconds` ends each `project/run` and `host/run` that takes longer. Without it they have no limit.
+`:sign-in :openrouter` uses your account there in place of a key. For another service with OAuth and PKCE it is a map with `:authorization-endpoint`, `:token-endpoint`, `:scope`, `:client-id` and, for a fixed address, `:port` or `:redirect-uri`.
+
+`:codex-url` is the address of a gateway that also serves the Codex API.
+
+## MCP servers
+
+Parensail speaks the [Model Context Protocol](https://modelcontextprotocol.io). A server with `:command` runs with the rights of your account.
+
+- `:token-env` names a variable with a bearer token, and `:api-key-env` one for the header `x-api-key`. `:headers` maps a header to a shell command that prints its value.
+- `(login "name")` signs in to a server with OAuth. One without automatic registration takes `:oauth {:client-id "…" :client-secret-env "NAME" :scope "a b" :port 3000}`.
+- `:trust true` runs all tools of a server without asking, and `:trust ["tool"]` those that it names. `:enabled false` skips the server.
