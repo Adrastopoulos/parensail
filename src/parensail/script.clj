@@ -24,7 +24,7 @@
   [{:keys [eval prompt budget verbose tty? image-files] :as settings} render!]
   (let [images (mapv #(media/read-file (workspace/resolve-path (System/getProperty "parensail.workspace" ".") %)) image-files)
         events (fn [{:keys [type text code title]}]
-                 (when (and render! (not= :delta type)) (render! nil))
+                 (when (and render! (not (#{:delta :notice} type))) (render! nil))
                  (case type
                    ;; The same response can contain a progress sentence and a
                    ;; tool call. Stream on a terminal; scripts get the final message below.

@@ -88,6 +88,8 @@
     :delta (message-chunk! connection session "agent_message_chunk" text)
     ;; Clients join the chunks, and the new reply repeats the part that they have.
     :retry (message-chunk! connection session (if (:shown? event) "agent_message_chunk" "agent_thought_chunk") (str "\n\n" text "\n\n"))
+    ;; The client does not know the ID of a session that is still opening.
+    :notice (when @session (message-chunk! connection session "agent_thought_chunk" (str "\n\n" text "\n\n")))
     :cell (let [cell {;; Some providers use the same call ID again in a later turn.
                       :toolCallId (str (random-uuid))
                       :title (title "Clojure" code) :name "repl" :kind "execute"
@@ -410,8 +412,9 @@
 
   Each :prompt! runs on its own thread, and a cancel interrupts that thread.
   :event! takes {:type :delta :text}, {:type :cell :id :code}, {:type :host
-  :action} for a host action that starts, {:type :result :id :text :error? :failed}, and
-  {:type :retry :text :shown?} before a reply starts again. It ignores other types.
+  :action} for a host action that starts, {:type :result :id :text :error? :failed},
+  {:type :retry :text :shown?} before a reply starts again, and {:type :notice :text} for
+  the person. It ignores other types.
   :approve blocks until the client allows or rejects an action of the latest cell. It
   throws InterruptedException after a cancel."
   [open-session & {:keys [list-sessions no-history fork?]}]
