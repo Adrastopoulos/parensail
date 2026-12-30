@@ -5,20 +5,21 @@
             [clojure.string :as str]
             [parensail.protocol.a2a :as a2a]
             [parensail.protocol.a2a.peers :as peers]
-            [parensail.protocol.a2a.tasks :as tasks])
+            [parensail.protocol.a2a.sdk :as sdk])
   (:import [java.io File]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
 (defn- play!
   "Does what the ID of a message asks for."
-  [inbox id]
-  (let [{:keys [messages]} (tasks/claim! inbox id)
+  [{:keys [chat] :as post}]
+  (let [{:keys [id]} (a2a/claim! post)
+        {:keys [messages]} (sdk/task @(:server @chat) id)
         wanted? #(str/includes? (:id (first messages)) %)]
     (when (wanted? "resubscribe") (Thread/sleep 4000))
     (if (and (wanted? "input-required") (= 1 (count messages)))
-      (tasks/ask! inbox id "Which one?")
-      (tasks/finish-turn! inbox id :completed (if (wanted? "artifact-text") "Generated text content" "Hello from TCK")))))
+      (a2a/end! post id :asked "Which one?")
+      (a2a/end! post id :completed (if (wanted? "artifact-text") "Generated text content" "Hello from TCK")))))
 
 (defn- run-kit! [kit level url token]
   (let [command ["uv" "run" "./run_tck.py" "--sut-host" url "--transport" "jsonrpc" "--level" level "--" "-p" "a2a_kit"]
@@ -32,8 +33,8 @@
 (defn -main [kit level]
   (let [^File state (.toFile (Files/createTempDirectory "a2a-kit" (make-array FileAttribute 0)))
         opened (promise)
-        {:keys [chat url close!] :as post} (a2a/open {:state-dir state} (fn [{:keys [id]}] (future (play! (:inbox @@opened) id))))]
-    (deliver opened chat)
+        {:keys [chat url close!] :as post} (a2a/open {:state-dir state} (fn [_] (future (play! @opened))))]
+    (deliver opened post)
     (a2a/serve! post {:id (str (random-uuid)) :settings {:workspace "/"} :state (atom {}) :background (atom {:entries {}})})
     (let [status (run-kit! kit level url (peers/token (:secret @chat) "kit"))]
       (close!)

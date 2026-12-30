@@ -9,7 +9,9 @@
             [clojure.test :refer [deftest is]]
             [parensail.agent.jobs :as jobs]
             [parensail.protocol.a2a :as a2a]
-            [parensail.protocol.a2a.tasks :as tasks]
+            [parensail.protocol.a2a.inbox :as inbox]
+            [parensail.protocol.a2a.peers :as peers]
+            [parensail.protocol.a2a.sdk :as sdk]
             [parensail.provider :as provider]
             [parensail.session.core :as session]
             [support.http :as http])
@@ -90,9 +92,9 @@
 
 (defn- open! [{:keys [settings chat] :as world} resume]
   (let [opened (promise)
-        event! (fn event! [{:keys [type id wake?]}]
+        event! (fn event! [{:keys [type wake?]}]
                  (case type
-                   :peer-message (on-lane! world "message" #(session/receive! @opened id (constantly false)))
+                   :peer-message (on-lane! world "message" #(session/receive! @opened (constantly false)))
                    :job-ready (when wake? (on-lane! world "news" #(session/wake! @opened)))
                    nil))
         settings (assoc settings :event! event! :approve (partial approve world) :resume resume)
@@ -103,7 +105,7 @@
     (a2a/serve! post s)
     ;; The terminal asks for both when it connects.
     (run! #(event! {:type :job-ready :id % :wake? true}) (jobs/ready (:background s)))
-    (run! #(event! {:type :peer-message :id %}) (a2a/waiting post))))
+    (dotimes [_ (a2a/waiting post)] (event! {:type :peer-message}))))
 
 (defn- close! [{:keys [chat problems]}]
   (let [{:keys [s post ^ExecutorService lane]} @chat
@@ -113,6 +115,9 @@
 
 ;; What the person and another agent do
 
+(defn- send! [{:keys [url chat]} kind text]
+  (:id (sdk/send! {:url url :token (peers/token (:secret @chat) "program")} {:message-id (str (random-uuid)) :context (str (random-uuid)) :text text :chain 1 :kind kind})))
+
 (defn- act! [{:keys [chat turn shown problems notes] :as world} action ^Random random]
   (say! world (name action))
   (let [{:keys [s post]} @chat]
@@ -121,14 +126,9 @@
       :stop (when-let [{:keys [id what]} (locking turn (when-let [{:keys [^Thread thread] :as now} @turn] (.interrupt thread) now))]
               (when-not (within? #(not= id (:id @turn))) (swap! problems conj (str "A stop did not end the turn: " what))))
       :answer (some-> @shown (deliver (.nextBoolean random)))
-      :message (let [current @(:chat post)
-                     {:keys [task]} (tasks/accept! (:inbox current) "program" {:message-id (str (random-uuid)) :text "How far are you?" :chain 1})]
-                 (#'a2a/accepted! post current task))
-      :note (let [{:keys [inbox] :as current} @(:chat post)]
-              (tasks/attention! inbox {:minutes 0.005})
-              (let [{:keys [task]} (tasks/accept! inbox "program" {:message-id (str (random-uuid)) :text "It is done." :chain 1 :kind "know"})]
-                (swap! notes conj (:id task))
-                (#'a2a/accepted! post current task)))
+      :message (send! post :act "How far are you?")
+      :note (do (inbox/attention! (:inbox @(:chat post)) {:minutes 0.005})
+                (swap! notes conj (send! post :know "It is done.")))
       ;; An empty chat has nothing to go on with. Another one opens, and its notes are gone.
       :restart (let [saved? (seq (:messages @(:state s))), id (close! world)]
                  (when-not saved? (reset! notes []))
@@ -201,12 +201,11 @@
               (reset! calm? true)
               (say! world "calm")
               (let [{:keys [s post]} @(:chat world)
-                    unread #(remove (comp tasks/ended :state) (tasks/all (:inbox @(:chat post))))]
-                (when-not (within? #(empty? (unread))) (problem! (str "A message got no turn: " (mapv :state (unread)))))
+                    open #(filter :open? (a2a/asked post))]
+                (when-not (within? #(empty? (open))) (problem! (str "A message got no answer: " (mapv :id (open)))))
                 ;; Nobody reads the notes here, so each must still be there, and a digest must have named it.
-                (let [inbox (:inbox @(:chat post)) notes @(:notes world)]
-                  (when-not (within? #(empty? (tasks/untold inbox))) (problem! "A note was in no digest."))
-                  (when-not (= notes (map :id (tasks/unread inbox))) (problem! (str "A note is lost: " (mapv (fn [id] [id (:at (tasks/task inbox id))]) notes) " but " (mapv (juxt :id :at :unread?) (tasks/unread inbox)))))
+                (let [notes @(:notes world) unread (map :id (inbox/unread (:inbox @(:chat post))))]
+                  (when-not (= notes unread) (problem! (str "A note is lost: " notes " but " (vec unread))))
                   (when (and (seq notes) (not (within? (fn [] (str/includes? (pr-str (:messages @(:state s))) "from other agents: program program")))))
                     (problem! "The model has not heard of a note.")))
                 (when-not (within? #(and (nil? @(:turn world)) (not (jobs/news? (:background s))))) (problem! "The end of a job was not told."))

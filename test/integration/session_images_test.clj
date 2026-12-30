@@ -11,7 +11,6 @@
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.a2a.peers :as peers]
             [parensail.protocol.a2a.sdk :as sdk]
-            [parensail.protocol.a2a.tasks :as tasks]
             [parensail.protocol.link :as link]
             [parensail.launch :as launch]
             [parensail.options :as options]
@@ -376,7 +375,7 @@
                 chat (assoc chat :token (peers/token secret sender))
                 task (sdk/send! chat {:message-id "m" :context id :text "Fix it" :chain 1})
                 ended (atom nil)]
-            (is (some true? (repeatedly 5 (fn [] (await! #(tasks/ended (:state (reset! ended (sdk/fetch! chat (:id task))))))))))
+            (is (some true? (repeatedly 5 (fn [] (await! #(:ended? (reset! ended (sdk/fetch! chat (:id task)))))))))
             (is (= ["TASK_STATE_COMPLETED" "Went on."] ((juxt :state :answer) @ended)))
             (let [turns (map #(:content (last (get-in % [:body :messages]))) (prompts @all-requests))]
               (is (= [false true] (map #(str/includes? (str %) "check what is already done") turns))))))))))
