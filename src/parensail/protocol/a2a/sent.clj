@@ -4,7 +4,6 @@
   restart of either side. A job follows it."
   (:require [parensail.agent.jobs :as jobs]
             [parensail.protocol.a2a.peers :as peers]
-            [parensail.protocol.a2a.tasks :as tasks]
             [parensail.session.ledger :as ledger])
   (:import [java.util.concurrent LinkedBlockingQueue]))
 
@@ -68,12 +67,13 @@
     {:exit 1 :out (str "No answer: " (or said "the other agent gave no reason."))}))
 
 (defn- deliver!
-  "Sends what the other chat has not confirmed. A repeat has the same ID there."
+  "Sends what the other chat has not confirmed."
   [outbox id peer]
   (loop []
-    (let [{:keys [to task unsent chain kind]} (entry outbox id)]
+    (let [{:keys [context task unsent chain kind]} (entry outbox id)]
       (when-let [{:keys [text] message-id :id} (first unsent)]
-        (let [{task :id} (sdk "send!" peer {:message-id message-id :task-id task :context to :text text :chain chain :kind kind})]
+        (let [{task :id} (or (sdk "arrived" peer context message-id)
+                             (sdk "send!" peer {:message-id message-id :task-id task :context context :text text :chain chain :kind kind}))]
           (change! outbox id #(-> % (assoc :task task) (update :unsent subvec 1)))
           (recur))))))
 
@@ -106,9 +106,9 @@
         ;; throw away an interrupt there, and offer keeps it.
         close! (sdk "follow!" peer task-id #(.offer news %) #(.offer news ::closed))]
     (try
-      (loop [{:keys [state] :as task} (sdk "fetch!" peer task-id)]
+      (loop [{:keys [state ended?] :as task} (sdk "fetch!" peer task-id)]
         (progress! (progress state))
-        (cond (tasks/ended state) (result-of task)
+        (cond ended? (result-of task)
               (seq (:unsent (entry outbox id))) nil
               :else (do (when (= "TASK_STATE_INPUT_REQUIRED" state) (question! outbox id task reporting))
                         (let [change (.take news)]
@@ -185,7 +185,7 @@
   (let [id (jobs/new-id)
         message {:id (str (random-uuid)) :from :you :text text}
         {:keys [person] place :count} @chain
-        entry {:id id :kind kind :to to :workspace workspace :unsent [message] :messages [message] :chain (inc place) :person person :wake? (boolean (wake?))}]
+        entry {:id id :kind kind :to to :context (str (random-uuid)) :workspace workspace :unsent [message] :messages [message] :chain (inc place) :person person :wake? (boolean (wake?))}]
     (job! session outbox entry (fn [] (approve!) (change! outbox id (constantly entry))))))
 
 (defn reply!

@@ -1,21 +1,16 @@
 (ns parensail.protocol.a2a.sdk
-  "The Agent2Agent protocol 1.0 by its official Java SDK: requests, answers and
-  events on the wire, and the client. Loaded with the first message, so that a
-  chat without messages does not pay for it.
-
-  The SDK's own request handler keeps answers in a queue in memory until a thread
-  saves them, and a refused cancellation ends the task there. So the tasks here
-  are those of parensail.protocol.a2a.tasks."
+  "The Agent2Agent protocol 1.0 by its official Java SDK: the server with its tasks, and
+  the client. Loaded with the first message, so that a chat without messages does not pay
+  for it."
   (:require [clojure.string :as str]
-            [parensail.protocol.a2a.tasks :as tasks])
+            [parensail.session.ledger :as ledger])
   (:import [com.google.gson JsonSyntaxException]
            [java.io IOException]
            [java.net.http HttpClient HttpClient$Version]
-           [java.time Duration OffsetDateTime]
+           [java.time Duration]
            [java.util List Map]
-           [java.util.concurrent Executor Flow$Publisher]
+           [java.util.concurrent Executor Flow$Publisher TimeUnit]
            [java.util.function Consumer]
-           [mutiny.zero BackpressureStrategy Tube TubeConfiguration ZeroPublisher]
            [org.a2aproject.sdk.client.http JdkA2AHttpClient]
            [org.a2aproject.sdk.client.transport.jsonrpc JSONRPCTransport]
            [org.a2aproject.sdk.client.transport.spi.interceptors ClientCallContext]
@@ -27,46 +22,27 @@
             ListTaskPushNotificationConfigsRequest ListTasksRequest ListTasksResponse SendMessageRequest SendMessageResponse
             SendStreamingMessageRequest SubscribeToTaskRequest]
            [org.a2aproject.sdk.server ServerCallContext]
-           [org.a2aproject.sdk.server.auth AuthenticatedUser]
-           [org.a2aproject.sdk.server.requesthandlers RequestHandler]
-           [org.a2aproject.sdk.server.tasks InMemoryTaskStore]
+           [org.a2aproject.sdk.server.agentexecution AgentExecutor RequestContext$Builder]
+           [org.a2aproject.sdk.server.auth AuthenticatedUser TaskAuthorizationProvider]
+           [org.a2aproject.sdk.server.events InMemoryQueueManager MainEventBus MainEventBusProcessor]
+           [org.a2aproject.sdk.server.requesthandlers DefaultRequestHandler]
+           [org.a2aproject.sdk.server.tasks AgentEmitter InMemoryTaskStore PushNotificationSender TaskStateProvider TaskStore]
            [org.a2aproject.sdk.server.util.sse SseFormatter]
            [org.a2aproject.sdk.spec A2AClientException A2AClientHTTPError A2AError AgentCapabilities AgentCard AgentInterface AgentSkill Artifact
             CancelTaskParams ContentTypeNotSupportedError HTTPAuthSecurityScheme InvalidParamsError InvalidRequestError JSONParseError
             ListTasksParams Message Message$Role MessageSendConfiguration MessageSendParams MethodNotFoundError
-            PushNotificationNotSupportedError SecurityRequirement Task TaskArtifactUpdateEvent TaskIdParams TaskNotCancelableError
-            TaskNotFoundError TaskQueryParams TaskState TaskStatus TaskStatusUpdateEvent TextPart UnsupportedOperationError]
+            SecurityRequirement Task TaskArtifactUpdateEvent TaskIdParams TaskNotFoundError TaskQueryParams TaskState TaskStatus
+            TaskStatusUpdateEvent TextPart]
            [org.a2aproject.sdk.transport.jsonrpc.handler JSONRPCHandler]))
 
 ;; The SDK looks for its HTTP server on the class path. Ours is in parensail.protocol.a2a.
 (System/setProperty "org.a2aproject.sdk.transport.jsonrpc.skipValidation" "true")
 
-;; Tasks on the wire
+;; Text on the wire
 
-(defn- text-message ^Message [id role text {task :id :keys [context]}]
+(defn- text-message ^Message [id role text task-id context-id metadata]
   (-> (Message/builder) (.messageId id) (.role role) (.parts (List/of (TextPart. text)))
-      (.taskId task) (.contextId context) .build))
-
-(defn- status ^TaskStatus [{:keys [id state at answer messages] :as task}]
-  (let [said (cond (= "TASK_STATE_COMPLETED" state) nil
-                   answer (text-message (str id "-status") Message$Role/ROLE_AGENT answer task)
-                   (= "TASK_STATE_INPUT_REQUIRED" state) (let [{:keys [id text]} (peek messages)]
-                                                           (text-message id Message$Role/ROLE_AGENT text task)))]
-    (TaskStatus. (TaskState/valueOf state) said (OffsetDateTime/parse at))))
-
-(defn- artifact ^Artifact [{:keys [id state answer]}]
-  (when (and answer (= "TASK_STATE_COMPLETED" state))
-    (-> (Artifact/builder) (.artifactId (str id "-answer")) (.name "Answer") (.parts (List/of (TextPart. answer))) .build)))
-
-(defn- wire
-  "A task as the protocol shows it, with the last n messages."
-  (^Task [task] (wire task nil))
-  (^Task [{:keys [id context messages] :as task} n]
-   (let [history (mapv (fn [{:keys [id from text]}]
-                         (text-message id (if (= :caller from) Message$Role/ROLE_USER Message$Role/ROLE_AGENT) text task))
-                       (if n (take-last n messages) messages))]
-     (-> (Task/builder) (.id id) (.contextId context) (.status (status task)) (.history ^List history)
-         (.artifacts (some-> (artifact task) list)) .build))))
+      (.taskId task-id) (.contextId context-id) (.metadata metadata) .build))
 
 (defn- text-of [parts]
   (when-not (every? #(instance? TextPart %) parts)
@@ -77,104 +53,78 @@
 
 ;; Server
 
-(defn- error-of
-  "A refusal of the tasks as an error of the protocol."
-  [e]
-  (let [message (ex-message e)]
-    (case (:problem (ex-data e))
-      :missing (TaskNotFoundError.)
-      :not-cancelable (TaskNotCancelableError. ^String message)
-      :unsupported (UnsupportedOperationError. nil message nil)
-      :invalid (InvalidParamsError. ^String message)
-      :refused (org.a2aproject.sdk.spec.InternalError. ^String message)
-      e)))
+(defn- store
+  "The tasks of a chat, which a restart keeps."
+  ^TaskStore [ledger]
+  (let [tasks (InMemoryTaskStore.)]
+    (doseq [json (vals (ledger/entries ledger :tasks))] (.save tasks (JsonUtil/fromJson json Task) false))
+    (reify
+      TaskStore
+      (save [_ task replicated?]
+        (ledger/put! ledger :tasks (.id task) (JsonUtil/toJson task))
+        (.save tasks task replicated?))
+      (get [_ id] (.get tasks id))
+      (delete [_ id] (.delete tasks id))
+      (list [_ params context] (.list tasks params context))
+      (listAuthorized [_ params context provider] (.listAuthorized tasks params context provider))
+      TaskStateProvider
+      (isTaskActive [_ id] (.isTaskActive tasks id))
+      (isTaskFinalized [_ id] (.isTaskFinalized tasks id)))))
 
-(defmacro ^:private answering [& body]
-  `(try ~@body (catch clojure.lang.ExceptionInfo e# (throw (error-of e#)))))
+(defn- caller-of [^Task task] (some-> task .metadata (get "parensail/caller")))
 
-(defn- called [^ServerCallContext context]
-  (assoc (.get (.getState context) "chat") :caller (.getUsername (.getUser context))))
+(defn- owners
+  "A caller is known by its token, and sees only its own tasks."
+  ^TaskAuthorizationProvider [^TaskStore store]
+  (let [own? (fn [^ServerCallContext context id] (= (.getUsername (.getUser context)) (caller-of (.get store id))))]
+    (reify TaskAuthorizationProvider
+      ;; The list itself has no ID. Each task in it is checked.
+      (checkRead [_ context id _] (or (= "" id) (own? context id)))
+      (checkWrite [_ context id _] (own? context id))
+      (checkCreate [_ _ _] true)
+      ;; The first event of a task has its caller.
+      (isTaskRecorded [_ _] true)
+      (recordOwnership [_ _ _ _]))))
 
-(defn- accept! [^MessageSendParams params context]
-  (let [{:keys [inbox caller accepted!]} (called context)
-        message (.message params)
-        text (text-of (.parts message))
-        some-text #(when-not (str/blank? %) %)]
-    (when-not (= Message$Role/ROLE_USER (.role message)) (throw (InvalidParamsError. "A message to an agent has the role ROLE_USER.")))
-    (when (some-> (.configuration params) .taskPushNotificationConfig) (throw (PushNotificationNotSupportedError.)))
-    (let [{:keys [task new?]} (tasks/accept! inbox caller {:message-id (.messageId message) :task-id (some-text (.taskId message))
-                                                           :context (some-text (.contextId message)) :text text
-                                                           :chain (some-> (.metadata message) (get "parensail/chain") long)
-                                                           :kind (some-> (.metadata message) (get "parensail/kind"))})]
-      (when new? (accepted! task))
-      task)))
+(defn- end-task! [^AgentEmitter emitter outcome text]
+  (let [^Message said (text-message (str (random-uuid)) Message$Role/ROLE_AGENT text (.getTaskId emitter) (.getContextId emitter) nil)]
+    (case outcome
+      :completed (do (.addArtifact emitter (List/of (TextPart. text)) "answer" "Answer" nil) (.complete emitter))
+      :asked (.requiresInput emitter said)
+      :failed (.fail emitter said)
+      :rejected (.reject emitter said)
+      :canceled (.cancel emitter said))))
 
-(defn- waits? [{:keys [state]}] (or (tasks/ended state) (= "TASK_STATE_INPUT_REQUIRED" state)))
+(defn- incoming
+  "A message of another agent as data."
+  [^Message message]
+  (let [{chain "parensail/chain" kind "parensail/kind"} (.metadata message)]
+    {:id (.taskId message) :context (.contextId message) :text (text-of (.parts message)) :kind kind :chain (if chain (long chain) 1)}))
 
-(defn- await-answer [inbox id]
-  (let [answered (promise)
-        unwatch (tasks/watch! inbox id (fn [_ task] (when (waits? task) (deliver answered task))))]
-    (try @answered (finally (unwatch)))))
-
-(defn- history-length [^MessageSendParams params]
-  (some-> (.configuration params) .historyLength))
-
-(defn- changes
-  "The events that turn one task into the next."
-  [before {:keys [id context state] :as task} n]
-  (if (nil? before)
-    [(wire task n)]
-    (cond->> [(TaskStatusUpdateEvent. id (status task) context nil)]
-      (and (tasks/ended state) (artifact task)) (cons (TaskArtifactUpdateEvent. id (artifact task) context false true nil)))))
-
-(defn- events
-  "The task now, and each change of it until its end."
-  ^Flow$Publisher [inbox id n]
-  (ZeroPublisher/create
-   (.withBackpressureStrategy (TubeConfiguration.) BackpressureStrategy/UNBOUNDED_BUFFER)
-   (reify Consumer
-     (accept [_ tube]
-       (let [^Tube tube tube
-             unwatch (tasks/watch! inbox id (fn [before task]
-                                              (run! #(.send tube %) (changes before task n))
-                                              (when (tasks/ended (:state task)) (.complete tube))))]
-         (.whenTerminates tube unwatch))))))
-
-;; Every answer is a task, never a bare message of the protocol: a turn takes long,
-;; and only a task can be found again after a lost connection or a restart. Messages
-;; and answers are text, as the card says.
-(def ^:private request-handler
-  (reify RequestHandler
-    (onGetTask [_ params context]
-      (answering (let [{:keys [inbox caller]} (called context)]
-                   (wire (tasks/find! inbox caller (.id ^TaskQueryParams params)) (.historyLength ^TaskQueryParams params)))))
-    (onListTasks [_ params context]
-      ;; This store of the SDK filters, sorts and pages.
-      (let [{:keys [inbox caller]} (called context)
-            store (InMemoryTaskStore.)]
-        (doseq [task (tasks/owned inbox caller)] (.save store (wire task) false))
-        (.list store ^ListTasksParams params context)))
-    (onCancelTask [_ params context]
-      (answering (let [{:keys [inbox caller]} (called context)]
-                   (wire (tasks/withdraw! inbox caller (.id ^CancelTaskParams params))))))
-    (onMessageSend [_ params context]
-      (answering (let [{:keys [inbox]} (called context)
-                       {:keys [id] :as task} (accept! params context)
-                       now? (some-> (.configuration ^MessageSendParams params) .returnImmediately true?)]
-                   (wire (if now? task (await-answer inbox id)) (history-length params)))))
-    (onMessageSendStream [_ params context]
-      (answering (events (:inbox (called context)) (:id (accept! params context)) (history-length params))))
-    (onSubscribeToTask [_ params context]
-      (events (:inbox (called context)) (.id ^TaskIdParams params) nil))
-    (authorizeTaskAccess [_ id context _operation]
-      (when-not (or (nil? id) (.isEmpty ^String id))
-        (answering (let [{:keys [inbox caller]} (called context)]
-                     (when (tasks/ended (:state (tasks/find! inbox caller id)))
-                       (throw (UnsupportedOperationError. nil "This task has ended." nil)))))))
-    (onCreateTaskPushNotificationConfig [_ _ _] (throw (PushNotificationNotSupportedError.)))
-    (onGetTaskPushNotificationConfig [_ _ _] (throw (PushNotificationNotSupportedError.)))
-    (onListTaskPushNotificationConfigs [_ _ _] (throw (PushNotificationNotSupportedError.)))
-    (onDeleteTaskPushNotificationConfig [_ _ _] (throw (PushNotificationNotSupportedError.)))))
+(defn- agent-executor
+  "The chat as the agent of the SDK."
+  ^AgentExecutor [{:keys [accept! open? withdraw!]}]
+  (reify AgentExecutor
+    (execute [_ context emitter]
+      (let [task (.getTask context)
+            caller (.getUsername (.getUser (.getCallContext context)))
+            status! (fn [status] (.emitEvent emitter (TaskStatusUpdateEvent. (.getTaskId context) status (.getContextId context) {"parensail/caller" caller})))]
+        (if (open? (.getTaskId context))
+          ;; It has joined the history of a task that the chat works on.
+          (status! (.status task))
+          (let [message (incoming (.getMessage context))]
+            (status! (TaskStatus. TaskState/TASK_STATE_SUBMITTED))
+            (let [end (accept! (assoc message :caller caller :reply? (some? task)))]
+              (if (vector? end)
+                (let [[outcome text] end] (end-task! emitter outcome text))
+                ;; A stream of the SDK lasts as long as this. When the chat closes, the
+                ;; task stays open for its next start.
+                (try @end (catch InterruptedException _))))))))
+    (cancel [_ context emitter]
+      ;; Only the person stops a turn. One that has begun goes on, but nobody gets its
+      ;; answer. To refuse would end the task as failed in the SDK.
+      (withdraw! (.getTaskId context))
+      (end-task! emitter :canceled "Canceled by its sender."))))
 
 (defn- card
   "Anyone on this computer can read the card, so it says nothing about the chat."
@@ -192,9 +142,77 @@
                     (.description "Sends text to the agent and returns its answer as text.") .build)])
       .build))
 
-(defn server [url ^Executor executor]
-  (let [card (card url)]
-    {:card (JsonUtil/toJson card) :handler (JSONRPCHandler. card request-handler executor)}))
+(defn card-text [url] (JsonUtil/toJson (card url)))
+
+(defn server
+  "The server of one chat. Its :accept! takes a message, and returns an outcome with a text or
+  a promise of the end. :open? tells whether the chat works on a task, and :withdraw! says
+  that its sender has canceled it."
+  [url ^Executor executor ledger chat]
+  (let [store (store ledger)
+        bus (MainEventBus.)
+        queues (InMemoryQueueManager. store bus)
+        ;; The thread that the SDK starts for this has no public way to end.
+        processor (proxy [MainEventBusProcessor] [bus store PushNotificationSender/NOOP queues]
+                    (start [] (.execute executor this)))
+        handler (-> (DefaultRequestHandler/builder) (.agentExecutor (agent-executor chat)) (.taskStore store) (.queueManager queues)
+                    (.mainEventBusProcessor processor) (.executor executor) (.eventConsumerExecutor executor)
+                    (.authorizationProvider (owners store)) (.pushNotificationsEnabled false)
+                    ;; Who waits for an answer hears of a question at once.
+                    (.agentCompletionTimeoutSeconds 0) .build)]
+    {:handler (JSONRPCHandler. (card url) handler executor) :store store :queues queues}))
+
+(defn- with-emitter!
+  "Calls f with what tells the followers of a task about it, and waits until that is saved.
+  An interrupt of a turn does not lose its end."
+  [{:keys [^InMemoryQueueManager queues]} {:keys [id context]} f]
+  (let [interrupted? (Thread/interrupted)]
+    (try (with-open [queue (.createOrTap queues id)]
+           (f (AgentEmitter. (-> (RequestContext$Builder.) (.setTaskId id) (.setContextId context) .build) queue))
+           (.awaitDrained queue 5 TimeUnit/SECONDS))
+         (finally (when interrupted? (.interrupt (Thread/currentThread)))))))
+
+(defn start! "A turn works on the message now." [server message] (with-emitter! server message AgentEmitter/.startWork))
+
+(defn end!
+  "Ends the task of a message as :completed, :failed, :canceled or :asked, with a text."
+  [server message outcome text]
+  (with-emitter! server message #(end-task! % outcome text)))
+
+(defn- tasks "Oldest first." [^TaskStore store]
+  (reverse (.tasks (.list store (-> (ListTasksParams/builder) (.pageSize (int 100)) (.historyLength (int 100)) .build) nil))))
+
+(defn unanswered
+  "The messages that an earlier process of the chat has not answered. The one that it worked
+  on is first."
+  [{:keys [store]}]
+  (let [message (fn [^Task task again?]
+                  (let [said (filter #(= Message$Role/ROLE_USER (.role ^Message %)) (.history task))]
+                    (assoc (incoming (last said)) :id (.id task) :context (.contextId task) :caller (caller-of task) :reply? (some? (next said)) :again? again?)))
+        {begun true others false} (group-by #(= TaskState/TASK_STATE_WORKING (.state (.status ^Task %))) (tasks store))]
+    (concat (map #(message % true) begun)
+            (for [^Task task others
+                  :let [state (.state (.status task))]
+                  ;; A reply takes the question out of the status.
+                  :when (not (or (.isFinal state) (and (.isInterrupted state) (.message (.status task)))))]
+              (message task false)))))
+
+(defn- conversation [^Task task]
+  (for [^Message message (cond-> (vec (.history task)) (.message (.status task)) (conj (.message (.status task))))]
+    {:id (.messageId message) :from (if (= Message$Role/ROLE_USER (.role message)) :caller :agent) :text (text-of (.parts message)) :metadata (.metadata message)}))
+
+(defn task
+  "The :caller of a task and its :messages, or nil."
+  [{:keys [^TaskStore store]} id]
+  (when-let [task (.get store id)] {:caller (caller-of task) :messages (conversation task)}))
+
+(defn asked
+  "What other agents wanted, oldest first: :id, :caller, :open? and :text."
+  [{:keys [store]}]
+  (for [^Task task (tasks store)
+        :let [said (filter #(= :caller (:from %)) (conversation task))]
+        :when (not= "know" (get (:metadata (first said)) "parensail/kind"))]
+    {:id (.id task) :caller (caller-of task) :open? (not (.isFinal (.state (.status task)))) :text (str/join "\n" (map :text said))}))
 
 (defn- respond [^JSONRPCHandler handler request context]
   (condp instance? request
@@ -229,15 +247,14 @@
          :not-json (ContentTypeNotSupportedError. nil "Send a request as application/json." nil))))
 
 (defn call!
-  "Answers one request. chat has the :inbox, and :accepted! for a new message.
-  Returns the text of the answer, or a publisher of events."
-  [{:keys [handler]} chat caller version ^String body]
+  "Answers one request. Returns the text of the answer, or a publisher of events."
+  [{:keys [handler]} caller version ^String body]
   (let [id (volatile! nil)
         refuse (fn [id error] (JSONRPCUtils/toJsonRPCErrorResponse id error))]
     (try
       (let [^A2ARequest request (JSONRPCUtils/parseRequestBody body "")
             _ (vreset! id (.getId request))
-            answer (respond handler request (ServerCallContext. (AuthenticatedUser. caller) {"chat" chat} #{} version))]
+            answer (respond handler request (ServerCallContext. (AuthenticatedUser. caller) {} #{} version))]
         (if (instance? Flow$Publisher answer) answer (written answer)))
       (catch A2AError e (refuse @id e))
       (catch InvalidParamsJsonMappingException e (refuse (.getId e) (InvalidParamsError. (ex-message e))))
@@ -282,7 +299,7 @@
         (catch IOException e# (throw (outcome e#)))))
 
 (defn- seen-status [^TaskStatus status]
-  {:state (str (.state status)) :said (some->> (.message status) .parts text-of) :said-id (some-> (.message status) .messageId)})
+  {:state (str (.state status)) :ended? (.isFinal (.state status)) :said (some->> (.message status) .parts text-of) :said-id (some-> (.message status) .messageId)})
 
 (defn- seen
   "What the sender needs of a task."
@@ -298,6 +315,15 @@
     TaskStatusUpdateEvent (merge task (seen-status (.status ^TaskStatusUpdateEvent event)))
     TaskArtifactUpdateEvent (assoc task :answer (text-of (.parts (.artifact ^TaskArtifactUpdateEvent event))))
     task))
+
+(defn arrived
+  "The task of a message that the other agent has already, or nil. A crash can come between
+  its arrival and the answer to it. context belongs to one message and the replies to it."
+  [peer context message-id]
+  (calling
+   (let [params (-> (ListTasksParams/builder) (.contextId context) (.historyLength (int 100)) .build)]
+     (some (fn [^Task task] (when (some #(= message-id (.messageId ^Message %)) (.history task)) (seen task)))
+           (.tasks (.listTasks (transport peer) params (authorized peer)))))))
 
 (defn send!
   "Sends a message, or the reply to a question about a task. The other agent has

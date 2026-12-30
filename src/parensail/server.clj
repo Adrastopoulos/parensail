@@ -514,9 +514,9 @@
       :job-result (fn [id offset] (jobs/result (:background (session)) id offset false))
       :stop-job (fn [id] (jobs/stop! (:background (session)) id))
       :wake (fn [_] (lasting! server nil #(session/wake! (session))))
-      :receive (fn [id]
+      :receive (fn []
                  (let [link (:link @peer)]
-                   (session/receive! (session) id #(boolean (and link (link/closed? link)))))
+                   (session/receive! (session) #(boolean (and link (link/closed? link)))))
                  nil)
       :aside (fn [question] (session/aside! (session) question))
       :update (fn []
@@ -584,7 +584,7 @@
   (when-let [pool (:background @(:current server))]
     (doseq [id (jobs/ready pool)] (link/tell! link :event {:type :job-ready :id id :wake? true})))
   (when-let [post (:post (:settings server))]
-    (doseq [id (a2a/waiting post)] (link/tell! link :event {:type :peer-message :id id})))
+    (dotimes [_ (a2a/waiting post)] (link/tell! link :event {:type :peer-message})))
   (run! #(event! server %) (first (reset-vals! (:unsent server) [])))
   (show-status! glass (image/status image)))
 

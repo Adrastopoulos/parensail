@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs the official test kit of the Agent2Agent protocol: bin/a2a-kit [must|should|may]
-# Some requirements fail on purpose. The reasons are in sdk.clj and tasks.clj of the protocol.
+# Four requirements fail on purpose: they want files, data and messages without a task,
+# and a chat answers with text.
 set -eu
 
 cd "$(dirname "$0")/.."
