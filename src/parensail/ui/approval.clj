@@ -2,13 +2,19 @@
   "What a person reads before they consent. Only the core shows this."
   (:require [clojure.string :as str]
             [parensail.workspace.command-line :as command-line]
+            [parensail.ui.markdown :as markdown]
             [parensail.ui.pager :as pager]
             [parensail.security.permissions :as permissions]))
 
-(defn offers?
-  "Whether the person can answer with :session or :wide."
-  [action answer]
-  (contains? (permissions/scopes action) answer))
+(defn options
+  "The answers to a request, each with its :key, its :text and the :answer that it gives."
+  [action]
+  (let [{:keys [session project]} (permissions/scopes action)
+        named (fn [{:keys [rules]}] (cond rules (str/join ", " rules) (:outside-sandbox action) "this command" (:peer action) "messages to this chat" :else "this"))]
+    (cond-> [{:key "y" :answer true :text "Yes"}]
+      session (conj {:key "a" :answer :session :text (str "Yes, and don't ask again for " (named session) " in this session")})
+      project (conj {:key "p" :answer :project :text (str "Yes, and don't ask again for " (named project) " in this project")})
+      true (conj {:key "n" :answer false :text "No"}))))
 
 (defn- describe [{:keys [cell outside-sandbox cwd language-server GET search provider limit mcp tool arguments add-dir same-project?
                          read-session save-definitions login widen control continue url] :as action}]
@@ -38,11 +44,12 @@
     :else (pr-str action)))
 
 (defn question [action]
-  (str (when-let [id (:agent-id (meta action))] (str "Agent " id " asks. ")) (describe action)))
+  (str (when-let [rule (:rule (meta action))] (str "The rule " rule " asks. "))
+       (when-let [id (:agent-id (meta action))] (str "Agent " id " asks. ")) (describe action)))
 
 (defn panel [action]
   (assoc (pager/document (if (:cell action) "Cell approval" "Action approval") (question action))
-         :literal? true :scopes (permissions/scopes action)))
+         :literal? true :options (options action) :chosen 0))
 
 (defn layout [request cols height]
   ;; Leave the composer usable even for long cells or MCP arguments.
@@ -50,15 +57,26 @@
 
 (def move pager/move)
 
-(defn visible [{:keys [scopes offset end rows] :as request} width]
+(defn choose
+  "Moves the mark in the menu by one answer."
+  [{:keys [options chosen] :as request} step]
+  (assoc request :chosen (mod (+ chosen step) (count options))))
+
+(defn answer
+  "The option for a key: its letter, Enter for the marked one, or Esc for no."
+  [{:keys [options chosen]} token]
+  (case token
+    ("\r" "\n") (nth options chosen)
+    "\u001b" (peek options)
+    (some #(when (= (str/lower-case token) (:key %)) %) options)))
+
+(defn visible [{:keys [options chosen offset end rows] :as request} width]
   (let [lines (:lines (pager/visible request))
-        page (when (pos? end) (str "   PgUp/Dn " (inc offset) "–" (+ offset (count lines)) "/" (count rows)))
-        {:keys [session wide]} scopes
-        ;; The scope of a longer answer must be readable, so it can take its own row.
-        longer (cond-> [] session (conj (str "Alt+A always " (:label session))) wide (conj (str "Alt+S always " (:label wide))))
-        short-form (str "Alt+Y allow   Alt+N deny" page)
-        one-row (str/join "   " (cons short-form longer))]
+        page (when (pos? end) (str "PgUp/Dn " (inc offset) "–" (+ offset (count lines)) "/" (count rows)))]
     {:lines lines
-     :controls (if (<= (count one-row) width)
-                 [one-row]
-                 (into [short-form] (map #(if (<= (count %) width) % (str (subs % 0 (max 0 (dec width))) "…"))) longer))}))
+     ;; What an answer allows must be readable in full, so it takes the rows that it needs.
+     :controls (into (if page [page] [])
+                     (mapcat (fn [i {:keys [key text]}]
+                               (let [[start & more] (markdown/literal-lines text (max 1 (- width 6)))]
+                                 (cons (str (if (= i chosen) "› " "  ") key "   " start) (map #(str "      " %) more))))
+                             (range) options))}))

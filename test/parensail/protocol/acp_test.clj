@@ -151,17 +151,17 @@
                   turn (fn [outcome]
                          (prompt! client session "work")
                          (let [before (until! client :method "session/request_permission")]
-                           (answer! client {:id "other"} {:outcome "selected" :optionId "allow-once"})
+                           (answer! client {:id "other"} {:outcome "selected" :optionId "y"})
                            (answer! client (peek before) outcome)
                            [before (until! client :id "work")]))]
-              (let [[before after] (turn {:outcome "selected" :optionId "allow-once"})
+              (let [[before after] (turn {:outcome "selected" :optionId "y"})
                     [hello lambda cell] (updates before)
                     {:keys [toolCall options]} (:params (peek before))
                     result (last (updates after))]
                 (is (= ["Working " "λ\n"] (map (comp :text :content) [hello lambda])))
                 (is (= ["tool_call" "in_progress" {:code "(host/run \"ls\")"}]
                        ((juxt :sessionUpdate :status :rawInput) cell)))
-                (is (= ["allow_once" "reject_once"] (map :kind options)))
+                (is (= ["allow_once" "allow_always" "allow_always" "reject_once"] (map :kind options)))
                 (is (= ["ls" "```\u202e"] (get-in toolCall [:rawInput :outside-sandbox])))
                 (testing "the shown action cannot end its code block or reverse its text"
                   (is (re-find #"(?s)\n````clojure\n.*```\\u202e.*\n````$"
@@ -172,10 +172,10 @@
                        (map #(re-find #"^[^:]+" (get-in % [:content :text])) (:content result))))
                 (is (str/includes? (get-in (peek (:content result)) [:content :text]) "ok"))
                 (is (= {:stopReason "end_turn"} (:result (peek after)))))
-              (doseq [outcome [{:outcome "selected" :optionId "reject-once"}
+              (doseq [outcome [{:outcome "selected" :optionId "n"}
                                {:outcome "selected" :optionId "allow-always"}
                                {:outcome "cancelled"}
-                               "allow-once"]
+                               "y"]
                       :let [[_ after] (turn outcome)]]
                 (is (= "failed" (:status (last (updates after)))))
                 (is (= {:stopReason "cancelled"} (:result (peek after))))))))]
@@ -204,7 +204,7 @@
                 (let [permission (peek (until! client :method "session/request_permission"))]
                   (cancel!)
                   (is (= {:stopReason "cancelled"} (:result (peek (until! client :id "work")))))
-                  (answer! client permission {:outcome "selected" :optionId "allow-once"})))
+                  (answer! client permission {:outcome "selected" :optionId "y"})))
               (testing "after the turn"
                 (cancel!)
                 (prompt! client session "/repl (+ 1 2)")

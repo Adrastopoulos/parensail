@@ -62,7 +62,7 @@
    :running (jobs/running (:background session))
    :hooks (:hooks session)
    :worker? (some? @(:worker session))
-   :search? (:search? session) :open-page? (some? (:open-page! session))
+   :open-page? (some? (:open-page! session))
    :windows @windows :build (runtime/info) :live (image/status image)})
 
 (defn- push!
@@ -448,16 +448,10 @@
                 (when (not= mode :full)
                   (when-let [service (:navigation (session))] (code/revoke! service)))
                 nil)
-      :keep-grants (fn [keep?]
-                     (when keep? (confirm! server "Keep the approvals of this session for all later sessions in this project?"))
-                     (session/keep-grants! (session) (true? keep?)))
-      :permit-search (fn [scope]
-                       (case scope
-                         :on (confirm! server "Allow the agent to search the web without asking?")
-                         :ask (when (= :off (:search @(:policy (session)))) (confirm! server "Turn web search on again?"))
-                         nil)
-                       (permissions/search! (:policy (session)) scope)
-                       nil)
+      :change-rule (fn [kind rule]
+                     (when-not (= :deny kind)
+                       (confirm! server (if kind (str "Save this permission rule for the project? " (name kind) " " rule) (str "Remove this permission rule? " rule))))
+                     (session/change-rule! (session) kind rule))
       :add-read (fn [path]
                   ;; Show and grant the real path. A link can have a harmless name.
                   (let [path (sandbox/read-path (workspace) path)]
@@ -597,7 +591,7 @@
 (defn- wiring
   "What the live image can call and tell. self is an atom with the server."
   [self {:keys [glass notes finished] :as base}]
-  {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :keep-grants :permit-search
+  {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :change-rule
                              :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
                              :memories :forget-memory :logins :login :logout :setup :use-service
                              :candidates :git-status :directories :catalog :reloadable :cancel-work

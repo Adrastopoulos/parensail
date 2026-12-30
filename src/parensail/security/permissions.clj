@@ -1,94 +1,57 @@
 (ns parensail.security.permissions
-  (:require [clojure.string :as str]))
+  "Which action runs, which asks and which never runs. That follows from the mode of a chat,
+  the rules of the settings and the project, and what the person allowed for this session."
+  (:require [clojure.string :as str]
+            [parensail.security.rules :as rules]))
 
-;; A grant is a map of the parts of an action that must be equal. The person
-;; sees which parts before they choose, so an action never widens a grant.
 (def ^:dynamic *unattended* false)
 
-(def ^:private open-ended
-  "Programs that run whatever their arguments or the project's files say, so that
-  no prefix limits them."
-  #{"sh" "bash" "zsh" "fish" "dash" "env" "sudo" "su" "doas" "xargs" "find" "ssh" "nohup" "time" "exec" "eval" "osascript"
-    "python" "python3" "node" "bun" "deno" "ruby" "perl" "php" "java" "clojure" "clj" "bb" "lua" "npx" "bunx" "uvx" "nix"
-    "make" "just" "task" "npm" "pnpm" "yarn" "cargo" "go" "gradle" "mvn" "docker" "podman" "uv" "pip" "pip3" "poetry" "tox"
-    "curl" "wget" "rm" "mv" "cp" "dd" "chmod" "chown" "kill" "launchctl" "security" "open"})
-
-(def ^:private far-reaching
-  "Subcommands that reach further than their name says, whatever the program is: they
-  take any request or command, or change who may do what."
-  #{"api" "auth" "login" "token" "secret" "secrets" "config" "configure" "alias" "extension" "plugin" "exec" "eval" "shell" "ssh"})
-
-(defn command-prefix
-  "The program with its subcommand that a person can allow with other options and
-  values, such as [\"git\" \"commit\"]. Nobody knows here whether the second word of a
-  program is a value or a part of the subcommand, so it counts when there is one.
-  Nil when no prefix would be a limit."
-  [[program & args]]
-  (let [words (take 2 (take-while #(re-matches #"[a-z][a-z0-9-]*" %) args))]
-    (when (and (re-matches #"[A-Za-z0-9][A-Za-z0-9._-]*" program)
-               (not (open-ended program))
-               (seq words)
-               (not-any? far-reaching words))
-      (into [program] words))))
-
-(defn- address [url]
-  (second (re-find #"^(https?://[^/?#]+)" url)))
+(defn- alike
+  "What an answer for the session covers when no rule names it."
+  [{:keys [peer] :as action}]
+  (if peer {:peer peer} action))
 
 (defn scopes
-  "What a person can allow besides this one action: :session, and maybe :wide.
-  Each is a :grant and a :label."
-  [{:keys [mcp tool outside-sandbox GET search cell operator? save-definitions widen control continue login add-dir same-project?] :as action}]
-  (cond
-    (or cell operator? save-definitions widen control continue login) nil
-    mcp (let [server (name mcp)]
-          {:session {:grant {:mcp mcp :tool tool} :label (str server " " tool)}
-           :wide {:grant {:mcp mcp} :label (str "every tool of " server)}})
-    outside-sandbox (let [prefix (command-prefix outside-sandbox)]
-                      (cond-> {:session {:grant action :label "this exact command"}}
-                        prefix (assoc :wide {:grant {:prefix prefix} :label (str (str/join " " prefix) " …")})))
-    (:peer action) {:session {:grant {:peer (:peer action)} :label "messages to this chat"}}
-    search {:session {:grant action :label "this search"}
-            :wide {:grant {:searches true} :label "web searches"}}
-    add-dir (cond-> {:session {:grant action :label "this directory"}}
-              same-project? (assoc :wide {:grant {:worktrees true} :label "worktrees of this repository"}))
-    GET {:session {:grant action :label "this page"}
-         :wide {:grant {:address (address GET)} :label (str "every page of " (address GET))}}
-    :else {:session {:grant action :label "exactly this"}}))
-
-(defn- covers?
-  "Grants hold for one session's directory, which starts again with none when it moves."
-  [{:keys [prefix] :as grant} {:keys [outside-sandbox GET] :as action}]
-  (cond
-    ;; Not only the same start: ["tool" "image"] does not allow "tool image delete".
-    prefix (and outside-sandbox (= prefix (command-prefix outside-sandbox)))
-    (:address grant) (and GET (= (:address grant) (address GET)))
-    (:searches grant) (contains? action :search)
-    (:worktrees grant) (and (contains? action :add-dir) (:same-project? action))
-    (or (:mcp grant) (:peer grant)) (= grant (select-keys action (keys grant)))
-    :else (= grant action)))
+  "What a person can allow besides this one action: for the :session, and for each later
+  one of the :project. Each has the :rules that say it, or only the action :alike."
+  [{:keys [cell operator? save-definitions widen control continue login outside-sandbox] :as action}]
+  ;; Where a rule asks, no other answer than one for this time has an effect.
+  (when-not (or cell operator? save-definitions widen control continue login (:rule (meta action)))
+    (let [rules (rules/suggestions action)]
+      (cond-> {:session (if (and rules (not outside-sandbox)) {:rules rules} {:alike (alike action)})}
+        (and rules (not (:unsaved? (meta action)))) (assoc :project {:rules rules})))))
 
 (defn- trusted
-  "Grants from the user's own configuration: :trust true, or the names of tools."
+  "The rules for :trust of a server: true, or the names of tools."
   [servers]
-  (into #{} (mapcat (fn [[server {:keys [trust]}]]
-                      (cond (true? trust) [{:mcp server}]
-                            (nil? trust) nil
-                            (and (vector? trust) (every? string? trust)) (map (fn [tool] {:mcp server :tool tool}) trust)
-                            :else (throw (ex-info (str "Expected true or a vector of tool names for :trust of " (name server) ".") {})))))
-        servers))
+  (mapcat (fn [[server {:keys [trust]}]]
+            (cond (nil? trust) nil
+                  (true? trust) (rules/suggestions {:mcp server :tool "*"})
+                  (and (vector? trust) (every? string? trust)) (mapcat #(rules/suggestions {:mcp server :tool %}) trust)
+                  :else (throw (ex-info (str "Expected true or a vector of tool names for :trust of " (name server) ".") {}))))
+          servers))
 
-(defn policy [{:keys [read-only? ask auto full yes interactive? allowed-commands allow-search mcp kept-grants]}]
-  (when-not (every? #(and (vector? %) (seq %) (every? string? %)) allowed-commands)
-    (throw (ex-info "Each allowed command must be an exact argument vector." {})))
+(defn change-rules
+  "Rules with one more under :allow, :ask or :deny. It leaves the other two. A nil kind
+  removes it."
+  [rules kind rule]
+  (into {} (remove (comp empty? val))
+        (cond-> (update-vals rules #(vec (remove #{rule} %)))
+          kind (update kind (fnil conj []) rule))))
+
+(defn policy
+  "The permissions of a session in an atom. :permissions are the rules of the settings,
+  :allow and :deny those of the command line, and :saved those of the project."
+  [{:keys [read-only? ask auto full yes interactive? permissions allow deny saved mcp]}]
   (atom {:mode (cond read-only? :read-only
                      ask :ask
                      auto :auto
                      full :full
                      (or interactive? yes) :workspace
                      :else :ask)
-         :grants (if read-only? #{} (into (trusted mcp) kept-grants))
-         :search (if (and allow-search (not read-only?)) :on :ask)
-         :commands (set allowed-commands)}))
+         :rules (rules/check! (merge-with into {:allow (vec (trusted mcp))} (rules/check! permissions) {:allow (vec allow) :deny (vec deny)}))
+         :saved (rules/check! saved)
+         :session {:rules [] :alike #{}}}))
 
 (defn typed-url?
   "Whether url is in what the person wrote, or is the start of such a URL. An
@@ -110,35 +73,46 @@
   (swap! policy
          (fn [current]
            (cond-> current
-             (#{:reset :ask} mode) (assoc :grants #{} :commands #{}
-                                          :search (if (= :off (:search current)) :off :ask))
+             (#{:reset :ask} mode) (assoc :session {:rules [] :alike #{}})
              (not= mode :reset) (assoc :mode mode)
              (= [:reset :full] [mode (:mode current)]) (assoc :mode :workspace)))))
-
-(defn search! [policy scope]
-  (when (= :read-only (:mode @policy)) (throw (ex-info "This is a read-only session." {})))
-  (when-not (#{:ask :on :off} scope) (throw (ex-info "Use (web :on), (web :ask) or (web :off)." {})))
-  (swap! policy #(-> % (assoc :search scope) (update :grants (fn [grants] (into #{} (remove :search) grants))))))
 
 (defn unattended? [policy]
   (or (= :auto (:mode @policy)) *unattended*))
 
-(defn authorize! [policy approve action]
-  (let [{:keys [mode grants commands search]} @policy]
+(defn- ask!
+  "Asks the person, and keeps an answer for more than this action."
+  [policy approve action]
+  ;; This is a tool error, not a user refusal: a background task can still
+  ;; finish unrelated work and report what it couldn't do.
+  (when (unattended? policy)
+    (throw (ex-info "Not run: no rule allows this action, and nobody can answer in unattended mode. Continue other work and report the limitation." {})))
+  (let [answer (approve action)]
+    (if-let [{:keys [rules alike]} (when (keyword? answer) (get (scopes action) answer))]
+      (do (swap! policy (fn [now]
+                          (cond alike (update-in now [:session :alike] conj alike)
+                                (= :project answer) (update now :saved #(reduce (fn [saved rule] (change-rules saved :allow rule)) % rules))
+                                :else (update-in now [:session :rules] into rules))))
+          true)
+      (true? answer))))
+
+(defn rules-of
+  "The rules that count for a policy, by :allow, :ask and :deny."
+  [{:keys [rules saved]}]
+  (into {} (remove (comp empty? val)) (merge-with into rules saved)))
+
+(defn authorize!
+  "Whether an action may run. Asks the person with approve, which returns true, false,
+  :session or :project. A rule that denies counts in every mode."
+  [policy approve action]
+  (let [{:keys [mode session] :as now} @policy
+        [verdict rule] (rules/decide (merge-with into {:allow (:rules session)} (rules-of now)) action)]
     (cond
       (:cell action) (or (not= mode :ask) (true? (approve action)))
       (= mode :read-only) false
-      (and (:search action) (= :off search)) (throw (ex-info "Web search is disabled for this session." {}))
-      (and (:search action) (= :on search)) true
+      (= :deny verdict) (throw (ex-info (str "Not run: the permission rule " rule " denies this.") {}))
+      (= :ask verdict) (ask! policy approve (vary-meta action assoc :rule rule))
       ;; Only the person selects this mode. A sign-in needs them anyway.
       (and (= mode :full) (not (:login action))) true
-      (some #(covers? % action) grants) true
-      (and (:outside-sandbox action) (contains? commands (:outside-sandbox action))) true
-      ;; This is a tool error, not a user refusal: a background task can still
-      ;; finish unrelated work and report what it couldn't do.
-      (unattended? policy)
-      (throw (ex-info "Not run: no grant for this host action in unattended mode. Continue other work and report the limitation." {}))
-      :else (let [answer (approve action)]
-              (if-let [{:keys [grant]} (when (keyword? answer) (get (scopes action) answer))]
-                (do (swap! policy update :grants conj grant) true)
-                (true? answer))))))
+      (or (= :allow verdict) (contains? (:alike session) (alike action))) true
+      :else (ask! policy approve action))))

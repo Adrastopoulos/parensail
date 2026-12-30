@@ -20,6 +20,7 @@
 
 (def ^:private row-limit 500)
 (def ^:private settle-nanos 300000000)
+(def ^:private pause-nanos "Who still types a message does not mean the menu." 1000000000)
 
 ;; Rows
 
@@ -227,7 +228,7 @@
       (resized! glass))))
 
 (defn ask!
-  "Shows action and waits for the person's key. Returns true, false, :session or :wide."
+  "Shows action and waits for the person's key. Returns true, false, :session or :project."
   [{:keys [^ReentrantLock asking on-pause waiting] :as glass} action]
   (.lockInterruptibly asking)
   (let [decision (promise)
@@ -333,17 +334,31 @@
   #"\u001b\](1[01]);rgb:(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}(?:\u0007|\u001b\\)")
 
 (def ^:private tokens
-  #"(?s)\u001b\]1[01];[^\u0007\u001b]{0,40}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[56]~|\u001b[ynas]|.")
+  #"(?s)\u001b\]1[01];[^\u0007\u001b]{0,40}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
 
-(def ^:private consent-keys
-  {"\u001by" true "\u0019" true "\u001bn" false "\u000e" false "\u001ba" :session "\u001bs" :wide})
-
-(defn- page! [{:keys [state waiting] :as glass} action]
-  (let [{:keys [cols rows]} (measure glass)
-        move #(if (:request %) (update % :request (fn [r] (approval/move (approval/layout r cols rows) action))) %)]
-    (swap! state update :panel move)
-    (swap! waiting #(when % (move %)))
+(defn- change-request! [{:keys [state waiting] :as glass} f]
+  (let [change #(cond-> % (:request %) (-> (update :request f) (assoc :ready? true)))]
+    (swap! state update :panel change)
+    (swap! waiting #(when % (change %)))
     (paint! glass)))
+
+(defn- request-key!
+  "Takes a key for the request in front. Returns what is not for it, such as the mouse."
+  [{:keys [state] :as glass} {:keys [request decision since ready?]} token]
+  (let [{:keys [cols rows]} (measure glass)
+        chosen (approval/answer request token)
+        older? (fn [then nanos] (> (- (System/nanoTime) then) nanos))]
+    (cond
+      ;; A key pressed as the request appears, or within a word, was meant for the draft.
+      (not (or ready? (and since (older? since settle-nanos) (if-let [drafted (:drafted @state)] (older? drafted pause-nanos) true)))) token
+      chosen (do (deliver decision (:answer chosen)) nil)
+      (#{"\u001b[A" "\u001bOA"} token) (do (change-request! glass #(approval/choose % -1)) nil)
+      (#{"\u001b[B" "\u001bOB"} token) (do (change-request! glass #(approval/choose % 1)) nil)
+      (and (#{"\u001b[5~" "\u001b[6~"} token) (pos? (:end (approval/layout request cols rows) 0)))
+      (do (change-request! glass #(approval/move (approval/layout % cols rows) (if (= "\u001b[5~" token) :back :forward))) nil)
+      ;; Other letters mean nothing here, and must not go into the draft unseen.
+      (re-matches #"[^\p{Cc}]" token) nil
+      :else token)))
 
 (defn- relative
   "A mouse report with the row counted inside the live image's part, or nil for
@@ -377,8 +392,7 @@
     (when (and on-colors (= 2 (count colors))) (on-colors colors))))
 
 (defn- handle! [{:keys [state on-reset] :as glass} token]
-  (let [{:keys [request choices decision since action]} (front @state)
-        settled? (and since (> (- (System/nanoTime) since) settle-nanos))]
+  (let [{:keys [request choices decision] :as panel} (front @state)]
     (cond
       ;; An answer of the terminal, not a key. An odd one is dropped.
       (re-find #"\A\u001b\]" token) (do (some->> (re-matches color-reply token) (color! glass)) nil)
@@ -389,17 +403,9 @@
                     "\u001b" (deliver decision false)
                     nil)
                   nil)
-      (and request (contains? consent-keys token))
-      ;; A key pressed as the request appears was meant for something else.
-      (let [answer (consent-keys token)]
-        (when (and settled? (or (boolean? answer) (approval/offers? action answer)))
-          (deliver decision answer))
-        nil)
-      (and request (pos? (:end (approval/layout request (:cols (measure glass)) (:rows (measure glass))) 0))
-           (#{"\u001b[5~" "\u001b[6~"} token))
-      (do (page! glass (if (= "\u001b[5~" token) :back :forward)) nil)
-      :else (do (click! glass token)
-                (or (relative glass token) token)))))
+      :else (when-let [token (if request (request-key! glass panel token) token)]
+              (click! glass token)
+              (or (relative glass token) token)))))
 
 (defn- answer-form!
   "Gives keys to the form in front. The rest of the terminal gets none of them."
@@ -474,6 +480,7 @@
 
         :else
         (when-let [^String kept (handle! glass token)]
+          (when (re-matches #"[^\p{Cc}]|\u007f" kept) (swap! state assoc :drafted (System/nanoTime)))
           (if (and on-attach (= "\u0016" kept))
             (do (send!) (on-attach {:clipboard? true}))
             (.append rest kept)))))

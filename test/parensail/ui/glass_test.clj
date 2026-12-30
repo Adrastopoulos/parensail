@@ -19,7 +19,7 @@
   [{:keys [glass] :as app} action]
   (let [answer (future (try (glass/ask! glass action)
                             (catch clojure.lang.ExceptionInfo e (if (:redirected (ex-data e)) :redirected (ex-message e)))))]
-    (is (await! #(str/includes? (shown app) "Alt+Y")))
+    (is (await! #(str/includes? (shown app) "› y   Yes")))
     (Thread/sleep 350)
     answer))
 
@@ -29,20 +29,23 @@
   (with-screen {}
     (fn [{:keys [glass ui send!] :as app}]
       (let [line (future (terminal/prompt! ui))
+            _ (send! "aZ")
             answer (asking app host)]
-        (send! "aZ")
+        ;; Who still types a message does not mean the menu.
+        (send! "y")
+        (is (= :waiting (deref answer 1100 :waiting)))
         ;; What live code can send: input for itself, frames and a withdrawal.
-        (terminal/input! ui "\033y")
-        (glass/frame! glass {:rows ["Alt+Y pressed \033[2J"] :cursor [0 0] :dock 0})
+        (terminal/input! ui "y")
+        (glass/frame! glass {:rows ["y pressed \033[2J"] :cursor [0 0] :dock 0})
         (doseq [forged [true :session "yes" nil]] (glass/withdraw! glass forged))
         (is (= :waiting (deref answer 200 :waiting)))
         (is (str/includes? (shown app) "Run on host: /bin/echo hello"))
         (testing "pasted text is not a key"
-          (send! "\033[200~\033y\033[201~")
+          (send! "\033[200~y\033[201~")
           (is (= :waiting (deref answer 200 :waiting))))
-        (send! "\033y")
+        (send! "xy")
         (is (true? (deref answer 3000 :timeout)))
-        (is (not (str/includes? (shown app) "Alt+N")))
+        (is (not (str/includes? (shown app) "n   No")))
         (send! "\033[D\033[D\025kept\r")
         (is (= "kept" (deref line 3000 :timeout)))))))
 
@@ -51,29 +54,35 @@
     (fn [{:keys [glass send!] :as app}]
       (let [answer (future (glass/ask! glass host))]
         (is (await! #(some? (:panel @(:state glass)))))
-        (send! "\033y")
-        (is (= :waiting (deref answer 500 :waiting)))
-        (send! "\033n")
+        (send! "y")
+        (is (= :waiting (deref answer 1100 :waiting)))
+        (send! "n")
         (is (false? (deref answer 3000 :timeout)))
-        (is (not (str/includes? (shown app) "Alt+N")))))))
+        (is (not (str/includes? (shown app) "n   No")))))))
 
 (deftest a-grant-for-the-session-needs-an-action-that-allows-one
   (with-screen {}
     (fn [{:keys [send!] :as app}]
       (let [answer (asking app {:cell "(+ 1 2)"})]
-        (send! "\033a")
+        (send! "ap")
         (is (= :waiting (deref answer 200 :waiting)))
-        (send! "\033y")
+        (send! "\r")
         (is (true? (deref answer 3000 :timeout))))
-      (let [answer (asking app host)]
-        ;; No prefix limits what a program such as echo at a path can do.
-        (send! "\033s")
+      (let [answer (asking app {:outside-sandbox ["/bin/sh" "-c" "ls > files"]})]
+        ;; No rule can name a line that writes a file.
+        (send! "p")
         (is (= :waiting (deref answer 200 :waiting)))
-        (send! "\033a")
+        (send! "a")
         (is (= :session (deref answer 3000 :timeout))))
       (let [answer (asking app {:outside-sandbox ["gh" "pr" "create"]})]
-        (send! "\033s")
-        (is (= :wide (deref answer 3000 :timeout)))))))
+        (is (str/includes? (str/replace (shown app) #"\s+" " ") "for Bash(gh pr *) in this project"))
+        (send! "\033[B\033[B")
+        (is (await! #(str/includes? (shown app) "› p")))
+        (send! "\r")
+        (is (= :project (deref answer 3000 :timeout))))
+      (let [answer (asking app host)]
+        (send! "\033")
+        (is (false? (deref answer 3000 :timeout)))))))
 
 (deftest a-correction-ends-a-model-request-but-not-one-that-the-person-made
   (with-screen {}
@@ -84,7 +93,7 @@
       (let [answer (asking app {:operator? true :GET "https://example.org/"})]
         (glass/withdraw! glass :redirect)
         (is (= :waiting (deref answer 200 :waiting)))
-        (send! "\033y")
+        (send! "y")
         (is (true? (deref answer 3000 :timeout)))))))
 
 (deftest live-rows-cannot-carry-terminal-controls
@@ -110,9 +119,9 @@
           (send! "\033c")
           (is (await! #(= ["entry 27\nentry 28"] (copied app))))
           (testing "the mouse still points at the row under it"
-            (send! "\033" (drag (at app "entry 28") (right (at app "entry 28") 4)))
+            (send! (drag (at app "entry 28") (right (at app "entry 28") 4)))
             (is (await! #(= ["entry"] (highlighted app)))))
-          (send! "\033n")
+          (send! "n")
           (is (false? (deref answer 3000 :timeout))))
         (send! "\r")
         (is (= "" (deref line 3000 :timeout)))))))
@@ -145,11 +154,11 @@
       (let [recovered (promise)
             glass (assoc glass :on-recover #(deliver recovered %))
             answer (future (glass/ask! glass host))]
-        (is (await! #(str/includes? (shown app) "Alt+Y")))
+        (is (await! #(str/includes? (shown app) "y   Yes")))
         (glass/offer-recovery! glass true)
         (is (await! #(str/includes? (shown app) "Restart Parensail")))
         (Thread/sleep 350)
-        (send! "\033y")
+        (send! "y")
         (is (= :waiting (deref answer 200 :waiting)) "the hidden request takes no key")
         (glass/withdraw! glass :skip)
         (is (await! #(realized? answer)))
@@ -165,7 +174,7 @@
         (glass/print! glass "HTTP GET \"https://harmless.example\"")
         (is (not (str/includes? (sent) "harmless")))
         (is (str/includes? (shown app) "Run on host"))
-        (send! "\033n")
+        (send! "n")
         (is (false? (deref answer 3000 :timeout)))
         (is (await! #(str/includes? (sent) "harmless")))))))
 

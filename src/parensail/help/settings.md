@@ -23,11 +23,12 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 | `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `(status)` then shows what a chat costs |
 | `:mcp` | MCP servers, see below |
 | `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. Entries in `:mcp` win |
-| `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for `(web)` searches. `true` allows reading pages only |
+| `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for web searches. `true` allows reading pages only |
 | `:agents` | `{:limit 8}` sets how many helper agents run at a time |
 | `:full` | `true` starts each chat as `--full` does |
 | `:executables` `:home-paths` | Programs, and paths of your home, that the sandbox can read |
 | `:policy-file` `:hooks-file` `:init-file` | Your own Clojure, by the name of a file beside the settings: a policy, hooks, and functions for the REPL in the sandbox |
+| `:permissions` | Rules for what runs, what asks and what never runs, see the page permissions |
 | `:commands` `:agents` `:memory` `:peers` `:mouse` | `false` turns off commands outside the sandbox, helper agents, the memory of projects, messages between chats, or the mouse |
 | `:language-servers` | `{:clojure {:command ["/path/clojure-lsp"] :extensions ["clj"]}}` changes or adds one |
 | `:command-timeout-seconds` | Ends a command that takes longer. Without it there is no limit |

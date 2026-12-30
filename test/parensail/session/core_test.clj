@@ -383,7 +383,7 @@
       (let [s (session/open-session {:workspace workspace :model "m" :effort "low" :interactive? true :event! identity
                                      :commands true :approve (constantly false)
                                      :web {:search {:server :engine :tool "find"}} :mcp {:engine {:command "/unavailable"}}
-                                     :allowed-commands [["/bin/pwd"]]})
+                                     :allow ["Bash(/bin/pwd)"]})
             cell #(session/evaluate! s "[(runtime/info) (session/info) (runtime/capabilities)]")]
         (try
           (let [[app current able :as facts] (edn/read-string (cell))]
@@ -392,7 +392,7 @@
             (is (= {:id (:id s) :model "m" :effort "low" :mode "workspace" :saved? false}
                    (select-keys current [:id :model :effort :mode :saved?])))
             (is (= (.getCanonicalPath workspace) (:workspace current)))
-            (is (= [1 "ask"] (map able [:grants :web-search])))
+            (is (= [{:allow ["Bash(/bin/pwd)"]} 0] (map able [:permission-rules :allowed-now])))
             (is (not (str/includes? (pr-str facts) (System/getProperty "user.dir")))))
           (session/set-model! s "n")
           (session/set-effort! s nil)
@@ -400,7 +400,6 @@
           (permissions/change! (:policy s) :reset)
           (let [[_ current able] (edn/read-string (cell))]
             (is (= ["n" "default" "auto"] (map current [:model :effort :mode])))
-            (is (= 0 (:grants able)))
             (is (re-find #"(?i)blocked" (:host-actions able))))
           (finally ((:close! s))))))))
 
