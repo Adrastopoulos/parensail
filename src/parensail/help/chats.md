@@ -4,6 +4,8 @@ Start a chat, go on with it later, and follow several.
 
 `parensail` opens a chat in the current directory. A line that starts with `(` runs as Clojure in the REPL that the agent uses. Any other line is a message. `(help)` lists the functions that control Parensail.
 
+Only a line you type, such as `(shell "git status")`, can run a command directly in your shell. It runs outside the sandbox with your permissions. Esc stops it. The agent sees the end of its output with your next message.
+
 In your home directory or above, a chat works in a private scratch folder instead. Files there stay.
 
 ## Go on later

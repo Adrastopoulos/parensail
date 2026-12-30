@@ -14,7 +14,7 @@ Code of the agent runs in a sandbox. It can write in the workspace and has no ne
 
 `--full` is not a sandbox. It asks only to sign in.
 
-Commits and branches need no approval. A push is a command outside the sandbox like any other.
+Commits and branches need no approval. A push is a command outside the sandbox like any other. An explicit `(shell "command")` line runs with your account, subject to your own policy.
 
 A question has a menu: `y` allows it once, `a` for this session, `p` always for this project, and `n` or Esc refuses. The arrows and Enter work too. What `p` saves stands in the menu.
 
