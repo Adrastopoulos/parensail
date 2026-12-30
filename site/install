@@ -13,6 +13,10 @@ fail() {
     exit 1
 }
 
+link_command() {
+    if [ ! -L "$command" ]; then ln -s "$app/bin/parensail" "$command"; fi
+}
+
 # The shell reads this script while it arrives. In a function, nothing runs before
 # the last line is here.
 main() {
@@ -47,6 +51,7 @@ main() {
     checksum=$(awk -v name="$archive" '$2 == name {print $1}' "$new/SHA256SUMS")
     if [ -z "$checksum" ]; then fail "The newest release has no $archive."; fi
     if [ "$checksum" = "$(cat "$app/.checksum" 2>/dev/null || :)" ]; then
+        link_command
         echo 'You have the newest Parensail already.'
         exit 0
     fi
@@ -66,7 +71,7 @@ main() {
     # macOS and Linux have different options for "replace the link itself".
     mv -fh "$new.link" "$app" 2>/dev/null || mv -fT "$new.link" "$app"
     rm -rf -- "$new.replaced"
-    if [ ! -L "$command" ]; then ln -s "$app/bin/parensail" "$command"; fi
+    link_command
 
     printf 'Installed %s.\n\n' "$version"
     case :$PATH: in
