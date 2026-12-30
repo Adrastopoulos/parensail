@@ -27,6 +27,12 @@
        (every? #{:input :output :cache-read :cache-write :cache-write-long} (keys price))
        (every? #(and (number? %) (not (neg? %))) (vals price))))
 
+(defn- route? [route]
+  (and (map? route) (every? #{:models :protocol :base-url} (keys route))
+       (string? (:models route)) (not (str/blank? (:models route)))
+       (keyword? (:protocol route))
+       (string? (:base-url route ""))))
+
 (defn settings-file
   "The file with the settings. path is the one that the person named, or nil."
   ^java.io.File [path]
@@ -62,6 +68,9 @@
                 :let [windows (:context-windows scope {})]]
           (when-not (and (map? windows) (every? string? (keys windows)) (every? pos-int? (vals windows)))
             (throw (ex-info "Expected :context-windows to map model ID strings to positive token counts." {}))))
+        (doseq [[id {:keys [routes]}] (:providers config)]
+          (when-not (or (nil? routes) (and (vector? routes) (every? route? routes)))
+            (throw (ex-info (str "Expected :routes of " id " to be a vector of {:models \"claude-*\" :protocol :anthropic-messages}, with optional :base-url.") {}))))
         (doseq [scope (cons config (vals (:providers config)))
                 :let [prices (:prices scope {})]]
           (when-not (and (map? prices) (every? string? (keys prices)) (every? price? (vals prices)))
@@ -125,7 +134,7 @@
 (defn connection-options [{:keys [profile provider settings-file]} env]
   (let [file (or settings-file (default-file))
         setup (if (= file (default-file)) "parensail setup" (str "parensail --config '" file "' setup"))
-        {:keys [protocol base-url api-key-env api-key-file codex-url]} profile
+        {:keys [protocol base-url api-key-env api-key-file codex-url routes]} profile
         api-key (cond api-key-env (env api-key-env)
                       api-key-file (try (str/trim (slurp api-key-file))
                                         (catch java.io.IOException _ (throw (ex-info (str "Cannot read the API key in " api-key-file ".") {}))))
@@ -135,4 +144,5 @@
     (when (and api-key-env (str/blank? api-key))
       (throw (ex-info (str "Missing credential environment variable: " api-key-env ". Set it, or use `" setup "`.") {})))
     (cond-> {:base-url base-url :protocol (or protocol :openai-chat) :api-key api-key}
-      codex-url (assoc :codex-url codex-url))))
+      codex-url (assoc :codex-url codex-url)
+      routes (assoc :routes routes))))
