@@ -228,6 +228,22 @@
         (is (= next-turn (resume old :latest) (resume old legacy-id) (resume (anywhere third) legacy-id)))
         (is (empty? (history/recent new)))))))
 
+(deftest a-list-of-all-directories-needs-no-workspace
+  (with-three-dirs
+    (fn [old new third]
+      (let [everywhere (dissoc old :workspace)
+            listed #(map (juxt :id :workspace :title :local?) (history/all-recent everywhere))]
+        (is (empty? (listed)))
+        (is (not (.exists ^File (:state-dir old))))
+        (let [[a b] (map #(create % next-turn) [old new])]
+          (.setLastModified (journal! third legacy-id legacy-text) 1000)
+          (doseq [[settings id time] [[old a 2000] [new b 3000]]]
+            (.setLastModified (io/file (store settings) (str id ".jsonl")) time))
+          (is (= [[b (:workspace new) "Fix the é bug" false]
+                  [a (:workspace old) "Fix the é bug" false]
+                  [legacy-id nil "Fix the é bug" false]]
+                 (listed))))))))
+
 (deftest a-moved-session-keeps-its-id-lock-and-store
   (with-three-dirs
     (fn [old new _]
