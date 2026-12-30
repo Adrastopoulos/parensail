@@ -287,7 +287,7 @@
     (peers/publish! settings {:id id :url url :secret (:secret opened) :workspace workspace})
     (sent/resume! session (:outbox opened))
     (when-not server
-      (.execute ^Executor executor (fn [] (when (seq (ledger/entries ledger :tasks)) (run! accept! (sdk "unanswered" @(:server opened)))))))
+      (.execute ^Executor executor (fn [] (when (seq (ledger/entries ledger :a2a)) (run! accept! (sdk "unanswered" @(:server opened)))))))
     (remind! post)))
 
 (defn open
