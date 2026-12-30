@@ -17,7 +17,7 @@
            [java.nio.file LinkOption StandardOpenOption]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
            [java.security MessageDigest]
-           [java.util HexFormat]))
+           [java.util HexFormat Locale]))
 
 (def recall-limit "The most facts for one prompt." 6)
 (def recall-chars 1900)
@@ -153,11 +153,17 @@
 (def ^:private stop-words
   #{"the" "and" "are" "but" "can" "for" "from" "have" "has" "had" "into" "not" "that" "their" "then" "this" "use" "was" "were"
     "what" "when" "where" "which" "with" "would" "you" "your" "how" "why" "who" "does" "did" "let" "please" "should" "could"
-    "there" "them" "they" "its" "all" "any" "our" "out" "just" "now" "make" "like" "want" "need" "some" "about"})
+    "there" "them" "they" "its" "all" "any" "our" "out" "just" "now" "make" "like" "want" "need" "some" "about"
+    ;; "go" is not here, because it is also the name of a language.
+    "ah" "am" "an" "as" "at" "be" "by" "do" "he" "hi" "hm" "if" "in" "is" "it" "me" "my" "no" "of" "oh" "ok" "on" "or"
+    "so" "to" "up" "us" "vs" "we"
+    ;; What an apostrophe leaves of "we'll", "you're" and "I've".
+    "ll" "re" "ve"})
 
 (defn- terms [text]
-  (->> (re-seq #"[\p{L}\p{N}]+" (str/lower-case (str/replace text #"(\p{Ll})(\p{Lu})" "$1 $2")))
-       (keep #(when-not (or (< (count %) 3) (stop-words %))
+  (->> (re-seq #"[\p{L}\p{N}]+" (.toLowerCase (str/replace text #"(\p{Ll})(\p{Lu})" "$1 $2") Locale/ROOT))
+       ;; Two letters can be a name, such as CI. Two digits are mostly a part of a version.
+       (keep #(when-not (or (< (count %) 2) (re-matches #"\p{N}{2}" %) (stop-words %))
                 (if (and (> (count %) 3) (str/ends-with? % "s") (not (str/ends-with? % "ss"))) (subs % 0 (dec (count %))) %)))))
 
 (defn- searchable [{:keys [text sources]}]
@@ -239,7 +245,7 @@
 
 (defn- save-fact!
   "Saves a fact, or puts it in the place of the one with the ID replaces."
-  [{:keys [given] :as files} session-id {:keys [text sources scope always]} replaces]
+  [files session-id {:keys [text sources scope always]} replaces]
   (let [known (facts files)
         old (when replaces (or (get known replaces) (fail! (str "No fact " replaces ". Use (memory/find ...)."))))
         scope (or (some-> scope keyword) (:scope old) :project)]
@@ -252,7 +258,6 @@
                    (if (some? always) (true? always) (:always old)) (assoc :always true))]
         (append! files scope fact)
         (when (and old (not= scope (:scope old))) (append! files (:scope old) {:id id :forgotten? true}))
-        (swap! given assoc id (line fact))
         {:id id :saved true :scope (name scope)}))))
 
 (defn- save! [{:keys [cache] :as files} session-id fact replaces]
