@@ -287,8 +287,10 @@
   cell ends. What it printed and what ran beside it stays."
   [{:keys [value]} problem]
   (let [text (if (string? value) value (:content value))]
-    {:content (str (when-not (str/blank? text) (str text "\n")) problem
-                   " The user does not want this. Do not try to reach the same in another way. Go on with what does not need it, or end your turn and say what you need.")
+    {:content (str (when-not (str/blank? text) (str text "\n"))
+                   ;; An error that the cell did not catch has it already.
+                   (when-not (str/includes? (str text) problem) (str problem " "))
+                   "The user does not want this. Do not try to reach the same in another way. Go on with what does not need it, or end your turn and say what you need.")
      :failed {:cause "declined"}}))
 
 (defn- evaluation
