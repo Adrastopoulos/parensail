@@ -7,6 +7,7 @@
             [parensail.session.attachment :as attachment]
             [parensail.workspace.git :as git]
             [parensail.session.memory :as memory]
+            [parensail.session.memory.files :as files]
             [support.http :as http]
             [parensail.session.core :as session])
   (:import [java.nio.file Files]
@@ -25,11 +26,11 @@
     (fn [_ settings]
       (let [file (io/file (:workspace settings) "build.clj")
             _ (spit file "one")
-            first-session (memory/open settings "/p")
+            first-session (files/open settings "/p")
             tests (save! first-session "Run the integration tests with ./gate --slow." {"sources" ["build.clj:12-14" "the user said so"]})
             _ (save! first-session "Deploys go through Argo CD.")
             _ (save! first-session "The user prefers short answers." {"scope" "global" "always" true})
-            later (memory/open settings "/p")
+            later (files/open settings "/p")
             {:keys [text] n :count} (memory/recall! later "Why do the integration tests fail?")]
         (is (= 2 n))
         (is (str/includes? text (str "[" tests "] Run the integration tests with ./gate --slow.")))
@@ -45,51 +46,51 @@
           (is (str/includes? (:text (memory/recall! later "hello")) (str "[" tests "] was removed")))
           (is (nil? (memory/recall! later "hello"))))
         (testing "another project gets only facts for every project"
-          (is (= 1 (:count (memory/recall! (memory/open settings "/other") "integration tests with Argo")))))))))
+          (is (= 1 (:count (memory/recall! (files/open settings "/other") "integration tests with Argo")))))))))
 
 (deftest a-session-in-a-directory-of-the-repository-judges-only-the-files-that-it-can-read
   (with-project
     (fn [_ {:keys [workspace] :as settings}]
       (is (zero? (:exit (sh "git" "init" "-q" "--template=" workspace))))
       (let [docs (doto (io/file workspace "docs") .mkdir)
-            inside (memory/open (assoc settings :workspace (str docs)) "/p")]
+            inside (files/open (assoc settings :workspace (str docs)) "/p")]
         (spit (io/file workspace "build.clj") "one")
         (spit (io/file docs "guide.md") "one")
-        (save! (memory/open settings "/p") "The build needs a gate." {"sources" ["build.clj" "docs/guide.md"]})
+        (save! (files/open settings "/p") "The build needs a gate." {"sources" ["build.clj" "docs/guide.md"]})
         (save! inside "The guide\u2028explains the gate." {"sources" ["guide.md"]})
-        (is (not-any? :stale (concat (memory/all inside) (memory/all (memory/open settings "/p")))))
+        (is (not-any? :stale (concat (memory/all inside) (memory/all (files/open settings "/p")))))
         (spit (io/file docs "guide.md") "two")
-        (is (= [["docs/guide.md"] ["docs/guide.md"]] (map :stale (memory/all inside)) (map :stale (memory/all (memory/open settings "/p")))))
+        (is (= [["docs/guide.md"] ["docs/guide.md"]] (map :stale (memory/all inside)) (map :stale (memory/all (files/open settings "/p")))))
         (testing "a line separator in a fact does not make a resumed chat get it again"
-          (let [{:keys [text]} (memory/recall! (memory/open settings "/p") "Which gate?")]
+          (let [{:keys [text]} (memory/recall! (files/open settings "/p") "Which gate?")]
             (is (= 2 (count (re-seq #"\[m-" text))))
-            (is (nil? (memory/recall! (memory/open settings "/p" [{:role "user" :content "x" :context text}]) "Which gate?")))))))))
+            (is (nil? (memory/recall! (files/open settings "/p" [{:role "user" :content "x" :context text}]) "Which gate?")))))))))
 
 (deftest rare-words-decide-which-facts-fit-in-the-limit
   (with-project
     (fn [_ settings]
-      (let [store (memory/open settings "/p")]
+      (let [store (files/open settings "/p")]
         (dotimes [i 30] (save! store (str "The invoice service has a queue number " i " for its worker.")))
         (save! store "The invoice service rounds half up in RoundingPolicy.")
-        (let [{:keys [text] n :count} (memory/recall! (memory/open settings "/p") "Which rounding does the invoice service use?")]
+        (let [{:keys [text] n :count} (memory/recall! (files/open settings "/p") "Which rounding does the invoice service use?")]
           (is (<= 1 n 6))
           (is (str/includes? (second (str/split-lines text)) "RoundingPolicy")))))))
 
 (deftest a-damaged-line-loses-only-its-own-fact-and-nothing-is-saved-without-history
   (with-project
     (fn [root settings]
-      (let [store (memory/open settings "/p")]
+      (let [store (files/open settings "/p")]
         (save! store "First kept fact.")
         (let [file (first (filter #(str/starts-with? (.getName %) "memory-") (.listFiles (io/file root "state"))))]
           (is (= "rw-------" (java.nio.file.attribute.PosixFilePermissions/toString
                               (Files/getPosixFilePermissions (.toPath file) (make-array java.nio.file.LinkOption 0)))))
           (spit file "{:id \"m-broken\" :text \"half" :append true)
           (save! store "Second kept fact.")
-          (is (= ["Second kept fact." "First kept fact."] (map :text (memory/all (memory/open settings "/p")))))))
-      (is (thrown-with-msg? Exception #"does not persist" (save! (memory/open (assoc settings :no-history true) "/p") "x")))
+          (is (= ["Second kept fact." "First kept fact."] (map :text (memory/all (files/open settings "/p")))))))
+      (is (thrown-with-msg? Exception #"does not persist" (save! (files/open (assoc settings :no-history true) "/p") "x")))
       (doseq [[options message] [[{"sources" ["missing.clj"]} #"No such file"] [{"replaces" "m-none"} #"No fact"]
                                  [{"scope" "world"} #"project"] [{"sources" "a.clj"} #"vector"]]]
-        (is (thrown-with-msg? Exception message (save! (memory/open settings "/p") "A fact." options)))))))
+        (is (thrown-with-msg? Exception message (save! (files/open settings "/p") "A fact." options)))))))
 
 (deftest worktrees-of-one-repository-share-a-project
   (with-project
@@ -141,7 +142,7 @@
 (deftest the-agent-gets-a-fact-again-after-a-failed-request-and-hears-when-the-person-removes-it
   (with-project
     (fn [_ settings]
-      (let [id (save! (memory/open settings (:workspace settings)) "Invoices round half up." {"always" true})]
+      (let [id (save! (files/open settings (:workspace settings)) "Invoices round half up." {"always" true})]
         (http/with-provider :openai-chat [(http/respond 400 {} "{\"error\":{\"message\":\"no\"}}") (answer "One.") (answer "Two.") (answer "Three.")]
           (fn [connection requests]
             (let [open #(session/open-session (assoc settings :connection connection :model "m" :save? true :interactive? true :memory true
@@ -156,7 +157,7 @@
                 (let [s (open (:id s))]
                   ((:prompt! s) "and now?")
                   (is (= "and now?" (prompt 2)))
-                  (memory/forget! (memory/open settings (:workspace settings)) id)
+                  (memory/forget! (files/open settings (:workspace settings)) id)
                   ((:prompt! s) "and then?")
                   (is (str/includes? (prompt 3) (str "[" id "] was removed")))
                   ((:close! s)))))))))))

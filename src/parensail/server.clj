@@ -611,12 +611,7 @@
 (defn- wiring
   "What the live image can call and tell. self is an atom with the server."
   [self {:keys [glass finished] :as base}]
-  {:calls (into {} (for [op [:prompt :attach-files :evaluate :helpers :invoke :set-model :set-effort :permit :change-rule
-                             :add-read :open-page :switch :move :chats :find-chat :read-chat :diff
-                             :memories :forget-memory :logins :login :logout :setup :use-service
-                             :candidates :git-status :directories :catalog :reloadable :cancel-work
-                             :jobs :job-result :stop-job :wake :pursue :goal :receive :aside :update :updated :live :copy :finish]]
-                     [op (fn [& args] (apply (get (:operations @self) op) args))]))
+  {:calls (fn [op] (get (:operations @self) op))
    :tells (tells base)
    :start! (fn [link] (start-interface! @self @self link))
    :hold! (fn [on?] (hold! @self on?))

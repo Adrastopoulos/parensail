@@ -557,11 +557,12 @@
 ;; Results
 
 (defn- page
-  "The first rows from a position that fit in the output of one cell."
-  [rows from]
+  "The first rows from a position that fit in the output of one cell. prepare completes
+  those that can be among them."
+  [rows from prepare]
   (let [rest-rows (drop (dec from) rows)
         ;; The worker prints 100 items and 16,384 characters.
-        candidates (with-text (take 100 rest-rows))
+        candidates (prepare (take 100 rest-rows))
         sizes (reductions + (map #(+ 20 (count (pr-str %))) candidates))
         n (max 1 (count (take-while #(< % 12000) sizes)))
         items (subvec candidates 0 (min n (count candidates)))
@@ -576,7 +577,7 @@
     [(if options (butlast args) args) from]))
 
 (defn- finish [{:keys [result note]} from rows]
-  (cond-> (page (rows result) from) note (assoc :note note)))
+  (cond-> (page (rows result) from with-text) note (assoc :note note)))
 
 (defn- navigate [service approve method params args]
   (let [[[path line wanted occurrence & more] from] (options-in args)
@@ -655,14 +656,8 @@
                   (reduce (fn [rows row] (if (= (:line row) (:line (peek rows))) rows (conj rows row))) [])
                   (mapv (fn [{:keys [depth line]}]
                           (let [text (str/trim (get lines (dec line) ""))]
-                            (str line ": " (str/join (repeat depth "  ")) (subs text 0 (min 200 (count text))))))))
-        items (vec (take 100 (drop (dec from) rows)))
-        ;; Without a row, reductions has one number too many.
-        items (into [] (map second) (take-while #(< (first %) 12000) (map vector (reductions + (map #(+ 4 (count %)) items)) items)))
-        next-row (+ from (count items))]
-    (cond-> {:path (:path target) :total (count rows) :items items}
-      (<= next-row (count rows)) (assoc :next (str "Add {:from " next-row "} as the last argument."))
-      note (assoc :note note))))
+                            (str line ": " (str/join (repeat depth "  ")) (subs text 0 (min 200 (count text))))))))]
+    (cond-> (assoc (page rows from vec) :path (:path target)) note (assoc :note note))))
 
 (defn- published!
   "Waits for the diagnostics of a server that sends them on its own."

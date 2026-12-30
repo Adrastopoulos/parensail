@@ -7,6 +7,7 @@
             [parensail.session.attachment :as attachment]
             [parensail.image.life :as life]
             [parensail.image.store :as store]
+            [parensail.once :refer [once]]
             [parensail.agent.introspection :as introspection]
             [parensail.protocol.link :as link]
             [parensail.workspace.process :as process]
@@ -364,18 +365,6 @@
 
 (declare fallen!)
 
-(defn- completely
-  "Runs f to its end, also if the caller is interrupted. Half of a change could
-  leave the person without an interface."
-  [f]
-  (let [done (promise)]
-    (Thread/startVirtualThread #(deliver done (try [(f)] (catch Throwable e [nil e]))))
-    (loop []
-      (let [[value error :as outcome] (try @done (catch InterruptedException _ nil))]
-        (cond (nil? outcome) (recur)
-              error (throw error)
-              :else value)))))
-
 (defn- running! [{:keys [state options start! on-start on-stage] :as image}]
   (locking state
     (when (:closed? @state) (fail "The session is closed."))
@@ -541,10 +530,11 @@
           note)))))
 
 (defn- fallen!
-  "Handles an image process that has ended. Returns the note for the user."
+  "Handles an image process that has ended. Returns the note for the user. This and every
+  change of the process runs on a thread of its own: a caller who is interrupted stops
+  waiting, but half of a change could leave the person without an interface."
   [image running]
-  ;; The end of the process interrupts the calls that it was waiting for.
-  (completely #(recover-from-fall! image running)))
+  @(once #(recover-from-fall! image running)))
 
 (defn- current!
   "The running process. One that ended unnoticed is handled as a fall first, so
@@ -584,12 +574,12 @@
   "Restores the last proven definitions in a new process, because a thread of
   the broken change could still run in this one."
   [{:keys [state] :as image} reason]
-  (completely
-   #(locking state
-      (let [{:keys [entries]} @state]
-        (when-let [note (drop-unproven! image reason)]
-          (switch-to! image entries (:entries @state) true)
-          note)))))
+  @(once
+    #(locking state
+       (let [{:keys [entries]} @state]
+         (when-let [note (drop-unproven! image reason)]
+           (switch-to! image entries (:entries @state) true)
+           note)))))
 
 (defn recover!
   "The person asked for a restart: with the :last proven definitions, or :release."
@@ -679,21 +669,21 @@
     (status image)))
 
 (defn rollback! [{:keys [state active] :as image}]
-  (completely
-   #(locking state
-      (let [{:keys [versions evaluated? entries]} @state]
-        (cond
-          (seq versions) (replace-all! image (peek versions) (pop versions))
-          (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run (live :reset) after this turn.")
-          ;; A definition that failed to load also leaves code behind.
-          evaluated? (replace-all! image entries versions)
-          :else (fail "No live change to undo."))))))
+  @(once
+    #(locking state
+       (let [{:keys [versions evaluated? entries]} @state]
+         (cond
+           (seq versions) (replace-all! image (peek versions) (pop versions))
+           (and evaluated? @active) (fail "Evaluated code stays until a restart. The user can run (live :reset) after this turn.")
+           ;; A definition that failed to load also leaves code behind.
+           evaluated? (replace-all! image entries versions)
+           :else (fail "No live change to undo."))))))
 
 (defn reset! [{:keys [state] :as image}]
-  (completely
-   #(locking state
-      (let [{:keys [entries versions]} @state]
-        (replace-all! image [] (cond-> versions (seq entries) (conj entries)))))))
+  @(once
+    #(locking state
+       (let [{:keys [entries versions]} @state]
+         (replace-all! image [] (cond-> versions (seq entries) (conj entries)))))))
 
 (defn save!
   "Keeps the definitions for later sessions. confirm receives the exact text."
@@ -808,10 +798,10 @@
         (merge
          (select-keys image [:storage :active :natives :state])
          (select-keys interface [:start! :hold! :on-start :on-stage :on-note :on-change :on-fatal :confirm-continue!])
-         {:options {:calls (into (or calls {})
-                                 (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
-                                                  :compact :compact :checkpoint :checkpoint}]
-                                   [op (forward active name)]))
+         {:options {:calls (let [turn (into {} (for [[op name] {:complete :complete :cell :evaluate :on-request :on-request
+                                                                :compact :compact :checkpoint :checkpoint}]
+                                                 [op (forward active name)]))]
+                             (fn [op] (or (turn op) (when calls (calls op)))))
                     :updates (into {} (for [op [:request :transcript]]
                                         ;; What arrives after the end of its turn has no use.
                                         [op (fn [change] (when-let [receive! (get @active op)] (receive! change)))]))
@@ -854,15 +844,15 @@
 (defn update!
   "Replaces the running process with one of the release that is installed now."
   [{:keys [state on-note] :as image} note]
-  (completely
-   #(locking state
-      (let [[entries stale] (divide (:entries @state))]
-        (leave-changes! image)
-        (stop-image! image)
-        (swap! state assoc :entries entries :proven entries :versions [] :stale stale :evaluated? false :falls [])
-        (when on-note (on-note note))
-        (open-interface! image)
-        (changed! image)))))
+  @(once
+    #(locking state
+       (let [[entries stale] (divide (:entries @state))]
+         (leave-changes! image)
+         (stop-image! image)
+         (swap! state assoc :entries entries :proven entries :versions [] :stale stale :evaluated? false :falls [])
+         (when on-note (on-note note))
+         (open-interface! image)
+         (changed! image)))))
 
 (defn close! [{:keys [state] :as image}]
   (when image
