@@ -10,6 +10,16 @@ source=$(cd "$(dirname "$0")/.." && pwd -P)
 target=$(cd "$1" && pwd -P)
 libraries=${2:-"$target/deps"}
 
+if [ -n "${2:-}" ]; then
+    # install.sh brings these.
+    found=$(find "$target" -mindepth 1 -maxdepth 1 ! -name deps.edn ! -name .cpcache ! -name clojure.jvm)
+else
+    found=$(ls -A "$target")
+fi
+if [ -n "$found" ]; then
+    echo "Cannot build in $target, because it is not empty. Choose an empty directory." >&2
+    exit 1
+fi
 cp -R "$source/src" "$target/"
 # install.sh brings its own, with the search for the libraries already done.
 if [ ! -f "$target/deps.edn" ]; then cp "$source/deps.edn" "$target/"; fi
