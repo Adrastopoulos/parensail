@@ -31,7 +31,7 @@
      (str/join "\n" (remove nil? [(when (:input own) (str "Tokens: " (tokens own)))
                                   (some->> (price own) (str "Cost: "))
                                   (when (:input helpers)
-                                    (str "Helper agents: " (str/join " · " (remove nil? [(tokens helpers) (price helpers)]))))])))))
+                                    (str "Helper agents and questions: " (str/join " · " (remove nil? [(tokens helpers) (price helpers)]))))])))))
 
 (defn- facts [{:keys [id state store meter settings hooks] :as session} active? trace]
   (let [{:keys [model effort interrupted? messages pending]} @state
