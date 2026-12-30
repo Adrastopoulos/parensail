@@ -312,6 +312,14 @@
                {:server (name server)
                 :state (try @state (catch ExecutionException e (throw (failure server (get servers server) (ex-cause e)))))}))))
 
+(defn listing
+  "The servers of the settings: those over HTTP as `logins` returns them, and each local
+  program with the state :program."
+  [{:keys [servers] :as session}]
+  (into (vec (for [[server {:keys [url]}] (sort-by key servers) :when (and (not url) (nil? (namespace server)))]
+               {:server (name server) :state :program}))
+        (logins session)))
+
 (defn- change-login! [{:keys [access connections] :as session} server change!]
   (let [config (config-of session server)]
     (binding [secrets/*known* (atom #{})]
