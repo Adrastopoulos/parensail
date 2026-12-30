@@ -28,13 +28,15 @@
     (try (f root)
          (finally (run! io/delete-file (reverse (file-seq root)))))))
 
-(defn- run
-  "The exit code, the output and the errors of a command line."
-  [& args]
-  (with-redefs [peers/conditions (constantly [chat])]
+(defn- run-with
+  "The exit code, the output and the errors of a command line while these chats are open."
+  [chats & args]
+  (with-redefs [peers/conditions (constantly chats)]
     (binding [*out* (StringWriter.) *err* (StringWriter.)]
       (let [exit (apply main/start args)]
         [exit (str *out*) (str *err*)]))))
+
+(defn- run [& args] (apply run-with [chat] args))
 
 (defn- lose-output!
   "Runs a command with stdout on a stream that refuses each write."
@@ -70,6 +72,30 @@
     (is (= [0 ""] [exit err]))
     (is (str/includes? out (:title chat)))))
 
+(deftest a-brief-status-has-no-text-of-a-chat
+  (let [text {:title "PRIVATE title" :workspace "/PRIVATE/work" :question "PRIVATE question" :said "PRIVATE answer" :step "cell"
+              :error "PRIVATE error" :arguments {:key "PRIVATE"}}
+        chats [(merge text {:id "b65b47e2-b5d5-448a-99b7-6d42731721d1" :state "idle" :quietSeconds 90 :jobs 2})
+               (merge text {:id "b65b47e2-b5d5-448a-99b7-6d42731721d2" :state "works" :quietSeconds 0 :jobs 0})
+               (merge text {:id "b65b47e2-b5d5-448a-99b7-6d42731721d3" :state "asks" :quietSeconds 5 :jobs 1})
+               {:id "b65b47e2-b5d5-448a-99b7-6d42731721d4" :state "silent" :workspace "/PRIVATE/work"}
+               {:id "b65b47e2-b5d5-448a-99b7-6d42731721d5" :state "unknown" :workspace "/PRIVATE/work"}
+               ;; Another process gives the values, so each can be text.
+               {:id "PRIVATE" :state "PRIVATE state" :quietSeconds "PRIVATE" :jobs ["PRIVATE"]}]
+        lines (fn [out] (map #(json/read-str % :key-fn keyword) (str/split-lines out)))
+        [exit out err] (run-with chats "status" "--brief")]
+    (is (= [0 ""] [exit err]))
+    (is (not (str/includes? out "PRIVATE")))
+    (is (= [{:id "b65b47e2-b5d5-448a-99b7-6d42731721d1" :state "idle" :quietSeconds 90 :jobs 2 :waiting false}
+            {:id "b65b47e2-b5d5-448a-99b7-6d42731721d2" :state "works" :quietSeconds 0 :jobs 0 :waiting false}
+            {:id "b65b47e2-b5d5-448a-99b7-6d42731721d3" :state "asks" :quietSeconds 5 :jobs 1 :waiting true}
+            {:id "b65b47e2-b5d5-448a-99b7-6d42731721d4" :state "silent" :quietSeconds nil :jobs nil :waiting false}
+            {:id "b65b47e2-b5d5-448a-99b7-6d42731721d5" :state "unknown" :quietSeconds nil :jobs nil :waiting false}
+            {:id nil :state "unknown" :quietSeconds nil :jobs nil :waiting false}]
+           (lines out)))
+    (is (= chats (lines (second (run-with chats "status")))))
+    (is (= [0 "" ""] (run-with [] "status" "--brief")))))
+
 (deftest scripts-can-list-saved-chats
   (with-directory!
     (fn [root]
@@ -91,6 +117,8 @@
     ["status" "42"]
     ["chats" "42"]
     ["status" "--auto"]
+    ["chats" "--brief"]
+    ["--brief"]
     ["--auto" "status"]
     ["chats" "--saved" "42"]
     ["status" "--eval" "42"]))
