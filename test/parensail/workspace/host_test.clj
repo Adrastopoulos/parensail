@@ -170,6 +170,21 @@
   ;; The CLI splits its options at spaces.
   (run! check-prepared-libraries ["libraries" "prepared libraries"]))
 
+(deftest error-headers-never-put-credentials-in-the-chat
+  (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+        url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/")]
+    (.createContext server "/"
+                    (reify HttpHandler
+                      (handle [_ exchange]
+                        (with-open [x exchange]
+                          (doseq [header ["Set-Cookie" "Set-Cookie2" "WWW-Authenticate" "X-Access-Token" "Location"]]
+                            (.set (.getResponseHeaders x) header "private"))
+                          (.set (.getResponseHeaders x) "Retry-After" "35")
+                          (.sendResponseHeaders x 429 -1)))))
+    (.start server)
+    (try (is (= {:status 429 :body "" :headers {"retry-after" "35"}} (host/fetch (constantly true) url)))
+         (finally (.stop server 0)))))
+
 (deftest authorizing-one-get-does-not-authorize-a-redirect
   (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
         paths (atom [])

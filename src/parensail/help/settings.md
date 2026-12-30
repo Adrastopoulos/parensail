@@ -54,6 +54,19 @@ A service that speaks more than one protocol, such as a gateway, has `:routes` f
 
 If you used `:responses-url`, remove it. Put that address in `:base-url` on the `:openai-responses` route for those models. Set `:list` to `"/models?client_version="` if your gateway offers that list.
 
+## Web search
+
+If your search server returns HTTP 429, the chat tells you immediately and pauses requests to that server for one minute. It does not wait or retry. You can still read pages and use other servers.
+
+To allow the same query to go to a second server on that response, name both in `:mcp` and set `:web` like this:
+
+```clojure
+{:search {:server :finder :tool "search"}
+ :fallback {:server :other :tool "find"}}
+```
+
+Each search needs permission for its destination. A refusal, an empty result or a sign-in problem never sends the query elsewhere.
+
 ## MCP servers
 
 Parensail speaks the [Model Context Protocol](https://modelcontextprotocol.io). A server with `:command` runs with the rights of your account.
