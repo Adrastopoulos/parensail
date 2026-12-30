@@ -15,7 +15,7 @@
 
 (def command
   {:help "Show what Parensail remembers for this project. (forget \"id\") removes one fact"
-   :run (fn [_] (vec (client/memories)))
+   :run (fn [_] (vec (client/call! :memories)))
    :show (fn [{:keys [ui]} facts]
            (if (seq facts)
              (term/browse! ui (str "Memory · " (count (remove :problem facts))) (str/join "\n\n" (map entry facts)))

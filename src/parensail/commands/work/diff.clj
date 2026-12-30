@@ -5,7 +5,7 @@
 
 (def command
   {:args "[\"path\"]" :help "Show tracked edits and new files, or inspect one file"
-   :run (fn [_ & [path]] (client/diff path))
+   :run (fn [_ & [path]] (client/call! :diff path))
    :show (fn [{:keys [ui]} {:keys [patch untracked]}]
            (when (and (str/blank? patch) (empty? untracked)) (term/note! ui "No changes."))
            (when (seq patch) (term/diff! ui patch))

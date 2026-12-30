@@ -37,12 +37,12 @@
    :suggest (fn [_ part] (commands/matching part [:workspace :full :auto :ask :reset :allow :deny :forget]))
    :run (fn ([{:keys [session]}] (facts session))
           ([_ mode]
-           (client/permit! (keyword mode))
+           (client/call! :permit (keyword mode))
            (when (= mode "auto") (client/tell! :withdraw :skip))
            (facts @client/current))
           ([_ kind rule]
-           (client/change-rule! (case kind "forget" nil ("allow" "ask" "deny") (keyword kind)
-                                      (throw (ex-info "Use :allow, :ask, :deny or :forget with a rule." {}))) rule)
+           (client/call! :change-rule (case kind "forget" nil ("allow" "ask" "deny") (keyword kind)
+                                            (throw (ex-info "Use :allow, :ask, :deny or :forget with a rule." {}))) rule)
            (facts @client/current)))
    :show (fn [{:keys [ui]} {:keys [rules] :as facts}]
            (term/message! ui (str/join "\n" (cons (text facts) (map #(str "  " (str/replace % #"\s*\n\s*" " ")) rules)))))})

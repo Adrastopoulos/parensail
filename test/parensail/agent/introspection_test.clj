@@ -71,7 +71,7 @@
 
 (deftest aliases-var-references-and-registered-commands-lead-to-their-callers
   (let [uses (fn [name] (set (map (juxt :path :in :kind) (:references (call "self/references" name)))))]
-    (is (contains? (uses "parensail.ui.client/functions")
+    (is (contains? (uses "parensail.ui.client/call!")
                    ["src/parensail/commands/access/tools.clj" "parensail.commands.access.tools/command" "call"]))
     ;; The terminal process loads this namespace only on demand, by a quoted name.
     (is (= #{["src/parensail/launch.clj" "parensail.launch/work" "quoted"]} (uses "parensail.protocol.acp/serve!")))
