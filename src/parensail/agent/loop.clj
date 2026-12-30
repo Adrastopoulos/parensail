@@ -25,6 +25,8 @@
     :content (str instructions
                   "\nModel: " (pr-str model)
                   "\nSandbox: " (if read-only? "read-only" "writable only in the workspace and in $TMPDIR, not in /tmp. Git config and hooks are protected")
+                  (when (and git? (not read-only?))
+                    ". Git works in it, also signed commits: (sh \"git\" \"commit\" \"-m\" \"Title\\n\\nReason\") needs no file and no shell")
                   ". Code and sh have no network"
                   (when-not (platform/own-ports?)
                     ", and what opens a port there, such as a test with a server, fails with \"Operation not permitted\"")

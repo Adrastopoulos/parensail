@@ -1,6 +1,7 @@
 (ns parensail.agent.loop-test
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
+            [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.agent.loop :as agent]
@@ -40,6 +41,27 @@
                   size (+ (count (:content (first messages))) (count (json/write-str tools :escape-slash false)))]
               ;; A token of such text has about four characters. Three leave room for other models.
               (is (< size (* 3 3000)) (str size " characters"))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest the-commit-that-the-model-is-told-works-in-the-sandbox
+  (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "commit" (make-array FileAttribute 0))))
+        repo (doto (io/file root "repo") .mkdir)
+        git! (fn [& args] (:out (apply shell/sh "git" (concat args [:dir (str repo)]))))]
+    (try
+      (git! "init" "-q")
+      (git! "config" "user.name" "Test")
+      (git! "config" "user.email" "test@example.org")
+      (git! "config" "commit.gpgsign" "false")
+      (http/with-provider :openai-chat [(apply http/sse (:openai-chat turns/text-turn))]
+        (fn [connection requests]
+          (let [s (session/open-session {:connection connection :workspace repo :guidance-dir (io/file root "none") :model "m" :interactive? true :event! identity})]
+            (try
+              (session/prompt! s "Hello")
+              (let [told (re-find #"\(sh \"git\" \"commit\"[^)]*\)" (:content (first (get-in @requests [0 :body :messages]))))]
+                (session/evaluate! s "(do (spit \"a\" \"x\") (sh \"git\" \"add\" \"a\"))")
+                (session/evaluate! s told)
+                (is (= "Title\n\nReason" (str/trim (git! "log" "-1" "--format=%B")))))
+              (finally ((:close! s)))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
 (deftest the-model-knows-whether-a-test-in-the-sandbox-can-open-a-port
