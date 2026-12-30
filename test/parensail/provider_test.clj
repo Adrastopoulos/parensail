@@ -94,6 +94,44 @@
       (is (= ["GET /v1/models" "GET /v1/models?after_id=b%2F1"] (map :target @requests)))
       (is (= [api-key api-key] (map #(get-in % [:headers "x-api-key"]) @requests))))))
 
+(deftest each-model-uses-the-protocol-of-the-first-route-that-matches-it
+  (with-provider :openai-chat
+    (into [(respond 200 {} (json/write-str {:data [{:id "claude-a"} {:id "gpt-a"}]}))]
+          (map #(apply sse (text-turn %)))
+          [:anthropic-messages :openai-responses :openai-chat :openai-chat :openai-chat])
+    (fn [{:keys [base-url]} requests]
+      (let [connection (provider/connect {:protocol :openai-chat :base-url base-url :api-key api-key
+                                          :routes [{:models "claude-old" :protocol :openai-chat}
+                                                   {:models "claude-*" :protocol :anthropic-messages}
+                                                   {:models "*/gpt.*" :protocol :openai-responses :base-url (str base-url "/alternate/")}]})]
+        (is (= ["claude-a" "gpt-a"] (provider/models connection)))
+        (doseq [model ["claude-a" "openai/gpt.a" "claude-old" "my-claude-a" "openai/gpt-a"]]
+          (complete connection prompt :model model)
+          (is (= model (get-in (peek @requests) [:body :model]))))
+        (is (= ["GET /v1/models" "POST /v1/messages" "POST /v1/alternate/responses"
+                "POST /v1/chat/completions" "POST /v1/chat/completions" "POST /v1/chat/completions"]
+               (map :target @requests)))
+        (is (= [nil api-key nil nil nil nil] (map #(get-in % [:headers "x-api-key"]) @requests)))
+        (is (not (contains? (:headers (first @requests)) "anthropic-version")))))))
+
+(deftest a-route-renews-the-sign-in-of-its-service
+  (with-provider :openai-chat
+    [(respond 401 {} "{}") (apply sse (text-turn :anthropic-messages))]
+    (fn [{:keys [base-url]} requests]
+      (complete (provider/connect {:protocol :openai-chat :base-url base-url :retry-waits []
+                                   :sign-in {:token (constantly "old") :renew! {"old" "new"}}
+                                   :routes [{:models "claude-*" :protocol :anthropic-messages}]})
+                prompt :model "claude-a")
+      (is (= ["old" "new"] (map #(get-in % [:headers "x-api-key"]) @requests))))))
+
+(deftest a-route-cannot-send-the-key-to-another-host
+  (let [connect (fn [route] (provider/connect {:protocol :openai-chat :base-url "https://example.org/v1" :api-key api-key
+                                               :routes [(merge {:models "claude-*" :protocol :anthropic-messages} route)]}))]
+    (is (connect {:base-url "https://EXAMPLE.org:443/anthropic/v1"}))
+    (doseq [base-url ["https://example.net/v1" "https://example.org:8443/v1" "https://example.org.evil.net/v1" "http://localhost/v1"]]
+      (is (thrown-with-msg? Exception #"another host" (connect {:base-url base-url})) base-url))
+    (is (thrown-with-msg? Exception #"claude-\*.*:other" (connect {:protocol :other})))))
+
 (deftest an-extended-model-list-has-the-levels-that-each-model-accepts-and-which-can-persist
   (with-provider :openai-chat
     [(respond 200 {} (json/write-str {:models [{:slug "b" :context_window 272000
