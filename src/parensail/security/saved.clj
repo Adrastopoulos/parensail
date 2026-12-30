@@ -6,11 +6,10 @@
             [parensail.security.permissions :as permissions]
             [parensail.session.history :as history])
   (:import [java.io File IOException]
-           [java.nio.file CopyOption Files LinkOption OpenOption StandardCopyOption StandardOpenOption]
-           [java.nio.file.attribute FileAttribute PosixFilePermissions]))
+           [java.nio.charset StandardCharsets]
+           [java.nio.file Files LinkOption]))
 
-(def ^:private private-file
-  (into-array FileAttribute [(PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-------"))]))
+(def ^:private changing "Held while one change reads and writes the file." (Object.))
 
 (defn- file ^File [settings] (io/file (history/shared-directory settings) "rules.edn"))
 
@@ -34,16 +33,11 @@
   Returns all rules of the project."
   [settings project kind rules]
   (when (:no-history settings) (throw (ex-info "This session does not persist data." {})))
-  (locking private-file
-    (let [dir (.toPath ^File (history/shared-directory! settings))
-          saved (read-all settings)
-          changed (reduce #(permissions/change-rules %1 kind %2) (get saved project) rules)
-          temp (Files/createTempFile dir ".rules-" ".edn" private-file)]
+  (locking changing
+    (let [saved (read-all settings)
+          changed (reduce #(permissions/change-rules %1 kind %2) (get saved project) rules)]
       (try
-        (Files/writeString temp (pr-str (if (seq changed) (assoc saved project changed) (dissoc saved project)))
-                           (into-array OpenOption [StandardOpenOption/WRITE StandardOpenOption/SYNC]))
-        (Files/move temp (.toPath (file settings))
-                    (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE StandardCopyOption/REPLACE_EXISTING]))
+        (history/write-private! (history/shared-directory! settings) "rules.edn"
+                                (.getBytes (pr-str (if (seq changed) (assoc saved project changed) (dissoc saved project))) StandardCharsets/UTF_8))
         changed
-        (catch IOException e (throw (ex-info "Cannot save the permission rules." {} e)))
-        (finally (Files/deleteIfExists temp))))))
+        (catch IOException e (throw (ex-info "Cannot save the permission rules." {} e)))))))
