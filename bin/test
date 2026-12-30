@@ -10,20 +10,10 @@ cd "$(dirname "$0")/.."
 rm -rf target/classes target/test target/running
 mkdir -p target/classes target/test target/running
 # Processes that download the same library at the same time get in each other's way.
-clojure -Srepro -P -M:compiled:test
-clojure -Srepro -J-Dclojure.compile.path=target/classes -M:compiled -e \
-    "(run! compile '[parensail.main parensail.image.start parensail.image.main parensail.repl.worker parensail.protocol.acp parensail.protocol.a2a.sdk])"
-
-# Large files tend to take longest, so they start first.
-if [ $# = 0 ]; then
-    set -- $(find test -name '*_test.clj' -exec ls -S {} + | sed 's|^test/||; s|\.clj$||; s|/|.|g; s|_|-|g')
-fi
-if [ -n "${PART:-}" ]; then
-    set -- $(printf '%s\n' "$@" | awk -v part="${PART%/*}" -v parts="${PART#*/}" 'NR % parts == part % parts')
-fi
+clojure -Srepro -J-Dclojure.compile.path=target/classes -M:compiled:test:checked prepare "$@"
 cores=$(getconf _NPROCESSORS_ONLN)
 status=0
-printf '%s\n' "$@" | xargs -P "${JOBS:-$(((cores + 1) / 2))}" -n 1 sh -c '
+xargs -P "${JOBS:-$(((cores + 1) / 2))}" -n 1 sh -c '
     start=$(date +%s)
     result=ok
     process=target/running/$1
@@ -38,9 +28,16 @@ printf '%s\n' "$@" | xargs -P "${JOBS:-$(((cores + 1) / 2))}" -n 1 sh -c '
     ) &
     watcher=$!
     # The CLI becomes the Java process. It stays in the foreground, so Ctrl+C reaches it.
-    sh -c "echo \$\$ > \"\$1\"; exec clojure -Srepro -M:compiled:test -n \"\$2\"" sh "$process" "$1" > "target/test/$1" 2>&1 || result=FAILED
+    sh -c "echo \$\$ > \"\$1\"; exec clojure -Srepro -M:compiled:test:checked run \"\$2\"" sh "$process" "$1" > "target/test/$1" 2>&1 || result=FAILED
     kill $watcher 2> /dev/null
+    if [ "$result" = ok ] && [ ! -s "$process.counts" ]; then
+        echo "The process for $1 ended without a test result. Check its output." >> "target/test/$1"
+        result=FAILED
+    fi
     echo "$result $(($(date +%s) - start))s $1"
-    if [ $result != ok ]; then cat "target/test/$1"; exit 1; fi' sh || status=1
-cat target/test/* | awk '/^Ran / {tests += $2; checks += $5} END {print "Ran " tests " tests containing " checks " assertions."}'
+    if [ $result != ok ]; then cat "target/test/$1"; exit 1; fi' sh < target/running/names || status=1
+set -- target/running/*.counts
+if [ -f "$1" ]; then
+    awk '{tests += $1; checks += $2} END {printf "Ran %d tests containing %d assertions.\n", tests, checks}' "$@"
+fi
 exit $status
