@@ -54,7 +54,7 @@
         settings (if chat (-> settings (dissoc :prompt) (assoc :message prompt)) settings)
         settings (if (:switched? opts) (workspace/drop-grants settings) settings)]
     (when (and (:allow-search opts) (not (map? (:search (:web settings)))))
-      (throw (ex-info "Name a search server in the settings first. `parensail help web` shows how." {})))
+      (throw (ex-info "Name a search server in the settings first. `parensail help settings` shows how." {})))
     (when (and image-files interactive?)
       (throw (ex-info "Use --image with a prompt. In the terminal, paste or drag the image." {})))
     (let [connection (when-not direct? (access/connect (merge config location) env))
