@@ -49,6 +49,22 @@
                  (is (= {:requests 2 :reports 2 :input 200 :output 20 :cost 2000 :priced 1} (:helpers (activity/snapshot (:meter s)))))
                  (is (empty? (:messages @(:state s)))))))))
 
+(deftest questions-without-a-report-count-as-requests
+  (in-chat [(http/respond 503 {} "")
+            (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "c" :function {:name "answer" :arguments "{\"answer\":\"Yes.\"}"}}]}
+                                  :finish_reason "tool_calls"}]} "[DONE]")
+            (reply "Two.")]
+           {:prices {"main-model" {:input 10 :output 100}}}
+           (fn [s run _]
+             (let [helpers #(:helpers (activity/snapshot (:meter s)))]
+               (is (re-find #"503" (run "(model/ask \"Is it?\")")))
+               (is (= {:requests 1} (helpers)) "unknown tokens are absent, not zero")
+               (is (= "\"Yes.\"" (run "(model/ask \"Is it?\")")))
+               (is (= {:requests 2} (helpers)))
+               (is (= "\"Two.\"" (run "(model/ask \"How many?\")")))
+               (is (= {:requests 3 :reports 1 :input 100 :output 10 :cost 2000 :priced 1} (helpers)))
+               (is (nil? (activity/cost (:meter s))))))))
+
 (deftest a-wrong-answer-gets-one-more-try
   (in-chat [(reply {:n "three"}) (reply {:n 3})
             (http/sse {:choices [{:delta {:content "It is 3."} :finish_reason "stop"}]} "[DONE]") (reply {:m 3})] {}

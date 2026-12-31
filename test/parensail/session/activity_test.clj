@@ -73,6 +73,64 @@
                 (finally ((:close! resumed))))))))
       (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(deftest another-operation-during-a-reply-does-not-count-its-usage-twice
+  (let [meter (atom {})]
+    (activity/during meter :provider
+                     (fn []
+                       (swap! meter assoc :usage {:input 100 :output 1 :cost 300 :priced 1})
+                       (activity/during meter :approval (constantly true))
+                       (is (= [1 1] ((juxt :reports :output) (activity/snapshot meter))))
+                       (swap! meter assoc :usage {:input 100 :output 9 :cost 700 :priced 1})))
+    (is (= {:requests 1 :approvals 1 :reports 1 :input 100 :output 9 :cost 700 :priced 1}
+           (dissoc (activity/snapshot meter) :provider :approval)))))
+
+(deftest a-failed-summary-counts-as-a-request-of-the-chat-also-after-reopen
+  (let [root (.toFile (Files/createTempDirectory "summary" (make-array FileAttribute 0)))
+        workspace (doto (io/file root "work") .mkdir)
+        settings {:workspace workspace :state-dir (io/file root "sessions") :model "m" :prices {"m" {:input 10 :output 100}}
+                  :interactive? true :event! identity :save? true}
+        reply (http/sse {:choices [{:delta {:content "Done"} :finish_reason "stop"}]}
+                        {:choices [] :usage {:prompt_tokens 100 :completion_tokens 10}} "[DONE]")
+        counted #(dissoc (activity/snapshot (:meter %)) :provider)]
+    (try
+      (http/with-provider :openai-chat [reply (http/respond 503 {} "")]
+        (fn [connection _]
+          (let [opts (assoc settings :connection connection)
+                s (session/open-session opts)
+                spent {:requests 2 :reports 1 :input 100 :output 10 :cost 2000 :priced 1}]
+            (try
+              (session/prompt! s "First")
+              (is (= 2000 (activity/cost (:meter s))))
+              (is (thrown-with-msg? Exception #"503" (session/compact! s nil)))
+              (is (= spent (counted s)))
+              (is (nil? (activity/cost (:meter s))))
+              (finally ((:close! s))))
+            (let [resumed (session/open-session (assoc opts :resume (:id s)))]
+              (try (is (= spent (counted resumed)))
+                   (finally ((:close! resumed))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
+(deftest work-that-ends-after-the-last-turn-survives-reopening-the-chat
+  (let [root (.toFile (Files/createTempDirectory "after-turn" (make-array FileAttribute 0)))
+        opts {:workspace (doto (io/file root "work") .mkdir) :state-dir (io/file root "sessions")
+              :model "m" :interactive? true :event! identity :save? true}
+        answer (http/sse {:choices [{:delta {:content "Done"} :finish_reason "stop"}]} "[DONE]")]
+    (try
+      (http/with-provider :openai-chat [answer]
+        (fn [connection _]
+          (let [settings (assoc opts :connection connection)
+                s (session/open-session settings)]
+            (try
+              (session/prompt! s "Read")
+              ((activity/beside (:meter s) [:helpers] (fn [observe] (fn [_ _] (observe {:type :usage :input 71 :output 12})))) nil [])
+              (finally ((:close! s))))
+            (let [reopened (session/open-session (assoc settings :resume (:id s)))]
+              (try
+                (is (= ["Read" "Done"] (mapv :content (:messages reopened))))
+                (is (= {:requests 1 :reports 1 :input 71 :output 12} (:helpers (activity/snapshot (:meter reopened)))))
+                (finally ((:close! reopened))))))))
+      (finally (run! io/delete-file (reverse (file-seq root)))))))
+
 (deftest only-the-same-model-resumes-the-last-window-measurement
   (let [root (.toFile (Files/createTempDirectory "last-input" (make-array FileAttribute 0)))
         workspace (doto (io/file root "work") .mkdir)

@@ -93,15 +93,14 @@
 (defn- meter-view
   "Counters that nobody reported are absent, because they are unknown and not zero."
   [{:keys [meter settings]} {:keys [model usage previous-input]}]
-  (let [{:keys [cost priced reports] :as totals} (activity/snapshot meter)
+  (let [cost (activity/cost meter)
         {:keys [model-window]} settings
         context (or (:input usage) previous-input)
         limit (when model (if model-window (model-window model) (config/context-window settings model)))]
-    (cond-> (select-keys totals [:input :output :cache-read :cache-write])
+    (cond-> (select-keys (activity/snapshot meter) [:input :output :cache-read :cache-write])
       context (assoc :context context)
       limit (assoc :limit limit)
-      ;; The cost of some requests is not the cost of the chat.
-      (and cost (= priced reports)) (assoc :dollars (/ cost 1e6)))))
+      cost (assoc :dollars (/ cost 1e6)))))
 
 (defn- question-view [{:keys [question]}]
   ;; Without an ID, the request is not on the screen yet and has no answer.
