@@ -14,7 +14,9 @@
             [parensail.session.core :as session]
             [parensail.session.history :as history]
             [support.http :as http])
-  (:import [java.io Closeable OutputStream PrintStream StringWriter]
+  (:import [com.sun.net.httpserver HttpHandler HttpServer]
+           [java.io Closeable OutputStream PrintStream StringWriter]
+           [java.net InetSocketAddress]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.util.concurrent TimeUnit]))
@@ -28,13 +30,17 @@
     (try (f root)
          (finally (run! io/delete-file (reverse (file-seq root)))))))
 
+(defn- start
+  "The exit code, the output and the errors of a command line."
+  [& args]
+  (binding [*out* (StringWriter.) *err* (StringWriter.)]
+    (let [exit (apply main/start args)]
+      [exit (str *out*) (str *err*)])))
+
 (defn- run-with
-  "The exit code, the output and the errors of a command line while these chats are open."
+  "The result of a command line while these chats are open."
   [chats & args]
-  (with-redefs [peers/conditions (constantly chats)]
-    (binding [*out* (StringWriter.) *err* (StringWriter.)]
-      (let [exit (apply main/start args)]
-        [exit (str *out*) (str *err*)]))))
+  (with-redefs [peers/conditions (constantly chats)] (apply start args)))
 
 (defn- run [& args] (apply run-with [chat] args))
 
@@ -95,6 +101,67 @@
            (lines out)))
     (is (= chats (lines (second (run-with chats "status")))))
     (is (= [0 "" ""] (run-with [] "status" "--brief")))))
+
+(defn- with-peers!
+  "Calls f with an atom of the IDs that were asked, while a chat is open for each
+  [id workspace answer]. One without an answer has ended its server, but not its process."
+  [settings chats f]
+  (let [asked (atom [])
+        conditions peers/conditions
+        servers (vec (for [[id workspace answer] chats]
+                       (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+                         (.createContext server "/" (reify HttpHandler
+                                                      (handle [_ exchange]
+                                                        (swap! asked conj id)
+                                                        ((http/respond 200 {} answer) exchange)
+                                                        (.close exchange))))
+                         (.start server)
+                         (peers/publish! settings {:id id :url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/")
+                                                   :secret "s" :workspace workspace})
+                         (when-not answer (.stop server 0))
+                         server)))]
+    (try
+      ;; The command line reads the open chats of the person, which a test must not ask.
+      (with-redefs [peers/conditions (fn [_ & more] (apply conditions settings more))] (f asked))
+      (finally (run! #(HttpServer/.stop % 0) servers)))))
+
+(deftest a-status-of-one-workspace-asks-no-chat-of-another
+  (with-directory!
+    (fn [root]
+      (let [folder (fn [& names] (str (doto ^java.io.File (apply io/file root names) .mkdir)))
+            work (folder "work")
+            link (io/file root "link")
+            [here silent below beside :as ids] (map #(str "b65b47e2-b5d5-448a-99b7-6d42731721d" %) (range 1 5))
+            answer (json/write-str {:state "idle" :title "PRIVATE" :quietSeconds 9 :jobs 0})
+            lines (fn [out] (into #{} (map #(json/read-str % :key-fn keyword)) (str/split-lines out)))
+            launched-in (System/getProperty "parensail.workspace")]
+        (with-peers! {:state-dir (str (io/file root "state"))}
+          [[here work answer] [silent work nil] [below (folder "work" "inner") answer] [beside (folder "work-2") answer]]
+          (fn [asked]
+            (try
+              (Files/createSymbolicLink (.toPath link) (.toPath (io/file work)) (make-array FileAttribute 0))
+              (System/setProperty "parensail.workspace" (str root))
+              (doseq [args [["status" "-C" work] ["-C" (str link) "status"] ["status" "--workspace" "link"]]
+                      :let [[exit out err] (apply start args)]]
+                (is (= [0 ""] [exit err]))
+                (is (= #{{:id here :workspace work :state "idle" :title "PRIVATE" :quietSeconds 9 :jobs 0}
+                         {:id silent :workspace work :state "silent"}}
+                       (lines out))))
+              (let [[exit out err] (start "status" "-C" (str link) "--brief")]
+                (is (= [0 ""] [exit err]))
+                (is (= #{{:id here :state "idle" :quietSeconds 9 :jobs 0 :waiting false}
+                         {:id silent :state "silent" :quietSeconds nil :jobs nil :waiting false}}
+                       (lines out))))
+              (is (= [0 "" ""] (start "status" "-C" (folder "empty"))))
+              (let [[exit out err] (start "status" "-C" "missing" "--brief")]
+                (is (= [1 ""] [exit out]))
+                (is (str/includes? err "must be a directory")))
+              (is (= #{here} (set @asked)))
+              (is (= (set ids) (into #{} (map :id) (lines (second (start "status"))))))
+              (is (= #{here below beside} (set @asked)))
+              (finally
+                (io/delete-file link true)
+                (if launched-in (System/setProperty "parensail.workspace" launched-in) (System/clearProperty "parensail.workspace"))))))))))
 
 (deftest scripts-can-list-saved-chats
   (with-directory!

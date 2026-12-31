@@ -21,6 +21,8 @@
     ["--allow" "Bash(make *)" "--allow" "WebSearch" "Go"] {:command "" :allow ["Bash(make *)" "WebSearch"] :prompt "Go"}
     ["chats" "--saved"] {:command "chats" :saved true}
     ["status" "--brief"] {:command "status" :brief true}
+    ["status" "-C" "/work" "--brief"] {:command "status" :directory "/work" :brief true}
+    ["--workspace" "/work" "status"] {:command "status" :directory "/work"}
     ["help" "web"] {:command "help" :topic "web"}
     ["eval" "--help"] {:command "eval" :help true :eval nil}))
 (deftest an-error-names-the-option-and-what-to-use

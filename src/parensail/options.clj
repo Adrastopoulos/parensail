@@ -29,7 +29,7 @@
   which the help shows it, and whether the first screen has it too: :main?."
   (let [several [:multi true :update-fn (fnil conj [])]]
     [{:group "Chat" :in screen :main? true :spec [nil "--chat" "Open the chat with PROMPT as its first message"]}
-     {:group "Chat" :in (conj sandbox "setup") :main? true :spec ["-C" "--workspace DIR" "Work in DIR instead of the current directory" :id :directory]}
+     {:group "Chat" :in (conj sandbox "setup" "status") :main? true :spec ["-C" "--workspace DIR" "Work in DIR, not the current directory. With status, show only its chats" :id :directory]}
      {:group "Chat" :in screen :spec (into [nil "--image FILE" "Attach an image to PROMPT (repeatable)" :id :image-files] several)}
      {:group "Chat" :in screen :main? true :spec [nil "--persist TIME" "Work without you for at most TIME, such as 8h" :id :budget :parse-fn duration/parse]}
      {:group "Chat" :in #{"" "acp"} :main? true :spec [nil "--no-history" "Keep the chat in memory only"]}

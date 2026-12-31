@@ -13,7 +13,8 @@
             [parensail.runtime :as runtime]
             [parensail.ui.glass :as glass]
             [parensail.ui.overview :as overview]
-            [parensail.ui.terminal :as term]))
+            [parensail.ui.terminal :as term]
+            [parensail.workspace.directory :as workspace]))
 
 (defn- show-page! [topic]
   (let [text (cond (nil? topic) (str "Pages of the manual. `parensail help TOPIC` shows one.\n\n" (manual/index) "\n  options       All options of the command line.")
@@ -40,9 +41,10 @@
      :jobs (amount jobs)
      :waiting (= "asks" state)}))
 
-(defn- show-status! [brief?]
-  (doseq [chat (peers/conditions {})]
-    (println (json/write-str (if brief? (brief chat) chat) :escape-slash false))))
+(defn- show-status! [{:keys [directory] brief? :brief}]
+  (let [folder (when directory (:workspace (workspace/start (System/getProperty "parensail.workspace" ".") directory)))]
+    (doseq [chat (peers/conditions {} folder)]
+      (println (json/write-str (if brief? (brief chat) chat) :escape-slash false)))))
 
 (defn- show-version! []
   (let [{:keys [version revision]} (runtime/info)]
@@ -50,13 +52,13 @@
 
 (defn- run!
   "Runs one command line. Returns :reload if the program must start again."
-  [{:keys [command help version topic saved] brief? :brief :as opts}]
+  [{:keys [command help version topic saved] :as opts}]
   (cond
     help (println (if (= "" command) (options/help) (options/help command)))
     version (show-version!)
     (= "help" command) (show-page! topic)
     (= "bridge" command) ((requiring-resolve 'parensail.protocol.workspace/serve!) opts)
-    (= "status" command) (show-status! brief?)
+    (= "status" command) (show-status! opts)
     (and (= "chats" command) saved) (println (term/display (launch/saved-chats opts)))
     (= "chats" command) (show-chats!)
     :else (launch/run! opts)))
