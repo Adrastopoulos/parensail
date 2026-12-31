@@ -11,7 +11,8 @@
             [parensail.protocol.a2a.sdk :as sdk]
             [support.http :as http]
             [parensail.session.core :as session])
-  (:import [java.net InetAddress ServerSocket URI]
+  (:import [com.sun.net.httpserver HttpHandler HttpServer]
+           [java.net InetAddress InetSocketAddress ServerSocket URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]
@@ -192,6 +193,50 @@
           (let [settings {:state-dir (io/file root "state")}]
             (peers/publish! settings {:id "hangs" :url (str "http://127.0.0.1:" (.getLocalPort silent) "/") :secret "s" :workspace "/w"})
             (is (= [{:id "hangs" :workspace "/w" :state "silent"}] (peers/conditions settings)))))))))
+
+(deftest one-bad-answer-hides-no-other-chat-and-names-only-itself
+  (with-root
+    (fn [root]
+      (let [settings {:state-dir (io/file root "state")}
+            healthy {:state "asks" :step "cell" :title "Total" :question "Run it?" :said nil :quietSeconds 9 :jobs 1}
+            text (json/write-str healthy)
+            asked (atom #{})
+            hold (promise)
+            answers {"healthy" (http/respond 200 {} text)
+                     "spoofs" (http/respond 200 {} (str "{\"id\":\"healthy\",\"workspace\":\"/other\",\"x/id\":\"healthy\",\"x/workspace\":\"/other\",\"more\":1e999," (subs text 1)))
+                     "mistyped" (http/respond 200 {} (json/write-str {:state ["asks"] :title {:a 1} :question 7 :quietSeconds "9" :jobs -1 :said "Done."}))
+                     "no-json" (http/respond 200 {} "<html>")
+                     "empty" (http/respond 200 {} "")
+                     "list" (http/respond 200 {} "[1]")
+                     "deep" (http/respond 200 {} (apply str (repeat 200000 "[")))
+                     "older" (http/respond 404 {} "Not found")
+                     "stops" (fn [exchange] (http/start! exchange 200 100 {}) (http/write! exchange "{"))
+                     "stalls" (fn [exchange] (http/start! exchange 200 100 {}) (http/write! exchange "{") (deref hold 30000 nil))}
+            executor (Executors/newCachedThreadPool)
+            server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+            url (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/")
+            publish! (fn [id url workspace] (peers/publish! settings {:id id :url url :secret "s" :workspace workspace}))]
+        (.createContext server "/" (reify HttpHandler
+                                     (handle [_ exchange]
+                                       (let [id (second (str/split (.getPath (.getRequestURI exchange)) #"/"))]
+                                         (swap! asked conj id)
+                                         (with-open [exchange exchange] ((answers id) exchange))))))
+        (.setExecutor server executor)
+        (.start server)
+        (try
+          (doseq [id (keys answers)] (publish! id (str url id "/") "/w"))
+          (publish! "no-address" "http://not an address/" "/w")
+          (publish! "elsewhere" (str url "elsewhere/") "/other")
+          (let [chats (deref (future (peers/conditions settings "/w")) 20000 nil)
+                by-id (into {} (map (juxt :id #(dissoc % :id))) chats)]
+            (is (= (conj (set (keys answers)) "no-address") (set (map :id chats))))
+            (is (= (set (keys answers)) @asked) "A chat of another workspace is not asked.")
+            (is (= (merge {:id "healthy" :workspace "/w"} healthy) (some #(when (= "healthy" (:id %)) %) chats)))
+            (is (= (merge {:workspace "/w"} healthy) (by-id "spoofs")))
+            (is (= {:workspace "/w" :state "unknown" :said "Done."} (by-id "mistyped")))
+            (doseq [[state ids] {"unknown" ["no-json" "empty" "list" "deep" "older"] "silent" ["stops" "stalls" "no-address"]}, id ids]
+              (is (= {:workspace "/w" :state state} (by-id id)) id)))
+          (finally (deliver hold true) (.stop server 0) (.shutdownNow executor)))))))
 
 (deftest the-person-can-answer-one-question-of-another-chat-once
   (with-root

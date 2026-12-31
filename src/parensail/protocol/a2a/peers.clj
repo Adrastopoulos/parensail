@@ -13,11 +13,12 @@
   (:import [java.io File IOException]
            [java.lang ProcessHandle]
            [java.net URI]
-           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse$BodyHandlers]
+           [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers]
            [java.nio.charset StandardCharsets]
            [java.security MessageDigest SecureRandom]
            [java.time Duration]
            [java.util Base64]
+           [java.util.concurrent ExecutionException TimeUnit TimeoutException]
            [javax.crypto Mac]
            [javax.crypto.spec SecretKeySpec]))
 
@@ -82,18 +83,42 @@
   (when-let [peer (some #(when (= id (:id %)) %) (open-chats settings from))]
     (assoc peer :token (token (:secret peer) from))))
 
+(def ^:private said-fields
+  "What a chat says of itself, with the values that each field can have besides nil. Its ID
+  and its workspace are not here: only the file of the chat tells them."
+  {:state string? :step string? :title string? :question string? :said string? :quietSeconds nat-int? :jobs nat-int?})
+
+(defn- read-condition
+  "The fields of an answer that a chat can say. Another process wrote it, so a value of
+  another shape is left out, and an answer that is no condition is one of an older release."
+  [text]
+  (let [answer (try (json/read-str text :key-fn keyword)
+                    (catch Exception _ nil)
+                    ;; Each level of nested JSON is a call of the reader.
+                    (catch StackOverflowError _ nil))
+        said (into {} (filter (fn [[field value]] (when-let [valid? (said-fields field)] (or (nil? value) (valid? value)))))
+                   (when (map? answer) answer))]
+    (if (:state said) said (assoc said :state "unknown"))))
+
+(def ^:private answer-limit-ms 5000)
+
 (defn- ask
   "What an open chat says of itself. One that hangs does not answer, and one of an
   older release does not know the question."
   [^HttpClient client {:keys [id url secret workspace]}]
   (merge {:id id :workspace workspace}
-         (try
-           (let [request (-> (HttpRequest/newBuilder (URI/create (str url "status")))
-                             (.header "Authorization" (str "Bearer " (token secret "status")))
-                             (.timeout (Duration/ofSeconds 5)) .build)
-                 response (.send client request (HttpResponse$BodyHandlers/ofString))]
-             (if (= 200 (.statusCode response)) (json/read-str (.body response) :key-fn keyword) {:state "unknown"}))
-           (catch IOException _ {:state "silent"}))))
+         (if-let [request (try (-> (HttpRequest/newBuilder (URI/create (str url "status")))
+                                   (.header "Authorization" (str "Bearer " (token secret "status"))) .build)
+                               (catch IllegalArgumentException _ nil))]
+           ;; The timeout of a request ends with the headers, and a chat can also hang after them.
+           (let [pending (.sendAsync client request (HttpResponse$BodyHandlers/limiting (HttpResponse$BodyHandlers/ofString) 1048576))]
+             (try
+               (let [^HttpResponse response (.get pending answer-limit-ms TimeUnit/MILLISECONDS)]
+                 (if (= 200 (.statusCode response)) (read-condition (.body response)) {:state "unknown"}))
+               (catch ExecutionException _ {:state "silent"})
+               (catch TimeoutException _ {:state "silent"})
+               (finally (.cancel pending true))))
+           {:state "silent"})))
 
 (defn- as-person
   "Asks an open chat for the person. Returns its answer, or :closed or :older."
