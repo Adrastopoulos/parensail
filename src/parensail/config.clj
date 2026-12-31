@@ -92,7 +92,8 @@
               private (cond-> (into [file] (keep :api-key-file) (vals (:providers config)))
                         (:policy-file config) (conj (beside (:policy-file config)))
                         (:hooks-file config) (conj (beside (:hooks-file config)))
-                        (:mcp-file config) (conj (mcp-config/source (:mcp-file config))))]
+                        (:mcp-file config) (into (let [file (mcp-config/source (:mcp-file config))]
+                                                   (cons file (some-> (mcp-config/environment-file file) list)))))]
           (cond-> config
             (or (next private) (:mcp-file config) (:policy-file config) (:hooks-file config)) (assoc :private-files private)
             (:hooks-file config) (as-> config (let [file (beside (:hooks-file config))]

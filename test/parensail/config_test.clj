@@ -3,7 +3,9 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [parensail.config :as config])
-  (:import [java.io File]))
+  (:import [java.io File]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
 
 (defn- read-edn [text]
   (let [file (File/createTempFile "parensail-config" ".edn")]
@@ -118,6 +120,24 @@
       (spit file "{\"mcpServers\":{\"remote\":{\"url\":\"https://example.org/mcp\",\"headers\":{\"A\":\"touch foo\"}}}}")
       (is (thrown-with-msg? Exception #"!command" (load!)))
       (finally (.delete file)))))
+
+(deftest an-imported-file-takes-its-variables-from-the-file-beside-it
+  (let [dir (.toFile (Files/createTempDirectory "parensail-services" (make-array FileAttribute 0)))
+        file (io/file dir "mcp.json")
+        env (io/file dir ".env")
+        secret (fn [text]
+                 (spit env text)
+                 (get-in (read-edn (pr-str {:mcp-file (str file)})) [:mcp :remote :oauth]))]
+    (try
+      (spit file (str "{\"mcpServers\":{\"remote\":{\"url\":\"https://${PARENSAIL_TEST_HOST:-example.org}/mcp\","
+                      "\"oauth\":{\"clientSecret\":\"${PARENSAIL_TEST_SECRET}\"}}}}"))
+      (doseq [line ["PARENSAIL_TEST_SECRET=s$1=" "export PARENSAIL_TEST_SECRET='s$1='" "# note\nPARENSAIL_TEST_SECRET = \"s$1=\" # note"]]
+        (is (= {:client-secret "s$1="} (secret line))))
+      (is (= {:client-secret-env "PARENSAIL_TEST_SECRET"} (secret "OTHER=1")) "the sign-in names the variable that is missing")
+      (let [{:keys [mcp private-files]} (read-edn (pr-str {:mcp-file (str file)}))]
+        (is (= "https://example.org/mcp" (get-in mcp [:remote :url])))
+        (is (some #{env} private-files) "the sandbox cannot read the secrets"))
+      (finally (run! io/delete-file (reverse (file-seq dir)))))))
 
 (deftest discovery-home-is-absolute-and-optional
   (let [home (.getAbsoluteFile (io/file "synthetic-home"))
