@@ -115,6 +115,10 @@
 
 (def ^:private call-limit "Requests that one form can have open. pmap needs about as many as there are cores." 64)
 
+(def ^:dynamic *go-on!*
+  "Throws if the form ended while a host request waited for its turn."
+  (constantly nil))
+
 (defn- outcome
   "The answer to a request. For a wrong argument it has the usage, and a call that is right."
   [{:keys [operations offered]} op args]
@@ -267,10 +271,14 @@
 (defn- exchange [worker lane-kind kind code log on-error]
   (let [lane (claim-lane! worker lane-kind)
         calls (ConcurrentHashMap/newKeySet)
+        ended? (volatile! false)
         reusable? (volatile! true)]
     (try
       (send! worker lane kind code)
-      (await-result worker lane log on-error calls)
+      (binding [*go-on!* #(when @ended? (throw (InterruptedException.)))]
+        (try (await-result worker lane log on-error calls)
+             ;; Interrupting one request can wake another before its own interrupt.
+             (finally (vreset! ended? true))))
       (catch InterruptedException e
         (doseq [^Thread call calls] (.interrupt call))
         (vreset! reusable? (stop! worker lane))
