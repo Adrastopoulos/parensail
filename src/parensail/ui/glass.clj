@@ -178,15 +178,41 @@
   (locking lock (when-not inline? (.clear display)))
   (paint! glass))
 
-(defn title!
-  "Names the terminal's tab or window."
-  [{:keys [^Terminal terminal lock left? state]} text]
-  (let [text (str/replace (str text) #"[\p{C}]" "")]
-    (locking lock
-      (when-not (or @left? (= text (:title @state)))
-        (swap! state assoc :title text)
-        (.write (.writer terminal) (str "\033]2;" text "\033\\"))
-        (.flush terminal)))))
+;; What the terminal shows outside the screen
+
+(def ^:private marks
+  "What stands before the name in the tab of a terminal that cannot show a status."
+  {"working" "● " "blocked" "? " "done" "✓ " "error" "✗ "})
+
+(defn- base64 ^String [^bytes data] (.encodeToString (Base64/getEncoder) data))
+
+(defn- report
+  "A report of the Program Status Protocol, revision 0.4, which allows 2048 bytes of text."
+  [{:keys [state kind text]}]
+  (let [text (str/trim (str/replace (str text) #"[\s\p{C}]+" " "))
+        ^String text (subs text 0 (min 500 (count text)))]
+    (str "\033]7501;state=" state (when kind (str ":kind=" kind)) ":app=parensail"
+         (when (seq text) (str ":msg=" (base64 (.getBytes text StandardCharsets/UTF_8)))) "\033\\")))
+
+(defn- announce! [{:keys [^Terminal terminal lock left? state]}]
+  (locking lock
+    (let [{:keys [status reports? announced]} @state]
+      (when (and status (not @left?))
+        (let [title (str/replace (str (:title status)) #"[\p{C}]" "")
+              now {:title (str "\033]2;" (when-not reports? (marks (:state status))) title "\033\\")
+                   :report (when reports? (report status))}]
+          (swap! state assoc :announced now)
+          (doseq [part [:title :report] :when (not= (part now) (part announced))]
+            (.write (.writer terminal) (str (part now))))
+          (.flush terminal))))))
+
+(defn status!
+  "Names the terminal's tab or window with :title, and shows the :state of the program:
+  idle, working, blocked with a :kind, done or error. :text says why. A terminal that
+  knows the Program Status Protocol gets them as they are, and others a mark in the name."
+  [{:keys [state] :as glass} status]
+  (swap! state assoc :status status)
+  (announce! glass))
 
 (defn copy!
   "Asks the terminal to put text on the clipboard. Returns what to tell the user.
@@ -201,7 +227,7 @@
         "Too long for terminal copy"
         (do (locking lock
               (when-not @left?
-                (.write (.writer terminal) (str "\033]52;c;" (.encodeToString (Base64/getEncoder) bytes) "\007"))
+                (.write (.writer terminal) (str "\033]52;c;" (base64 bytes) "\007"))
                 (.flush terminal)))
             "Copy sent to terminal")))))
 
@@ -335,8 +361,12 @@
 (def ^:private color-reply
   #"\u001b\](1[01]);rgb:(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}(?:\u0007|\u001b\\)")
 
+(def ^:private reply
+  "What the terminal answers to a question of the core. No key sends it."
+  #"\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)")
+
 (def ^:private tokens
-  #"(?s)\u001b\]1[01];[^\u0007\u001b]{0,40}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
+  #"(?s)\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
 
 (defn- change-request! [{:keys [state] :as glass} f]
   (swap! state update :panel #(cond-> % (:request %) (-> (update :request f) (assoc :ready? true))))
@@ -391,11 +421,18 @@
         {:keys [colors]} (swap! state assoc-in [:colors (if (= "10" code) :fg :bg)] rgb)]
     (when (and on-colors (= 2 (count colors))) (on-colors colors))))
 
+(defn- answered! [{:keys [state] :as glass} reply]
+  (if (re-find #"\A\u001b\]7501;\s*\?" reply)
+    (do (swap! state assoc :reports? true)
+        (announce! glass))
+    (some->> (re-matches color-reply reply) (color! glass)))
+  nil)
+
 (defn- handle! [{:keys [state on-reset] :as glass} token]
   (let [{:keys [request choices decision] :as panel} (front @state)]
     (cond
       ;; An answer of the terminal, not a key. An odd one is dropped.
-      (re-find #"\A\u001b\]" token) (do (some->> (re-matches color-reply token) (color! glass)) nil)
+      (re-find #"\A\u001b\]" token) (answered! glass token)
       (= "\u001c" token) (do (on-reset) nil)
       choices (do (case token
                     "r" (deliver decision :last)
@@ -410,7 +447,7 @@
 (defn- answer-form!
   "Gives keys to the form in front. The rest of the terminal gets none of them."
   [{:keys [state on-reset] :as glass} text]
-  (let [text (str/replace text color-reply (fn [reply] (color! glass reply) ""))]
+  (let [text (str/replace text reply (fn [found] (answered! glass found) ""))]
     (when (seq text) (swap! state assoc :typed (System/nanoTime)))
     (when-let [address (when (= "c" text) (get-in @state [:panel :form :copy]))]
       (let [answer (copy! glass address)] (swap! state update :panel assoc-in [:form :hint] answer)))
@@ -437,7 +474,7 @@
   Pasted text is never a key. With :on-attach, Ctrl+V and a paste that is only
   file paths go there instead. Nothing else in the core can name such a file."
   [{:keys [paste? held cut on-input on-attach state] :as glass} text]
-  (when-not (re-matches #"(?:\u001b\]1[01];[^\u0007\u001b]*(?:\u0007|\u001b\\))+" text)
+  (when (seq (str/replace text reply ""))
     (swap! state assoc :typed (System/nanoTime)))
   (let [text (str @cut text)
         ;; One read can end within the mark that ends a paste.
@@ -511,7 +548,7 @@
               (let [n (.length text)]
                 ;; Leave the rest of a long paste in the reader.
                 (when (< n 65536)
-                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*|\]1[01];[^\u0007\u001b]*\u001b?)?$" (.substring text (max 0 (- n 32)))) 40 1)))]
+                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*|\][0-9]*(?:;[^\u0007\u001b]*\u001b?)?)?$" (.substring text (max 0 (- n 256)))) 40 1)))]
                     (when (>= c 0) (.append text (char c)) (recur))))))
             (let [batch (str text)]
               (.setLength text 0)
@@ -559,12 +596,13 @@
   ;; The terminal keeps the title of the shell until the end.
   ;; The last mode tells Ctrl+Enter from Enter, where the terminal knows it.
   (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h\033[>4;1m")
-  ;; Ask for the text color and background. The answer comes in as input, so
-  ;; nothing waits for a terminal that has none.
+  ;; Ask whether the terminal shows a program status, and for the text color and
+  ;; background. The answers come in as input, so nothing waits for a terminal that has none.
+  (.write (.writer terminal) "\033]7501;?\033\\")
   (when color? (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\"))
   (.flush terminal))
 
-(defn leave! [{:keys [^Terminal terminal ^Display display lock left? inline?]}]
+(defn leave! [{:keys [^Terminal terminal ^Display display lock left? inline? state]}]
   ;; On SIGTERM this runs beside the painter. Nothing may paint on the shell's
   ;; screen or restart mouse reports afterwards.
   (locking lock
@@ -572,6 +610,7 @@
       (when inline? (.update display [] 0))
       (vreset! left? true)
       (.trackMouse terminal Terminal$MouseTracking/Off)
+      (when (:reports? @state) (.write (.writer terminal) "\033]7501;state=clear\033\\"))
       ;; Without support for saved modes, "on" is the default in such terminals.
       (.write (.writer terminal) "\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
       (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))

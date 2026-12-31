@@ -11,6 +11,7 @@
             [parensail.ui.terminal :as terminal])
   (:import [java.io OutputStream]
            [java.nio.charset StandardCharsets]
+           [java.util Base64]
            [org.jline.terminal Size]
            [org.jline.terminal.impl LineDisciplineTerminal]))
 
@@ -189,14 +190,50 @@
 (deftest the-tab-has-the-name-of-the-chat-without-control-characters-until-the-end
   (with-screen {}
     (fn [{:keys [glass sent]}]
-      (glass/title! glass "Fix\033]52;c;eA==\007 界")
-      (glass/title! glass "Fix\033]52;c;eA==\007 界")
+      (dotimes [_ 2] (glass/status! glass {:title "Fix\033]52;c;eA==\007 界" :state "idle"}))
       (is (= ["Fix]52;c;eA== 界"] (map second (re-seq #"\033\]2;([^\033\007]*)\033\\" (sent)))))
       (glass/leave! glass)
       (is (< (str/index-of (sent) "\033[22;2t") (str/index-of (sent) "\033[23;2t")))
       (let [before (sent)]
-        (glass/title! glass "Late")
+        (glass/status! glass {:title "Late" :state "idle"})
         (is (= before (sent)))))))
+
+(defn- reports [text]
+  (for [[_ pairs] (re-seq #"\033\]7501;(state=[^\033]*)\033\\" text)]
+    (update (into {} (map #(str/split % #"=" 2)) (str/split pairs #":"))
+            "msg" #(when % (String. (.decode (Base64/getDecoder) ^String %) StandardCharsets/UTF_8)))))
+
+(deftest the-tab-shows-what-the-chat-does-in-the-way-that-the-terminal-knows
+  (with-screen {}
+    (fn [{:keys [glass sent send!]}]
+      (let [titles #(map second (re-seq #"\033\]2;([^\033]*)\033\\" (sent)))]
+        (testing "a mark in the name"
+          (doseq [state ["working" "blocked" "done" "error" "idle"]] (glass/status! glass {:title "Fix" :state state}))
+          (is (= ["● Fix" "? Fix" "✓ Fix" "✗ Fix" "Fix"] (titles)))
+          (is (empty? (reports (sent)))))
+        (testing "a report, from the answer of the terminal on"
+          (glass/status! glass {:title "Fix" :state "working"})
+          (send! "\033]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\033\\")
+          (glass/status! glass {:title "Fix" :state "blocked" :kind "permission" :text "Run on host:\n\033]2;x\007 界"})
+          (is (= "Fix" (last (titles))))
+          (is (= [{"state" "working" "app" "parensail" "msg" nil}
+                  {"state" "blocked" "kind" "permission" "app" "parensail" "msg" "Run on host: ]2;x 界"}]
+                 (reports (sent)))))
+        (testing "a long text stays within the limit of the protocol"
+          (glass/status! glass {:title "Fix" :state "done" :text (str/join (repeat 9000 "界"))})
+          (is (<= 100 (alength (.getBytes ^String (get (last (reports (sent))) "msg") StandardCharsets/UTF_8)) 2048)))
+        (testing "nothing stays behind"
+          (glass/leave! glass)
+          (is (= "clear" (get (last (reports (sent))) "state"))))))))
+
+(deftest what-a-terminal-answers-is-not-a-key
+  (with-screen {}
+    (fn [{:keys [glass ui send!]}]
+      (send! "\033]7501;?\033\\")
+      (is (not (glass/recent-key? glass)))
+      (let [line (future (terminal/prompt! ui))]
+        (send! "a\033]7501;?\033\\b\033]11;rgb:0000/0000/0000\007\r")
+        (is (= "ab" (deref line 3000 :timeout)))))))
 
 (deftest leaving-restores-the-terminal-and-nothing-paints-afterwards
   (with-screen {}

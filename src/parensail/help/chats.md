@@ -24,6 +24,8 @@ Saved chats contain prompts and results as plain text on your computer. `--no-hi
 
 `parensail status` prints what each open chat does as a line of JSON, with its title, its directory and the start of its question or last answer. `parensail status --brief` prints only `id`, `state`, `quietSeconds`, `jobs` (how many run in the background) and `waiting` (whether it waits for your answer). A number is `null` if the chat does not say it. `parensail status -C DIR` prints only the chats that work in exactly this directory, and asks no other chat. It also goes with `--brief`.
 
+The tab of the terminal has the name of the chat, with a mark in front: `●` it works, `?` it needs you, `✓` it is done, `✗` it failed. The last two go away with your next key. A terminal that knows the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) shows this in its own way instead.
+
 Open chats can send each other messages. Ask the agent for it.
 
 ## Files and images
