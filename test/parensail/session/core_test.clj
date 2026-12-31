@@ -217,10 +217,12 @@
                           exchange))))]
       (http/with-provider :openai-chat (scripted (conj (mapv read-one ["a" "b" "c"]) (answer "done")) nil)
         (fn [connection requests]
-          (let [s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 20000}
-                                         :interactive? true :event! identity})]
+          (let [notices (atom [])
+                s (session/open-session {:connection connection :workspace "." :model "m" :context-windows {"m" 20000}
+                                         :interactive? true :event! #(when (= :notice (:type %)) (swap! notices conj %))})]
             (try
               (session/prompt! s "Compare all three documents")
+              (is (empty? @notices) "The chat makes room without interrupting the person.")
               (is (= expected (vec (keep :tool_call_id (get-in (last-work @requests) [:body :messages])))))
               (finally ((:close! s))))))))))
 

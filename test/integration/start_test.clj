@@ -181,6 +181,6 @@
       (type! "/usr/bin/env is what?\r")
       (shows! "The only answer.")
       (type! "(compact \"Keep the path.\")\r")
-      (shows! "are now a summary")
+      (shows! "Chat summarized.")
       (type! "(exit)\r")
       @running)))
