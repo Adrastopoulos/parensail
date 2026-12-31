@@ -4,23 +4,26 @@
 set -eu
 
 cd "$(dirname "$0")/../test/model"
-version=1.8.0
-sum=660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8
+# Upstream rebuilds v1.8.0 on every commit to master. Use the last fixed release.
+version=1.7.4
+sum=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/parensail
 jar=$cache/tla2tools-$version.jar
-if [ ! -f "$jar" ]; then
+verify() { printf '%s  %s\n' "$sum" "$1" | shasum -a 256 -c - >/dev/null; }
+if [ -f "$jar" ]; then
+    verify "$jar"
+else
     mkdir -p "$cache"
-    curl -fsSL --retry 3 "https://github.com/tlaplus/tlaplus/releases/download/v$version/tla2tools.jar" -o "$jar.$$"
-    if [ "$(shasum -a 256 "$jar.$$" | cut -d ' ' -f 1)" != "$sum" ]; then
-        rm "$jar.$$"
-        echo 'The download of TLC has another checksum than expected.' >&2
-        exit 1
-    fi
-    mv "$jar.$$" "$jar"
+    download=$(mktemp "$cache/tla2tools-$version.XXXXXXXX")
+    trap 'rm -f -- "$download"' EXIT
+    curl -fsSL --proto '=https' --retry 3 "https://github.com/tlaplus/tlaplus/releases/download/v$version/tla2tools.jar" -o "$download"
+    verify "$download"
+    mv "$download" "$jar"
+    trap - EXIT
 fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-tlc() { java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -noGenerateSpecTE -metadir "$work/$1" -config "$1.cfg" Turn.tla > "$work/$1.log" 2>&1; }
+tlc() { java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$work/$1" -config "$1.cfg" Turn.tla > "$work/$1.log" 2>&1; }
 
 if ! tlc Turn; then cat "$work/Turn.log"; exit 1; fi
 grep '^[0-9]* states generated' "$work/Turn.log"
