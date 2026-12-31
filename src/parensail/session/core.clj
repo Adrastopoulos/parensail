@@ -955,7 +955,10 @@
                         :home (when-not read-only? (home/locate (:home-paths settings)))
                         ;; Opened with the first command, not with the session.
                         :git (if kept (:git settings) (when-not read-only? (once #(git/open (:workspace settings))))))
-        paths (or (:paths kept) (atom (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings))))
+        paths (or (:paths kept) (atom (into (mapv #(sandbox/read-path (:workspace settings) %) (:read-paths settings))
+                                                  ;; A folder around the workspace or the home is too much to read.
+                                            (keep #(try (sandbox/read-path (:workspace settings) (:root %)) (catch clojure.lang.ExceptionInfo _ nil)))
+                                            (:plugins settings))))
         _ (doseq [path (concat @paths (:executables settings) (map second (:home settings)))]
             (history/check-mount! settings path)
             (policy/check! command-policy {:read path}))

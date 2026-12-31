@@ -730,6 +730,7 @@
       (reset! (:current app) (open! app {}))
       (cut-off! app)
       (when-let [text (search/advise! settings)] (event! app {:type :notice :text text}))
+      (doseq [text (:plugin-notes settings)] (event! app {:type :notice :text text}))
       (publish! app @(:current app))
       (glass/type-ahead! glass)
       (glass/start! glass #(deliver finished :exit))

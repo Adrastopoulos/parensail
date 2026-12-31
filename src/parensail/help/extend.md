@@ -8,6 +8,10 @@ Parensail reads [AGENTS.md](https://agents.md) files and [Agent Skills](https://
 
 Rules are Markdown files in `.agents/rules`, of a project or of your home. The front matter `alwaysApply: true` adds one to every chat, and `description` tells the agent when to read it. In your home, `condition` is a regular expression: the first cell that matches waits until the agent has read the rule.
 
+## Plugins
+
+`:plugins` in the settings names folders with [Agent Plugins](https://agent-plugins.org), an open format for skills and MCP servers. `(help "settings")` says more.
+
 ## Hooks
 
 `:hooks-file` in the settings names a file with Clojure, which runs with the rights of your account. Its last value is a map of functions, all optional:
