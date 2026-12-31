@@ -122,8 +122,9 @@
 
 (defn- as-person
   "Asks an open chat for the person. Returns its answer, or :closed or :older."
-  [settings id method path body]
-  (if-let [{:keys [url secret]} (some #(when (= id (:id %)) %) (open-chats settings nil))]
+  [{:keys [only-workspace] :as settings} id method path body]
+  (if-let [{:keys [url secret]} (some #(when (and (= id (:id %)) (or (nil? only-workspace) (= only-workspace (:workspace %)))) %)
+                                      (open-chats settings nil))]
     (try
       (with-open [client (HttpClient/newHttpClient)]
         (let [request (-> (HttpRequest/newBuilder (URI/create (str url path)))

@@ -11,7 +11,7 @@ In your home directory or above, a chat works in a private scratch folder instea
 ## Go on later
 
 - `parensail resume` opens the latest chat of this directory, and `parensail resume ID` any chat.
-- `parensail chats --saved` lists the saved chats of all directories.
+- `parensail chats --saved` lists the saved chats of all directories. With `-C DIR`, it lists only those that started in this directory.
 - In a chat, `(resume)` changes to another one and `(new-chat)` starts an empty one.
 
 A resumed chat has its conversation, but not the definitions of the REPL and not its approvals.
@@ -20,7 +20,7 @@ Saved chats contain prompts and results as plain text on your computer. `--no-hi
 
 ## Several chats
 
-`parensail chats` shows all open chats, those that wait for you first. Enter shows a question. There `y` allows it once and `n` refuses it. `q` leaves.
+`parensail chats` shows all open chats, those that wait for you first. Enter shows a question. There `y` allows it once and `n` refuses it. `q` leaves. `parensail chats -C DIR` shows only the chats that work in exactly this directory, and asks no other chat.
 
 `parensail status` prints what each open chat does as a line of JSON, with its title, its directory and the start of its question or last answer. `parensail status --brief` prints only `id`, `state`, `quietSeconds`, `jobs` (how many run in the background) and `waiting` (whether it waits for your answer). A number is `null` if the chat does not say it. `parensail status -C DIR` prints only the chats that work in exactly this directory, and asks no other chat. It also goes with `--brief`.
 

@@ -12,12 +12,12 @@
                {:id "f" :state "asks" :title "Long wait" :workspace "/w" :quietSeconds 600 :jobs 0 :question "Push?"}
                {:id "g" :state "silent" :workspace "/w"}
                {:id "h" :state "unknown" :workspace "/w"}]
-        text (overview/text chats)]
+        text (overview/text {:chats chats})]
     (is (= ["f" "e" "d" "c" "g" "h" "b" "a"] (map :id (overview/ordered chats))))
     (is (str/includes? text "8 open chats · 2 ask you"))
     (is (re-find #"asks you +10m  Long wait · /w\n +Push\?" text))
     (is (not (str/includes? text "\u001b")) "What a chat says cannot control the terminal.")
-    (doseq [width [20 60 200] row (overview/rows chats nil width "f")]
+    (doseq [width [20 60 200] row (overview/rows {:chats chats :marked "f" :folder "/w"} nil width)]
       (is (<= (.columnLength ^org.jline.utils.AttributedString row) width)))))
 
 (deftest a-question-is-whole-only-when-its-last-line-was-on-the-screen

@@ -49,11 +49,12 @@
 
 (defn rows
   "The screen as attributed rows of at most width columns. The first row of the chat with
-  the ID marked has a mark."
-  [chats theme width marked]
+  the ID marked has a mark. The head names the folder if only its chats are shown."
+  [{:keys [chats marked folder]} theme width]
   (let [asking (count (filter #(= :asks (place %)) chats))
         head (str (count chats) (if (= 1 (count chats)) " open chat" " open chats")
-                  (when (pos? asking) (str " · " asking (if (= 1 asking) " asks you" " ask you"))))
+                  (when (pos? asking) (str " · " asking (if (= 1 asking) " asks you" " ask you")))
+                  (when folder (str " · only " (ribbon/path folder))))
         clip #(theme/clip-row % width)]
     (into [(clip (theme/line theme ["  "] [head :strong])) (theme/line theme [""])]
           (mapcat (fn [{:keys [title workspace quietSeconds question said] :as chat}]
@@ -68,8 +69,8 @@
 
 (defn text
   "The same without colors, for a program."
-  [chats]
-  (str/join "\n" (map #(str/trimr (str %)) (rows chats nil 200 nil))))
+  [overview]
+  (str/join "\n" (map #(str/trimr (str %)) (rows overview nil 200))))
 
 (defn question-rows
   "One question with the folder of its chat. :rows has height rows from offset on, and
@@ -108,10 +109,11 @@
 
 (defn show!
   "Shows the open chats until the person leaves with q or Ctrl+C. The functions are
-  :conditions, (:question id) and (:answer! id question-id allow?)."
-  [{:keys [conditions question answer!]}]
+  :conditions, (:question id) and (:answer! id question-id allow?). A :folder says that
+  they are only for its chats."
+  [{:keys [conditions question answer! folder]}]
   (let [left (promise)
-        state (atom {:chats [] :offset 0})
+        state (atom {:chats [] :offset 0 :folder folder})
         screen (promise)
         lock (Object.)
         size (fn [] (let [{:keys [cols rows]} (glass/region @screen)] {:width (- cols 2) :height rows :offset 0}))
@@ -120,12 +122,12 @@
                   (let [colors (glass/colors @screen)
                         theme (when-not (false? colors) (theme/theme colors))
                         {:keys [width height]} (size)
-                        {:keys [chats marked offset open]} @state
+                        {:keys [offset open] :as now} @state
                         shown (if open
                                 (let [{:keys [rows whole? offset]} (question-rows open theme {:width width :height height :offset (:offset open)})]
                                   (swap! state update :open #(when % (cond-> (assoc % :offset offset) (and whole? (not (:read-at %))) (assoc :read-at (System/nanoTime)))))
                                   rows)
-                                (let [all (rows chats theme width marked)
+                                (let [all (rows now theme width)
                                       room (dec height)
                                       at (or (first (keep-indexed (fn [i row] (when (str/starts-with? (str row) "❯") i)) all)) 0)
                                       from (max 0 (min (cond (< at (+ offset 2)) (- at 2) (< (+ offset room) (+ at 3)) (- (+ at 3) room) :else offset)
