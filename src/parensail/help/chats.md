@@ -26,6 +26,8 @@ Saved chats contain prompts and results as plain text on your computer. `--no-hi
 
 The tab of the terminal has the name of the chat, with a mark in front: `●` it works, `?` it needs you, `✓` it is done, `✗` it failed. The last two go away with your next key. A terminal that knows the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) shows this in its own way instead.
 
+If you look at something else when the chat is done, failed or needs you, the terminal also notifies you. It must report its focus and know OSC 9, as Ghostty does. Its settings, or those of your system, turn this off.
+
 Open chats can send each other messages. Ask the agent for it.
 
 ## Files and images

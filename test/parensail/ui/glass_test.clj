@@ -226,13 +226,31 @@
           (glass/leave! glass)
           (is (= "clear" (get (last (reports (sent))) "state"))))))))
 
+(deftest a-person-who-looks-elsewhere-is-called-once-when-the-chat-waits
+  (with-screen {}
+    (fn [{:keys [glass sent send!]}]
+      (let [calls #(map second (re-seq #"\033\]9;([^\033]*)\033\\" (sent)))
+            show! (fn [state text] (glass/status! glass {:title "Fix" :state state :text text}))]
+        (show! "done" "Nobody has said that the person is away.")
+        (send! "\033[O")
+        (show! "working" nil)
+        (dotimes [_ 2] (show! "blocked" "Run on host:\n\033]2;x\007 rm"))
+        (show! "working" nil)
+        (show! "done" "4;1;100")
+        (send! "\033[I")
+        (show! "working" nil)
+        (show! "error" "The person sees this.")
+        (is (= ["Needs you: Run on host: ]2;x rm" "Done: 4;1;100"] (calls)))
+        (glass/leave! glass)
+        (is (< (str/last-index-of (sent) "\033[?1004h") (str/last-index-of (sent) "\033[?1004l")))))))
+
 (deftest what-a-terminal-answers-is-not-a-key
   (with-screen {}
     (fn [{:keys [glass ui send!]}]
-      (send! "\033]7501;?\033\\")
+      (send! "\033]7501;?\033\\" "\033[O\033[I")
       (is (not (glass/recent-key? glass)))
       (let [line (future (terminal/prompt! ui))]
-        (send! "a\033]7501;?\033\\b\033]11;rgb:0000/0000/0000\007\r")
+        (send! "a\033]7501;?\033\\\033[Ob\033[I\033]11;rgb:0000/0000/0000\007\r")
         (is (= "ab" (deref line 3000 :timeout)))))))
 
 (deftest leaving-restores-the-terminal-and-nothing-paints-afterwards
