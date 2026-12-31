@@ -102,10 +102,9 @@
       limit (assoc :limit limit)
       cost (assoc :dollars (/ cost 1e6)))))
 
-(defn- question-view [{:keys [question]}]
+(defn- question-view [{:keys [id text folder]}]
   ;; Without an ID, the request is not on the screen yet and has no answer.
-  (when-let [{:keys [id text folder]} (question)]
-    (when id {:id id :text (str text) :folder (str folder)})))
+  (when id {:id id :text (str text) :folder (str folder)}))
 
 (defn- activity-view
   "The cells of the turn and the work beside it. The label of a job can be code or a
@@ -151,9 +150,9 @@
   (let [;; Before the state: a reply that is saved meanwhile then shows once.
         seen @seen
         state @(:state session)
-        condition ((:condition session))]
+        condition ((:condition session) question-view)]
     (assoc (summarized tracker condition)
-           :messages (transcript seen state) :question (question-view session)
+           :messages (transcript seen state) :question (:question condition)
            :activity (into (activity-view session seen (some? (:running-effort state))) (:activity seen))
            :meter (meter-view session state) :running (running condition seen (streaming? (:live seen) state)))))
 
