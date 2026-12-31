@@ -30,9 +30,11 @@
     (f (term/stdout-stream tty))))
 
 (defn saved-chats
-  "The list of all saved chats."
-  [opts]
-  (sessions/listing (history/all-recent (merge (config/read-config (:config opts)) opts))))
+  "The list of all saved chats, or only of those that started in a workspace, which is a
+  canonical path. Chats of other workspaces are not read."
+  [opts workspace]
+  (let [settings (merge (config/read-config (:config opts)) opts)]
+    (sessions/listing (if workspace (history/recent (assoc settings :workspace workspace)) (history/all-recent settings)))))
 
 (defn- work [{:keys [command prompt chat resume no-history budget image-files first?] :as opts}]
   (when-not (#{"eval" "models"} command) (image/prepare!))

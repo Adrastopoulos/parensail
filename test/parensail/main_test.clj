@@ -13,6 +13,8 @@
             [parensail.script :as script]
             [parensail.session.core :as session]
             [parensail.session.history :as history]
+            [parensail.ui.glass :as glass]
+            [parensail.ui.overview :as overview]
             [support.http :as http])
   (:import [com.sun.net.httpserver HttpHandler HttpServer]
            [java.io Closeable OutputStream PrintStream StringWriter]
@@ -107,7 +109,7 @@
   [id workspace answer]. One without an answer has ended its server, but not its process."
   [settings chats f]
   (let [asked (atom [])
-        conditions peers/conditions
+        open-chats peers/open-chats
         servers (vec (for [[id workspace answer] chats]
                        (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
                          (.createContext server "/" (reify HttpHandler
@@ -122,7 +124,7 @@
                          server)))]
     (try
       ;; The command line reads the open chats of the person, which a test must not ask.
-      (with-redefs [peers/conditions (fn [_ & more] (apply conditions settings more))] (f asked))
+      (with-redefs [peers/open-chats (fn [_ id] (open-chats settings id))] (f asked))
       (finally (run! #(HttpServer/.stop % 0) servers)))))
 
 (deftest a-status-of-one-workspace-asks-no-chat-of-another
@@ -163,14 +165,73 @@
                 (io/delete-file link true)
                 (if launched-in (System/setProperty "parensail.workspace" launched-in) (System/clearProperty "parensail.workspace"))))))))))
 
+(deftest the-chats-of-one-workspace-leave-every-other-chat-alone
+  (with-directory!
+    (fn [root]
+      (let [folder (fn [& names] (str (doto ^java.io.File (apply io/file root names) .mkdir)))
+            work (folder "work")
+            beside (folder "work-2")
+            link (io/file root "link")
+            settings {:state-dir (str (io/file root "state"))}
+            ;; One answer for each path that the screen reads.
+            answer (json/write-str {:state "asks" :title "Deploy" :id "q" :text "Run it?" :folder work :done true})
+            screen (atom nil)
+            launched-in (System/getProperty "parensail.workspace")]
+        (with-peers! settings [["here" work answer] ["below" (folder "work" "inner") answer] ["beside" beside answer]
+                               ;; Its file still names the directory that it has left.
+                               ["leaving" work (json/write-str {:state "asks" :id "q" :text "Run it?" :folder beside :done true})]]
+          (fn [asked]
+            (try
+              (Files/createSymbolicLink (.toPath link) (.toPath (io/file work)) (make-array FileAttribute 0))
+              (System/setProperty "parensail.workspace" (str root))
+              (doseq [args [["chats" "-C" work] ["-C" (str link) "chats"] ["chats" "--workspace" "link"]]
+                      :let [[exit out err] (apply start args)]]
+                (is (= [0 ""] [exit err]))
+                (is (str/includes? out "2 open chats"))
+                (is (not (str/includes? out "work-2"))))
+              (let [[exit out err] (start "chats" "-C" (folder "empty"))]
+                (is (= [0 ""] [exit err]))
+                (is (str/includes? out "0 open chats")))
+              (let [[exit out err] (start "chats" "-C" "missing")]
+                (is (= [1 ""] [exit out]))
+                (is (str/includes? err "must be a directory")))
+              (with-redefs [launch/terminal? (constantly true)
+                            glass/able? (constantly true)
+                            overview/show! (fn [given] (reset! screen given))]
+                (start "chats" "-C" "link"))
+              (let [{:keys [question answer!]} @screen]
+                (is (= "Run it?" (:text (question "here"))))
+                (is (true? (answer! "here" "q" true)))
+                (is (nil? (question "leaving")))
+                (doseq [id ["below" "beside"]]
+                  (is (nil? (question id)))
+                  (is (false? (answer! id "q" true))))
+                (is (= #{"here" "leaving"} (set @asked)))
+                (let [[{:keys [url secret]}] (filter #(= "here" (:id %)) (peers/open-chats {} nil))]
+                  (peers/publish! settings {:id "here" :url url :secret secret :workspace beside}))
+                (reset! asked [])
+                (is (nil? (question "here")))
+                (is (false? (answer! "here" "q" true)))
+                (is (= [] @asked)))
+              (finally
+                (io/delete-file link true)
+                (if launched-in (System/setProperty "parensail.workspace" launched-in) (System/clearProperty "parensail.workspace"))))))))))
+
 (deftest scripts-can-list-saved-chats
   (with-directory!
     (fn [root]
       (let [settings {:state-dir (str (io/file root "state"))}
             config (doto (io/file root "config.edn") (spit (pr-str settings)))
-            work (doto (io/file root "work") .mkdir)]
-        (with-open [^Closeable session (history/open-session (assoc settings :workspace (str work)) nil)]
-          (history/save! session {:model "model-a" :interrupted? false :messages [{:role "user" :content "Check the total"}]}))
+            [work beside empty] (map #(doto (io/file root %) .mkdir) ["work" "work-2" "empty"])]
+        (doseq [[folder prompt] [[work "Check the total"] [beside "Fix the date"]]]
+          (with-open [^Closeable session (history/open-session (assoc settings :workspace (str folder)) nil)]
+            (history/save! session {:model "model-a" :interrupted? false :messages [{:role "user" :content prompt}]})))
+        (let [[exit out err] (run "-C" (str work) "chats" "--saved" "--config" (str config))]
+          (is (= [0 ""] [exit err]))
+          (is (str/includes? out "Check the total"))
+          (is (not (str/includes? out "Fix the date"))))
+        (is (= [0 "No saved sessions.\n" ""] (run "chats" "--saved" "-C" (str empty) "--config" (str config))))
+        (is (= [1 ""] (take 2 (run "chats" "--saved" "-C" (str (io/file root "missing")) "--config" (str config)))))
         (doseq [command [["chats" "--saved"]]
                 :let [args (conj command "--config" (str config))
                       [exit out err] (apply run args)]]

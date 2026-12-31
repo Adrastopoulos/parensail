@@ -25,10 +25,21 @@
       (launch/on-terminal! (fn [write!] (write! text) (write! nil)))
       (println text))))
 
-(defn- show-chats! []
+(defn- chosen-folder
+  "The canonical directory that -C names, or nil without it."
+  [{:keys [directory]}]
+  (when directory (:workspace (workspace/start (System/getProperty "parensail.workspace" ".") directory))))
+
+(defn- show-chats! [folder]
   (if (and (launch/terminal?) (glass/able?))
-    (overview/show! {:conditions #(peers/conditions {}) :question #(peers/question {} %) :answer! #(peers/answer! {} %1 %2 %3)})
-    (println (term/display (overview/text (peers/conditions {}))))))
+    (let [scope {:only-workspace folder}]
+      (overview/show! {:folder folder
+                       :conditions #(peers/conditions {} folder)
+                       :question (fn [id]
+                                   (let [asked (peers/question scope id)]
+                                     (when (or (nil? folder) (= :older asked) (= folder (:folder asked))) asked)))
+                       :answer! #(peers/answer! scope %1 %2 %3)}))
+    (println (term/display (overview/text {:chats (peers/conditions {} folder) :folder folder})))))
 
 (defn- brief
   "What a chat does, without anything that a person or a model wrote. A chat answers from
@@ -41,10 +52,9 @@
      :jobs (amount jobs)
      :waiting (= "asks" state)}))
 
-(defn- show-status! [{:keys [directory] brief? :brief}]
-  (let [folder (when directory (:workspace (workspace/start (System/getProperty "parensail.workspace" ".") directory)))]
-    (doseq [chat (peers/conditions {} folder)]
-      (println (json/write-str (if brief? (brief chat) chat) :escape-slash false)))))
+(defn- show-status! [{brief? :brief :as opts}]
+  (doseq [chat (peers/conditions {} (chosen-folder opts))]
+    (println (json/write-str (if brief? (brief chat) chat) :escape-slash false))))
 
 (defn- show-version! []
   (let [{:keys [version revision]} (runtime/info)]
@@ -59,8 +69,8 @@
     (= "help" command) (show-page! topic)
     (= "bridge" command) ((requiring-resolve 'parensail.protocol.workspace/serve!) opts)
     (= "status" command) (show-status! opts)
-    (and (= "chats" command) saved) (println (term/display (launch/saved-chats opts)))
-    (= "chats" command) (show-chats!)
+    (and (= "chats" command) saved) (println (term/display (launch/saved-chats opts (chosen-folder opts))))
+    (= "chats" command) (show-chats! (chosen-folder opts))
     :else (launch/run! opts)))
 
 (defn- after-restart

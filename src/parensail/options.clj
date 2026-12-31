@@ -29,7 +29,7 @@
   which the help shows it, and whether the first screen has it too: :main?."
   (let [several [:multi true :update-fn (fnil conj [])]]
     [{:group "Chat" :in screen :main? true :spec [nil "--chat" "Open the chat with PROMPT as its first message"]}
-     {:group "Chat" :in (conj sandbox "setup" "status") :main? true :spec ["-C" "--workspace DIR" "Work in DIR, not the current directory. With status, show only its chats" :id :directory]}
+     {:group "Chat" :in (conj sandbox "setup" "status" "chats") :main? true :spec ["-C" "--workspace DIR" "Work in DIR, not here. With chats or status, show only its chats" :id :directory]}
      {:group "Chat" :in screen :spec (into [nil "--image FILE" "Attach an image to PROMPT (repeatable)" :id :image-files] several)}
      {:group "Chat" :in screen :main? true :spec [nil "--persist TIME" "Work without you for at most TIME, such as 8h" :id :budget :parse-fn duration/parse]}
      {:group "Chat" :in #{"" "acp"} :main? true :spec [nil "--no-history" "Keep the chat in memory only"]}
@@ -49,7 +49,7 @@
      {:group "Display" :in screen :spec [nil "--[no-]mouse" "Use the mouse for scrolling and selection, or leave it to the terminal"]}
      {:group "Display" :in screen :spec [nil "--trace MODE" "Show each cell quiet, compact or full" :validate (any-of "quiet" "compact" "full")]}
      {:group "Display" :in sandbox :spec [nil "--verbose" "Show cells and results, in scripts on the standard error"]}
-     {:group "Display" :in #{"chats"} :spec [nil "--saved" "List the saved chats of all directories instead"]}
+     {:group "Display" :in #{"chats"} :spec [nil "--saved" "List saved chats. Without -C, include all directories"]}
      {:group "Display" :in #{"status"} :spec [nil "--brief" "Leave out all text of the chats, and their titles and directories"]}
      {:group "Program" :in (into sandbox ["setup" "models" "chats" "bridge"]) :spec [nil "--config FILE" "Read the settings from FILE"]}
      {:group "Program" :in talk :spec [nil "--clean" "Ignore saved live changes"]}
