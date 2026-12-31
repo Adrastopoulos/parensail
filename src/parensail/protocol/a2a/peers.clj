@@ -128,8 +128,11 @@
   (true? (:done (let [answer (as-person settings id "POST" "answer" {:id question-id :allow (true? allow?)})] (when (map? answer) answer)))))
 
 (defn conditions
-  "What each open chat of this computer does now."
-  [settings]
-  (with-open [client (HttpClient/newHttpClient)]
-    ;; At the same time, because one that hangs keeps the others waiting.
-    (mapv deref (mapv #(future (ask client %)) (open-chats settings nil)))))
+  "What each open chat of this computer does now, or only each one of a workspace, which
+  is a canonical path. Chats of other workspaces are not asked."
+  ([settings] (conditions settings nil))
+  ([settings workspace]
+   (let [chats (cond->> (open-chats settings nil) workspace (filter #(= workspace (:workspace %))))]
+     (with-open [client (HttpClient/newHttpClient)]
+       ;; At the same time, because one that hangs keeps the others waiting.
+       (mapv deref (mapv #(future (ask client %)) chats))))))

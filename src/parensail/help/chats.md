@@ -22,7 +22,7 @@ Saved chats contain prompts and results as plain text on your computer. `--no-hi
 
 `parensail chats` shows all open chats, those that wait for you first. Enter shows a question. There `y` allows it once and `n` refuses it. `q` leaves.
 
-`parensail status` prints what each open chat does as a line of JSON, with its title, its directory and the start of its question or last answer. `parensail status --brief` prints only `id`, `state`, `quietSeconds`, `jobs` (how many run in the background) and `waiting` (whether it waits for your answer). A number is `null` if the chat does not say it.
+`parensail status` prints what each open chat does as a line of JSON, with its title, its directory and the start of its question or last answer. `parensail status --brief` prints only `id`, `state`, `quietSeconds`, `jobs` (how many run in the background) and `waiting` (whether it waits for your answer). A number is `null` if the chat does not say it. `parensail status -C DIR` prints only the chats that work in exactly this directory, and asks no other chat. It also goes with `--brief`.
 
 Open chats can send each other messages. Ask the agent for it.
 
