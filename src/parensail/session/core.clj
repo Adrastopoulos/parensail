@@ -585,11 +585,14 @@
   (when-not (or (nil? instructions) (string? instructions)) (throw (ex-info "Write the instructions as text." {})))
   (let [{:keys [start]} (start-here session)]
     (event! {:type :status :text "Summarizing"})
-    (compaction/cut-now! (window session (asker session))
-                         ;; The same start as in a turn, which the provider has in its cache.
-                         (cond-> (agent/tool (functions session)) start (assoc :description (:description start)))
-                         {:role "system" :content (:system start agent/instructions)}
-                         (:messages @state) instructions)
+    (try (compaction/cut-now! (window session (asker session))
+                              ;; The same start as in a turn, which the provider has in its cache.
+                              (cond-> (agent/tool (functions session)) start (assoc :description (:description start)))
+                              {:role "system" :content (:system start agent/instructions)}
+                              (:messages @state) instructions)
+         (catch Exception e
+           (when-not (:storage (ex-data e)) (checkpoint! session {}))
+           (throw e)))
     ;; The next request is new for the provider anyway, so it takes the current facts.
     (swap! state update :context dissoc :start :told)
     (checkpoint! session {:usage nil})
@@ -976,6 +979,7 @@
         memory (with-stores hooks-run)
         agent-memory (with-stores (hooks/for-agents hooks-run))
         owns-store? (or (:owns-store? kept) (atom (nil? previous)))
+        meter (or (:meter previous) (atom (or (:activity snapshot) {})))
         images (or (:images previous) (media/open-store (when store (history/image-directory store)) staged))
         compaction (or (:compaction kept) (atom nil))
         attach! (fn [image]
@@ -996,10 +1000,11 @@
                         #(when-let [signing (:git settings)] (when (realized? signing) ((:close! @signing))))
                         #(.close ^Closeable clients)
                         ;; Last, and always: another process cannot open the chat before this.
-                        #(when (and store (compare-and-set! owns-store? true false)) (.close ^Closeable store))))]
+                        #(when (and store (compare-and-set! owns-store? true false))
+                           (with-open [^Closeable journal store]
+                             (history/save-activity! journal (activity/snapshot meter))))))]
     (try
       (let [_ (when-not previous (media/restore! images (:image-directory branch) (image-messages snapshot)))
-            meter (or (:meter previous) (atom (or (:activity snapshot) {})))
             asking (or (:asking kept) (atom []))
             refused (or (:refused kept) (atom #{}))
             state (or (:state kept) (atom (merge {:messages [] :model model :effort (:effort settings)} (dissoc snapshot :activity :image-directory)

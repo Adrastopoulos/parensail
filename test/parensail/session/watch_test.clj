@@ -6,6 +6,7 @@
             [parensail.agent.jobs :as jobs]
             [parensail.hooks :as hooks]
             [parensail.repl.host :as repl]
+            [parensail.session.activity :as activity]
             [parensail.session.core :as session]
             [parensail.session.watch :as watch]
             [support.http :as http])
@@ -228,7 +229,13 @@
   (with-chat {:model-window {"m" 1000}}
     (fn [{:keys [meter]} tracker]
       (let [seen #(:meter (watch/view tracker nil nil))]
-        (swap! meter assoc :input 10 :output 2 :cost 1500000 :priced 1 :reports 1)
+        (swap! meter assoc :input 10 :output 2 :cost 1500000 :priced 1 :reports 1 :requests 1)
         (is (= {:input 10 :output 2 :limit 1000 :dollars 1.5} (seen)))
+        (activity/during meter :provider #(is (= 1.5 (:dollars (seen))) "a request that runs hides nothing"))
+        (is (not (contains? (seen) :dollars)) "it ended without a report")
         (swap! meter assoc :reports 2)
-        (is (not (contains? (seen) :dollars)))))))
+        (is (not (contains? (seen) :dollars)) "its report had no price")
+        (swap! meter assoc :priced 2 :helpers {:requests 1 :reports 1 :input 5 :cost 500000 :priced 1})
+        (is (= {:input 10 :output 2 :limit 1000 :dollars 2.0} (seen)) "helpers are a part of the cost of the chat")
+        (swap! meter assoc-in [:helpers :requests] 2)
+        (is (not (contains? (seen) :dollars)) "a helper reported nothing")))))

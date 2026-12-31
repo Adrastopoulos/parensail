@@ -477,7 +477,7 @@
             (when selector (private-store! dir))
             (run! private-file! [lock-path file])
             (assoc (->Session id (.getPath (canonical workspace)) snapshot file (RandomAccessFile. file "rw") lock-path lock
-                              (volatile! {:messages (:messages snapshot) :context (:context snapshot) :end end}))
+                              (volatile! {:messages (:messages snapshot) :context (:context snapshot) :end end :state state}))
                    :worked-in (:workspace state)))
           (catch Throwable e (unlock! lock-path lock) (throw e))))
       (catch IOException e
@@ -563,5 +563,13 @@
           (.sync (.getFD file))
           (catch IOException e
             (throw (ex-info (str "Unable to save the session: " e) {:storage true} e))))
-        (vreset! saved {:messages messages :context context :end (+ end (alength data))}))))
+        (vreset! saved {:messages messages :context context :end (+ end (alength data)) :state state}))))
   nil)
+
+(defn save-activity!
+  "Save work that ended after the last turn. Keep the last committed conversation, not an unfinished edit."
+  [{:keys [saved] :as store} activity]
+  (locking saved
+    (let [{:keys [state messages context]} @saved]
+      (when (and state (not= (or (:activity state) {}) activity))
+        (save! store (assoc state :messages messages :context context :activity activity))))))

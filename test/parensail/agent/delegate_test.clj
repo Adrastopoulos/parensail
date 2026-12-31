@@ -6,6 +6,7 @@
             [clojure.test :refer [deftest is testing]]
             [parensail.agent.delegate :as delegate]
             [parensail.agent.jobs :as jobs]
+            [parensail.commands.session.status :as status]
             [support.pictures :refer [base64 picture]]
             [parensail.agent.worktree :as worktree]
             [parensail.provider :as provider]
@@ -66,6 +67,34 @@
                    (finally ((:close! s))))
               (let [again (open repo connection {:save? true :resume (:id s)})]
                 (try (is (= spent (helpers again)))
+                     (finally ((:close! again))))))))))))
+
+(deftest helpers-that-fail-or-report-nothing-count-as-requests
+  (with-repository
+    (fn [_ repo]
+      (let [spawn (cell "(agent/await (agent/spawn {:task \"Read it.\"}))")
+            reported (http/sse {:choices [{:delta {:content "Read."} :finish_reason "stop"}]}
+                               {:choices [] :usage {:prompt_tokens 1000 :completion_tokens 10}} "[DONE]")]
+        (http/with-provider :openai-chat [spawn reported (answer "Done.")
+                                          spawn (http/respond 503 {} "") (answer "It failed.")
+                                          spawn (answer "Read.") (answer "Done.")]
+          (fn [connection _]
+            (let [s (open repo connection {:save? true :prices {"main-model" {:input 4 :output 20}}})
+                  helpers #(:helpers (activity/snapshot (:meter %)))
+                  shown #(:spent ((:run status/command) {:session % :direct? true :bench {:workspace! (constantly nil)}}))
+                  spent {:requests 1 :reports 1 :input 1000 :output 10 :cost 4200 :priced 1}]
+              (try ((:prompt! s) "Ask a helper.")
+                   (is (= spent (helpers s)))
+                   (is (= "Helper agents and questions: 1k input · 10 output · $0.00" (shown s)))
+                   ((:prompt! s) "Ask one that fails.")
+                   (is (= (assoc spent :requests 2) (helpers s)))
+                   ((:prompt! s) "Ask one that reports no usage.")
+                   (is (= (assoc spent :requests 3) (helpers s)))
+                   (is (= "Helper agents and questions: 1k input · 10 output, for 1 of 3 calls · $0.00, for 1 of 3 calls" (shown s)))
+                   (is (= 6 (:requests (activity/snapshot (:meter s)))) "the requests of the chat itself stay apart")
+                   (finally ((:close! s))))
+              (let [again (open repo connection {:save? true :resume (:id s)})]
+                (try (is (= (assoc spent :requests 3) (helpers again)))
                      (finally ((:close! again))))))))))))
 
 (deftest a-writer-commits-on-its-own-branch-and-the-main-agent-merges-it
