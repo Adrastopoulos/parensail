@@ -23,6 +23,7 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 | `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `(status)` then shows what a chat costs |
 | `:mcp` | MCP servers, see below |
 | `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. `${NAME}` in it is a variable of the environment or of the `.env` file beside it. Entries in `:mcp` win |
+| `:plugins` | `["~/.agents/plugins/devtools"]`, the folders of [Agent Plugins](https://agent-plugins.org), see below |
 | `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for web searches. `true` allows reading pages only |
 | `:agents` | `{:limit 8}` sets how many helper agents run at a time |
 | `:full` | `true` starts each chat as `--full` does |
@@ -66,6 +67,14 @@ To allow the same query to go to a second server on that response, name both in 
 ```
 
 Each search needs permission for its destination. A refusal, an empty result or a sign-in problem never sends the query elsewhere.
+
+## Plugins
+
+An [Agent Plugin](https://agent-plugins.org) is a folder with a `plugin.json`, made for any agent that knows the standard. Name the folder in `:plugins`. The chat then has its skills and its MCP servers, which are called `PLUGIN:SERVER`. The sandbox can read the folder.
+
+Name only plugins that you trust. The programs of their MCP servers run with the rights of your account. Their calls ask as those of any other server.
+
+Parensail does not run the hooks of a plugin, so do not rely on one that should prevent something. It says at the start of a chat which part of a plugin is wrong and was left out.
 
 ## MCP servers
 

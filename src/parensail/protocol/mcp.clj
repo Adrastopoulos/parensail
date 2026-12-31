@@ -40,7 +40,9 @@
 (defn- ->edn [value]
   (json/read-str (.writeValueAsString (McpJsonDefaults/getMapper) value) :key-fn edn-key))
 
-(defn- start-process ^Process [{:keys [command args env]}]
+(defn- start-process
+  "The program of a server. A plugin also names its :cwd and has the values of its :variables."
+  ^Process [{:keys [command args env cwd variables]}]
   (let [params (-> (ServerParameters/builder command)
                    (.env (update-vals env host-env))
                    .build)
@@ -48,7 +50,9 @@
     ;; The SDK's parameters add only basics such as PATH and HOME.
     (doto (.environment builder)
       .clear
-      (.putAll (.getEnv params)))
+      (.putAll (.getEnv params))
+      (.putAll (or variables {})))
+    (when cwd (.directory builder (io/file cwd)))
     (program/converse! builder)))
 
 (defn- stop-process [^Process process]
@@ -105,8 +109,9 @@
       (unmarshalFrom [_ data type] (.convertValue mapper data ^TypeRef type)))))
 
 (defn- http-transport
-  "headers is an atom with the credentials for the next requests."
-  [{:keys [^String url]} headers]
+  "headers is an atom with the credentials for the next requests. They win over those that a
+  plugin has fixed."
+  [{:keys [^String url fixed-headers]} headers]
   ;; The transport's HTTP client does not follow redirects, so the token stays here.
   (let [address (URI/create url)]
     (-> (HttpClientStreamableHttpTransport/builder url)
@@ -115,7 +120,7 @@
          (reify McpSyncHttpClientRequestCustomizer
            (customize [_ request _ uri _ _]
              (when (= address uri)
-               (doseq [[header value] @headers] (.setHeader ^HttpRequest$Builder request header value))))))
+               (doseq [[header value] (concat fixed-headers @headers)] (.setHeader ^HttpRequest$Builder request header value))))))
         .build)))
 
 (defn- connect [{:keys [command] :as config}]

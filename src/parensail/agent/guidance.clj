@@ -124,6 +124,14 @@
         shared (into {} (for [[id matches] (group-by first entries) :when (next matches)] [id (mapv second matches)]))]
     [(into (sorted-map) (for [[id qualified entry] entries] [(if (shared id) qualified id) entry])) shared]))
 
+(defn- plugin-skills
+  "The skills of an Agent Plugin. Their text says where their other files are, because
+  only those of the workspace are at a place that the agent knows."
+  [root dirs names]
+  (update (scan root dirs names) :skills
+          (partial into {} (map (fn [[id {:keys [read!] :as skill}]]
+                                  [id (assoc skill :read! #(some-> (read!) (str "\n\nThe files of this skill are in " (apply io/file root (conj dirs id)))))])))))
+
 (defn- same-file? [a b]
   (= (.getCanonicalFile (io/file a)) (.getCanonicalFile (io/file b))))
 
@@ -168,12 +176,14 @@
   "Reads the AGENTS.md files from the top of the repository down to the workspace,
   rules and skill metadata. Skill bodies and nested guidance stay on disk until
   requested. Optional :user-home contributes skills and rules, not AGENTS.md.
-  :dirs holds the other directories that the user opened."
-  [{:keys [workspace guidance-dir user-home dirs]}]
+  :dirs holds the other directories that the user opened, and :plugins the Agent Plugins."
+  [{:keys [workspace guidance-dir user-home dirs plugins]}]
   (let [files (guidance-files workspace guidance-dir)
         places (scopes workspace guidance-dir user-home)
         skills (reduce (partial scan-scope "skills" (fn [_ root dirs names] (scan root dirs names)) #"[a-z0-9]+(?:-[a-z0-9]+)*")
                        (sorted-map) places)
+        skills (reduce (partial scan-scope "skills" (fn [_ root dirs names] (plugin-skills root dirs names)) #"[a-z0-9]+(?:-[a-z0-9]+)*")
+                       skills (for [{:keys [name root]} plugins] [(str "plugin:" name) root []]))
         [catalog shared] (by-name skills :skills)
         rule-scopes (reduce (partial scan-scope "rules" (fn [scope root dirs names] (rules/scan (not= "workspace" scope) root dirs names))
                                      rules/filename)

@@ -2,6 +2,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [parensail.config.plugins :as plugins]
             [parensail.hooks :as hooks]
             [parensail.protocol.mcp.config :as mcp-config]
             [parensail.security.policy :as policy])
@@ -68,6 +69,8 @@
       (let [config (read-settings file)]
         (when (and (contains? config :executables) (not (vector? (:executables config))))
           (throw (ex-info "Expected a vector of file paths for :executables." {})))
+        (when (and (contains? config :plugins) (not (vector? (:plugins config))))
+          (throw (ex-info "Expected a vector of folders for :plugins." {})))
         (doseq [key [:command-timeout-seconds]]
           (when (and (contains? config key) (not (pos-int? (get config key))))
             (throw (ex-info (str "Expected a positive integer for " key ".") {}))))
@@ -100,7 +103,10 @@
                                                 (assoc config :hooks-file file :hooks (hooks/read-hooks file))))
             (:init-file config) (assoc :init (slurp (beside (:init-file config))))
             (:policy-file config) (assoc :command-policy (policy/read-policy (beside (:policy-file config))))
-            (:mcp-file config) (assoc :mcp (mcp-config/servers (:mcp-file config) (:mcp config {}))))))
+            (:mcp-file config) (assoc :mcp (mcp-config/servers (:mcp-file config) (:mcp config {})))
+            (:plugins config) (as-> config (let [{:keys [plugins mcp notes]} (plugins/load! (:plugins config))]
+                                             (-> (assoc config :plugins plugins :plugin-notes notes)
+                                                 (update :mcp #(merge mcp %))))))))
       {})))
 
 (defn- user-home [env]
