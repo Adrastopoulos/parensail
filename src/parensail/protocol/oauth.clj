@@ -233,7 +233,7 @@
   (let [state (random-text)
         verifier (random-text)
         scope (requested-scope config challenge found)
-        {:keys [redirect-uri await! close!]} (callback/listen! config state)]
+        {:keys [redirect-uri await! succeed! close!]} (callback/listen! config name state)]
     (try
       (let [client (when-not gives-key? (client! url config found redirect-uri scope))
             address (authorization-url found client redirect-uri scope state verifier)
@@ -248,8 +248,10 @@
              (let [tokens (if gives-key?
                             (request-key! url sign-in code verifier)
                             (request-token! url config sign-in {:grant_type "authorization_code" :code code
-                                                                :redirect_uri redirect-uri :code_verifier verifier}))]
-               (:access-token (store/exclusively settings (place target) #(store/save! settings (place target) (merge sign-in tokens)))))))))
+                                                                :redirect_uri redirect-uri :code_verifier verifier}))
+                   saved (store/exclusively settings (place target) #(store/save! settings (place target) (merge sign-in tokens)))]
+               (succeed!)
+               (:access-token saved))))))
       (finally (close!)))))
 
 (defn- check-issuer!

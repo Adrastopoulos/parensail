@@ -208,23 +208,20 @@
         (and (:key @state) (= (str "Bearer " (:key @state)) (headers "authorization"))) [200 models]
         :else [401 (str "{\"error\":{\"message\":\"no " (URLDecoder/decode (str (headers "authorization")) "UTF-8") code_challenge code_challenge_method "\"}}")]))))
 
-(defn- browse! [address]
-  (oauth-server/request! (:location (oauth-server/request! address))))
-
 (deftest a-sign-in-with-an-account-works-until-the-person-or-the-service-ends-it
   (let [state (atom {})]
     (with-service (account-service state)
       (fn [{:keys [base-url dir]}]
         (with-known [{:id :one :name "One" :protocol :openai-chat :base-url base-url :key-env "ONE"
                       :sign-in {:authorization-endpoint (str base-url "/auth") :token-endpoint (str base-url "/auth/keys") :gives-key? true}}]
-          (let [sign-in (fn [& answers] (apply converse! {:dir dir :open-browser! browse!} answers))
+          (let [sign-in (fn [& answers] (apply converse! {:dir dir :open-browser! oauth-server/browse!} answers))
                 context {:settings {:workspace (str (io/file "src")) :state-dir (io/file dir "state")}}
                 profile {:base-url base-url :sign-in :one}
                 stored #(filter (fn [^File file] (str/ends-with? (.getName file) ".edn")) (file-seq (io/file dir "state")))]
             (testing "the person declines, or leaves after the sign-in"
               (swap! state assoc :answer "error=access_denied")
               (let [shown (atom [])]
-                (is (thrown? Exception (converse! {:dir dir :open-browser! browse! :shown shown} "One" "Sign in" :stop)))
+                (is (thrown? Exception (converse! {:dir dir :open-browser! oauth-server/browse! :shown shown} "One" "Sign in" :stop)))
                 (is (= "The sign-in was denied in the browser." (:problem (last @shown)))))
               (swap! state assoc :answer "code=c1&state=other")
               (is (thrown? Exception (sign-in "One" "Sign in" :stop)))
