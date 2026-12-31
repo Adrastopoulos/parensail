@@ -725,15 +725,15 @@
   "A turn is over. Without anything that goes on by itself, the chat waits for the
   person. A turn for another agent has given its answer to that one."
   [{:keys [state background hooks-run wakes?]} prompt error]
-  (when (and wakes? (not (inbox/notification? (str (:content (attachment/content prompt))))))
-    (let [{:keys [messages]} @state]
-      (hooks/waits! hooks-run
-                    (if error
-                      {:reason "failed" :text (or (ex-message error) (.getSimpleName (class error)))}
-                      {:reason "done" :text (:content (peek messages))})
-                    #(let [now @state]
-                       (and (nil? (:running-effort now)) (identical? messages (:messages now))
-                            (zero? (jobs/running background)) (not (jobs/news? background))))))))
+  (when-not (inbox/notification? (str (:content (attachment/content prompt))))
+    (let [problem (when error (or (ex-message error) (.getSimpleName (class error))))
+          {:keys [messages]} (swap! state assoc :turn (if error {:state "error" :text problem} {:state "done"}))]
+      (when wakes?
+        (hooks/waits! hooks-run
+                      (if error {:reason "failed" :text problem} {:reason "done" :text (:content (peek messages))})
+                      #(let [now @state]
+                         (and (nil? (:running-effort now)) (identical? messages (:messages now))
+                              (zero? (jobs/running background)) (not (jobs/news? background)))))))))
 
 (def ^:private rest-ms "How long a chat does nothing until it counts as resting." 30000)
 
@@ -748,18 +748,21 @@
 (defn prompt!
   "Runs one turn. The prompt is text or, with images, a map of :content and :images."
   ([session prompt] (prompt! session prompt nil))
-  ([session prompt budget]
+  ([{:keys [state] :as session} prompt budget]
    (let [{:keys [content images] :as message} (assoc (attachment/content prompt) :role "user")]
      (when-not (and (or (nil? content) (string? content)) (or (seq images) (not (str/blank? content))))
        (throw (ex-info "A prompt is required." {})))
      (when-not (and (string? content) (attachment/valid? message) (every? #(media/known? (:images session) %) images))
        (throw (ex-info "An image in this prompt is not part of the conversation. Attach it again." {}))))
+   (swap! state assoc :turn {:state "working"})
    (try (within! budget #(turn! session prompt budget))
         (rests! session prompt nil)
         ;; Who stops a turn is there.
         (catch InterruptedException e (throw e))
         (catch Exception e (rests! session prompt e) (throw e))
-        (finally (when (get-in session [:settings :interactive?]) (give-memory-back! session))))))
+        (finally
+          (swap! state #(cond-> % (= "working" (get-in % [:turn :state])) (dissoc :turn)))
+          (when (get-in session [:settings :interactive?]) (give-memory-back! session))))))
 
 (defn aside!
   "Answers a question beside the conversation, also during a turn. Neither the
@@ -908,6 +911,24 @@
      :said (when-not (or busy? asks?) (opening (:content (peek messages))))
      :quietSeconds (quot (- (System/nanoTime) @signs) 1000000000)
      :jobs (jobs/running background)}))
+
+(defn standing
+  "What the chat does now, as a :state of the Program Status Protocol: \"working\", also
+  between turns if it goes on by itself, \"done\" or \"error\" until the person has seen
+  that, or \"idle\". :text says what is done or what failed."
+  [{:keys [state background goals]}]
+  (let [{:keys [messages running-effort turn]} @state]
+    (cond
+      (or running-effort (= "working" (:state turn)) (pos? (jobs/running background)) (seq (jobs/ready background))
+          (goal/active? goals)) {:state "working"}
+      turn (assoc turn :text (opening (if (= "done" (:state turn)) (:content (peek messages)) (:text turn))))
+      :else {:state "idle"})))
+
+(defn seen!
+  "The person is at the terminal, and knows how the last turn ended."
+  [{:keys [state]}]
+  (swap! state #(cond-> % (#{"done" "error"} (get-in % [:turn :state])) (dissoc :turn)))
+  nil)
 
 (defn- open-in
   "previous is a session whose conversation goes on in another one. kept is the

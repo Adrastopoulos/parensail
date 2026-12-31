@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [parensail.commands.session.status :as status]
             [parensail.security.permissions :as permissions]
             [parensail.provider :as provider]
@@ -124,6 +124,39 @@
           (session/prompt! s "hello")
           (is (= "Fix invoice rounding" (:name @(:state s))))
           (finally ((:close! s))))))))
+
+(deftest what-a-chat-does-shows-until-the-person-has-seen-how-a-turn-ended
+  (let [asked (promise)]
+    (http/with-provider :openai-chat
+      [(answer "It is 42.") (http/respond 401 {} "") (fn [_] (deliver asked true) (Thread/sleep 20000)) (answer "Started.")]
+      (fn [connection _]
+        (let [s (session/open-session {:connection connection :workspace "." :model "m" :interactive? true :background? true :event! identity})
+              shown (atom [])
+              ;; What a terminal gets: each change, once.
+              changes! (fn [f]
+                         (reset! shown [])
+                         (f)
+                         (mapv first (partition-by identity (mapv :state @shown))))]
+          (add-watch (:state s) ::shown (fn [& _] (swap! shown conj (session/standing s))))
+          (try
+            (is (= {:state "idle"} (session/standing s)))
+            (is (= ["working" "done"] (changes! #(session/prompt! s "What is it?"))))
+            (is (= {:state "done" :text "It is 42."} (session/standing s)))
+            (session/seen! s)
+            (is (= {:state "idle"} (session/standing s)))
+            (is (= ["working" "error"] (changes! #(try (session/prompt! s "Again") (catch Exception _)))))
+            (is (not (str/blank? (:text (session/standing s)))))
+            (testing "who stops a turn knows that"
+              (is (= ["working" "idle"]
+                     (changes! #(let [turn (Thread/startVirtualThread (fn [] (try (session/prompt! s "Wait") (catch Throwable _))))]
+                                  (is (true? (deref asked 10000 false)))
+                                  (.interrupt turn)
+                                  (.join turn 10000))))))
+            (testing "a job goes on after the turn, and its end starts another one"
+              (jobs/add! (:background s) {:id "build" :kind :command :label "build" :state :running})
+              (session/prompt! s "Start it")
+              (is (= {:state "working"} (session/standing s))))
+            (finally ((:close! s)))))))))
 
 (defn- listing [& models]
   (http/respond 200 {} (json/write-str {:data models})))

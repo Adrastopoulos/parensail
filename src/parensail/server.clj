@@ -11,6 +11,7 @@
             [parensail.workspace.code :as code]
             [parensail.config :as config]
             [parensail.agent.controls :as controls]
+            [parensail.ui.approval :as approval]
             [parensail.ui.glass :as glass]
             [parensail.hooks :as hooks]
             [parensail.workspace.host :as host]
@@ -66,6 +67,14 @@
    :open-page? (some? (:open-page! session))
    :windows @windows :build (runtime/info) :live (image/status image)})
 
+(defn- status
+  "What the terminal shows of the chat outside its screen."
+  [{:keys [glass]} {:keys [state settings] :as session}]
+  (assoc (if-let [{:keys [action]} (glass/asked glass)]
+           {:state "blocked" :kind (if (:login action) "auth" "permission") :text (approval/question action)}
+           (session/standing session))
+         :title (or (history/title @state) (.getName (io/file (:workspace settings))))))
+
 (defn- push!
   "Sends what changed since the last push to the current image."
   [{:keys [current peer] :as server}]
@@ -74,8 +83,7 @@
       (when-let [session @current]
         (let [now (view server session)
               changed? (image/send-messages! link (:messages @(:state session)))]
-          (glass/title! (:glass server) (or (history/title @(:state session))
-                                            (.getName (io/file (get-in session [:settings :workspace])))))
+          (glass/status! (:glass server) (status server session))
           (when-not (= now (:view sent)) (link/tell! link :session now))
           (when (or changed? (not= now (:view sent))) (link/tell! link :changed))
           (swap! peer #(when % (assoc % :view now))))))))
@@ -678,7 +686,8 @@
                {:inline? (:inline settings) :mouse? (:mouse settings)
                 :on-input (fn [text]
                             (image/person-present! (:image @server))
-                            (.execute inputs #(type! @server text)))
+                            (.execute inputs #(do (some-> (:current @server) deref session/seen!)
+                                                  (type! @server text))))
                 :on-attach (when-not (:direct? settings)
                              (fn [source]
                                (image/person-present! (:image @server))
@@ -687,7 +696,8 @@
                 :on-colors (fn [colors] (when-let [{:keys [link]} @peer] (link/tell! link :colors colors)))
                 :on-pause (fn [on?]
                             (a2a/changed! (:post (:settings @server)) {:type :question})
-                            (when-let [{:keys [link]} @peer] (link/tell! link :paused on?)))
+                            (when-let [{:keys [link]} @peer] (link/tell! link :paused on?))
+                            (push! @server))
                 :find-file (links/finder #(when-let [{:keys [settings dirs]} (some-> (:current @server) deref)]
                                             (cons (:workspace settings) @dirs)))
                 :on-open (fn [file] (Thread/startVirtualThread #(open-file! @server file)))

@@ -1,7 +1,8 @@
 (ns integration.start-test
   "The start of the terminal application as a person sees it: real processes, a virtual
   terminal and a local model."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [parensail.image :as image]
@@ -105,6 +106,30 @@
           (type! "\003")
           (is (nil? @running))
           (is (not (.isAlive ^Process @process))))))))
+
+(deftest the-terminal-hears-what-the-chat-does-without-a-look-at-its-screen
+  (let [told (atom []) status! glass/status!
+        await! (fn [state] (loop [n 600] (cond (= state (:state (peek @told))) true (zero? n) false :else (do (Thread/sleep 50) (recur (dec n))))))
+        cell (http/sse {:choices [{:delta {:tool_calls [{:index 0 :id "c" :function {:name "repl" :arguments (json/write-str {:code "(host/run \"true\")"})}}]}
+                                   :finish_reason "tool_calls"}]} "[DONE]")]
+    (with-redefs [glass/status! (fn [glass status] (swap! told conj status) (status! glass status))]
+      (with-app {:commands true} [cell (answer "It ran.")] (fn [_])
+        (fn [type! shows! running]
+          (is (await! "idle"))
+          (type! "Run it\r")
+          (is (await! "blocked"))
+          (is (= ["permission" true] ((juxt :kind #(str/starts-with? (:text %) "Run on host: true")) (peek @told))))
+          ;; A key right after a message was meant for the message.
+          (Thread/sleep 1200)
+          (type! "y")
+          (shows! "It ran.")
+          (is (await! "done"))
+          (is (= {:state "done" :text "It ran." :title "Run it"} (peek @told)))
+          (type! "n")
+          (is (await! "idle"))
+          (is (= ["idle" "working" "blocked" "working" "done" "idle"] (map first (partition-by identity (map :state @told)))))
+          (type! "\u0015(exit)\r")
+          @running)))))
 
 (deftest saved-changes-take-over-from-the-release-and-the-draft-stays
   (with-app {:changes [marked]} [] (fn [type!] (type! "half a thought"))
