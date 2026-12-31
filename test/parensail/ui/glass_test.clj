@@ -244,6 +244,22 @@
         (glass/leave! glass)
         (is (< (str/last-index-of (sent) "\033[?1004h") (str/last-index-of (sent) "\033[?1004l")))))))
 
+(deftest the-colors-follow-a-terminal-that-changes-from-light-to-dark
+  (with-screen {}
+    (fn [{:keys [glass sent send!]}]
+      (let [told (atom []) glass (assoc glass :color? true :on-colors #(swap! told conj %))
+            answer! (fn [fg bg] (glass/typed! glass (str "\033]10;rgb:" fg "\007\033]11;rgb:" bg "\007")))
+            asked #(count (re-seq #"\033\]11;\?" (sent)))]
+        (answer! "0000/0000/0000" "ffff/ffff/ffff")
+        (let [before (asked)]
+          (glass/typed! glass "\033[?997;1n")
+          (is (= (inc before) (asked)))
+          (is (not (glass/recent-key? glass))))
+        (answer! "ffff/ffff/ffff" "0000/0000/0000")
+        (is (= [{:fg 0 :bg 0xffffff} {:fg 0xffffff :bg 0}] @told))
+        (send! "x")
+        (is (glass/recent-key? glass))))))
+
 (deftest what-a-terminal-answers-is-not-a-key
   (with-screen {}
     (fn [{:keys [glass ui send!]}]

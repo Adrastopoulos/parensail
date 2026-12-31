@@ -375,12 +375,12 @@
   #"\u001b\](1[01]);rgb:(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}(?:\u0007|\u001b\\)")
 
 (def ^:private reply
-  "What the terminal says by itself: an answer to the core, or that the person looks at
-  it (I) or elsewhere (O). No key sends it."
-  #"\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[[IO]")
+  "What the terminal says by itself: an answer to the core, that the person looks at it
+  (I) or elsewhere (O), or that it is light or dark now (997). No key sends it."
+  #"\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[[IO]|\u001b\[\?997;\d+n")
 
 (def ^:private tokens
-  #"(?s)\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
+  #"(?s)\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[\??[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
 
 (defn- change-request! [{:keys [state] :as glass} f]
   (swap! state update :panel #(cond-> % (:request %) (-> (update :request f) (assoc :ready? true))))
@@ -435,9 +435,19 @@
         {:keys [colors]} (swap! state assoc-in [:colors (if (= "10" code) :fg :bg)] rgb)]
     (when (and on-colors (= 2 (count colors))) (on-colors colors))))
 
+(defn- ask-colors! [{:keys [^Terminal terminal color? lock left?]}]
+  (when color?
+    (locking lock
+      (when-not @left?
+        (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\")
+        (.flush terminal)))))
+
 (defn- answered! [{:keys [state] :as glass} reply]
   (cond
     (#{"\u001b[I" "\u001b[O"} reply) (swap! state assoc :away? (= "\u001b[O" reply))
+    ;; Without the old ones, nobody gets a new text color with the background before it.
+    (str/starts-with? reply "\u001b[?997;") (do (swap! state dissoc :colors)
+                                                (ask-colors! glass))
     (re-find #"\A\u001b\]7501;\s*\?" reply) (do (swap! state assoc :reports? true)
                                                 (announce! glass))
     :else (some->> (re-matches color-reply reply) (color! glass)))
@@ -563,7 +573,7 @@
               (let [n (.length text)]
                 ;; Leave the rest of a long paste in the reader.
                 (when (< n 65536)
-                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[[0-9;]*|\][0-9]*(?:;[^\u0007\u001b]*\u001b?)?)?$" (.substring text (max 0 (- n 256)))) 40 1)))]
+                  (let [c (.read reader (long (if (re-find #"\u001b(?:\[\??[0-9;]*|\][0-9]*(?:;[^\u0007\u001b]*\u001b?)?)?$" (.substring text (max 0 (- n 256)))) 40 1)))]
                     (when (>= c 0) (.append text (char c)) (recur))))))
             (let [batch (str text)]
               (.setLength text 0)
@@ -595,7 +605,7 @@
           [InfoCmp$Capability/enter_ca_mode InfoCmp$Capability/exit_ca_mode
            InfoCmp$Capability/cursor_address InfoCmp$Capability/clear_screen]))
 
-(defn enter! [{:keys [^Terminal terminal inline? mouse? color?]}]
+(defn enter! [{:keys [^Terminal terminal inline? mouse? color?] :as glass}]
   (.enterRawMode terminal)
   ;; Every key belongs to this reader: Ctrl+C, Ctrl+\, Ctrl+Y and Ctrl+Q too.
   (let [attributes (.getAttributes terminal)]
@@ -615,8 +625,10 @@
   ;; Ask whether the terminal shows a program status, and for the text color and
   ;; background. The answers come in as input, so nothing waits for a terminal that has none.
   (.write (.writer terminal) "\033]7501;?\033\\")
-  (when color? (.write (.writer terminal) "\033]10;?\033\\\033]11;?\033\\"))
-  (.flush terminal))
+  ;; It also says when it changes from light to dark, where it knows that mode.
+  (when color? (.write (.writer terminal) "\033[?2031h"))
+  (.flush terminal)
+  (ask-colors! glass))
 
 (defn leave! [{:keys [^Terminal terminal ^Display display lock left? inline? state]}]
   ;; On SIGTERM this runs beside the painter. Nothing may paint on the shell's
@@ -628,7 +640,7 @@
       (.trackMouse terminal Terminal$MouseTracking/Off)
       (when (:reports? @state) (.write (.writer terminal) "\033]7501;state=clear\033\\"))
       ;; Without support for saved modes, "on" is the default in such terminals.
-      (.write (.writer terminal) "\033[?1004l\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
+      (.write (.writer terminal) "\033[?2031l\033[?1004l\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
       (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))
       (when-not inline? (.puts terminal InfoCmp$Capability/exit_ca_mode (object-array 0)))
       (.flush terminal))))
