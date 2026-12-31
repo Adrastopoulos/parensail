@@ -178,7 +178,7 @@
               (is (str/starts-with? (:content (second (sent 7))) "Parensail wrote this message"))
               (is (= "And now?" (:content (peek (sent 7)))))
               (is (< (context/size (sent 7)) (context/size (sent 6))))
-              (is (= 1 (count (filter #(str/includes? % "refused the request as too long") @notices))))
+              (is (empty? @notices) "The shorter request needs no announcement.")
               (finally ((:close! s))))))))))
 
 (deftest a-person-can-have-the-summary-now-with-their-instructions
@@ -187,7 +187,8 @@
     (http/with-provider :openai-chat [(answer "First.") (answer "Second.") (answer "") (answer "The port is 4711.") (answer "Third.")]
       (fn [connection requests]
         (let [s (session/open-session {:connection connection :workspace "." :model "m" :interactive? true
-                                       :event! #(when (= :notice (:type %)) (swap! notices conj (:text %)))})
+                                       :context-windows {"m" 1000000}
+                                       :event! #(when (= :notice (:type %)) (swap! notices conj %))})
               sent #(:messages (:body (nth @requests %)))
               context #(:context @(:state s))]
           (try
@@ -200,7 +201,7 @@
             (is (= (sent 1) (vec (take (count (sent 1)) (sent 3)))) "the request has the start that the provider knows")
             (is (str/ends-with? (:content (peek (sent 3))) "Keep the port."))
             (is (thrown-with-msg? Exception #"nothing to summarize" (session/compact! s nil)))
-            (is (some #(str/includes? % "are now a summary") @notices))
+            (is (= 1 (count @notices)) "Only the requested summary that succeeded gets a confirmation.")
             (session/prompt! s "Go on")
             (let [[_ summary & others] (sent 4)]
               (is (str/includes? (:content summary) "The port is 4711."))
