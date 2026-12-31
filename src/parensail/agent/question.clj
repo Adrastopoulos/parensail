@@ -8,6 +8,7 @@
             [parensail.config :as config]
             [parensail.protocol.mcp.arguments :as arguments]
             [parensail.provider :as provider]
+            [parensail.repl.host :as repl]
             [parensail.session.activity :as activity])
   (:import [java.util.concurrent Semaphore]))
 
@@ -98,6 +99,7 @@
                                                  (observe event))})))]
     (.acquire permits)
     (try
+      (repl/*go-on!*)
       (let [{:keys [requests]} (reserve! budget estimate)]
         (event! {:type :status :text (str "Asking " model " · request " requests)})
         (try (complete tool messages)
