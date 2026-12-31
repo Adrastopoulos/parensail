@@ -114,6 +114,9 @@
       {:status (.statusCode response) :location (.orElse (.firstValue (.headers response) "Location") nil) :body (.body response)})))
 
 (defn browse!
-  "A browser in which the person agrees at once."
+  "A browser in which the person agrees at once. Returns a promise of the last page,
+  because that page waits for the program that opened the browser."
   [address]
-  (request! (:location (request! address))))
+  (let [page (promise)]
+    (Thread/startVirtualThread #(deliver page (try (request! (:location (request! address))) (catch Exception e e))))
+    page))

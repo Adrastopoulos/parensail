@@ -1,9 +1,11 @@
 (ns parensail.protocol.oauth.callback
   "Receives the answer of one browser sign-in on this computer."
-  (:require [clojure.string :as str])
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str])
   (:import [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
            [java.net BindException InetAddress InetSocketAddress URI URLDecoder]
-           [java.nio.charset StandardCharsets]))
+           [java.nio.charset StandardCharsets]
+           [java.util.concurrent Executor]))
 
 (defn- parameters [^String query]
   (try
@@ -13,17 +15,22 @@
                [(keyword (URLDecoder/decode ^String k StandardCharsets/UTF_8)) (URLDecoder/decode ^String v StandardCharsets/UTF_8)]))
     (catch IllegalArgumentException _ {})))
 
-(defn- reply! [^HttpExchange exchange status ^String text]
-  (let [body (.getBytes text StandardCharsets/UTF_8)]
+(def ^:private template (slurp (io/resource "parensail/protocol/oauth/callback.html")))
+
+(defn- reply! [^HttpExchange exchange status title text]
+  (let [escaped #(str/escape % {\& "&amp;" \< "&lt;" \> "&gt;"})
+        body (.getBytes (-> ^String template (str/replace "{{title}}" (escaped title)) (str/replace "{{text}}" (escaped text)))
+                        StandardCharsets/UTF_8)]
     (doto (.getResponseHeaders exchange)
-      (.set "Content-Type" "text/plain; charset=utf-8")
+      (.set "Content-Type" "text/html; charset=utf-8")
+      (.set "Content-Security-Policy" "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
       (.set "Cache-Control" "no-store")
       (.set "Referrer-Policy" "no-referrer")
       (.set "Connection" "close"))
     (.sendResponseHeaders exchange status (alength body))
     (with-open [out (.getResponseBody exchange)] (.write out body))))
 
-(defn- handler [path state answer]
+(defn- handler [{:keys [name path state answer succeeded? shown]}]
   (reify HttpHandler
     (handle [_ exchange]
       (with-open [exchange exchange]
@@ -31,20 +38,23 @@
               given (parameters (.getRawQuery uri))]
           (cond
             ;; Browsers also ask for an icon.
-            (or (not= path (.getPath uri)) (not= "GET" (.getRequestMethod exchange))) (reply! exchange 404 "Not found.")
-            (realized? answer) (reply! exchange 410 "This sign-in has ended.")
+            (or (not= path (.getPath uri)) (not= "GET" (.getRequestMethod exchange))) (reply! exchange 404 "Nothing here" "You can close this tab.")
             ;; Some services leave out the state when the person declines.
-            (not= state (:state given (when (:error given) state))) (do (reply! exchange 400 "This answer is not for the current sign-in. Return to Parensail.")
-                                                                        (deliver answer {:wrong-state? true}))
-            (:error given) (do (reply! exchange 200 "The sign-in did not succeed. Return to Parensail.")
-                               (deliver answer given))
-            :else (do (reply! exchange 200 "Parensail has the answer. You can close this page.")
-                      (deliver answer given))))))))
+            (not (deliver answer (if (= state (:state given (when (:error given) state))) given {:wrong-state? true})))
+            (reply! exchange 410 "This sign-in has ended" "You can close this tab.")
+            ;; The page waits for the token, so that it can say how the sign-in ended.
+            :else (try
+                    (if @succeeded?
+                      (reply! exchange 200 (str "Signed in to " name) "You can close this tab.")
+                      (reply! exchange 400 (str "Could not sign in to " name) "Return to Parensail to see why."))
+                    (finally (deliver shown true)))))))))
 
 (defn listen!
-  "Starts to listen for the answer with this state. Returns the :redirect-uri,
-  :await!, which takes milliseconds and returns the parameters or nil, and :close!."
-  [{:keys [port redirect-uri]} state]
+  "Starts to listen for the answer with this state to the sign-in at name. Returns
+  the :redirect-uri and :await!, which takes milliseconds and returns the parameters
+  or nil. The page in the browser says that the sign-in failed, unless :succeed!
+  comes before :close!."
+  [{:keys [port redirect-uri]} name state]
   (let [configured (when redirect-uri
                      (or (try (URI/create redirect-uri) (catch IllegalArgumentException _ nil))
                          (throw (ex-info "Expected an address for :redirect-uri." {}))))
@@ -64,9 +74,17 @@
                (throw (ex-info (str "Port " port " is in use. Close the program that uses it and sign in again.") {}))))
         redirect-uri (or redirect-uri (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/callback"))
         path (or (not-empty (.getPath (URI/create redirect-uri))) "/")
-        answer (promise)]
-    (.createContext server "/" (handler path state answer))
+        answer (promise), succeeded? (promise), shown (promise)]
+    (.createContext server "/" (handler {:name name :path path :state state :answer answer :succeeded? succeeded? :shown shown}))
+    ;; A page that waits does not hold up the next request.
+    (.setExecutor server (reify Executor (execute [_ task] (Thread/startVirtualThread task))))
     (.start server)
     {:redirect-uri redirect-uri
      :await! (fn [ms] (deref answer ms nil))
-     :close! #(.stop server 0)}))
+     :succeed! #(deliver succeeded? true)
+     :close! (fn []
+               (deliver succeeded? false)
+               (try
+                 ;; The browser gets its page before the connection ends.
+                 (when (realized? answer) (deref shown 2000 nil))
+                 (finally (.stop server 0))))}))

@@ -176,6 +176,19 @@
         (is (empty? (token-requests requests)))
         (is (nil? (sign-in-file settings)))))))
 
+(deftest the-browser-shows-how-the-sign-in-ended
+  (doseq [[options status] [[{} 200]
+                            [{:token-answer [400 {} "{\"error\":\"invalid_client\"}"]} 400]
+                            [{:answer {:error "access_denied" :code nil}} 400]
+                            [{:answer {:state "forged"}} 400]]]
+    (with-server options
+      (fn [{:keys [open settings]}]
+        (let [page (promise)]
+          (with-open [session (open :browser #(deliver page (server/browse! %)))]
+            (error-message #(echo session))
+            (is (= status (:status (deref @page 5000 nil))))
+            (is (= (= 200 status) (some? (sign-in-file settings))))))))))
+
 (deftest metadata-cannot-move-a-sign-in-to-another-server
   (doseq [[options message] [[{:metadata {:issuer "https://other.example"}} "No valid metadata"]
                              [{:resource {:resource "https://other.example/mcp"}} "does not say how to sign in"]
