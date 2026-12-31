@@ -6,7 +6,7 @@
 (def command
   ;; Enter opens the list, and Enter again takes the marked model. The current one
   ;; comes first, so opening the list by accident changes nothing.
-  {:args "[\"id\"]" :help "Choose the model" :lane :setting :pick? true
+  {:args "[\"id\"]" :help "Choose the model" :lane :setting :pick? true :echo-on-run? true
    :suggest (fn [{:keys [models model model-details]} part]
               (when models
                 (let [part (str/lower-case (str/trim part))]

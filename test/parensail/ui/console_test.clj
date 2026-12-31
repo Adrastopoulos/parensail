@@ -78,6 +78,23 @@
               (finally (interaction/close! app))))))
       (finally (reset! client/current nil)))))
 
+(deftest a-setting-takes-one-line-and-a-refused-one-says-why
+  (let [printed (StringBuffer.)]
+    (reset! client/current {:state (atom {:model "m"})})
+    (try
+      (with-redefs [client/call! (constantly nil)]
+        (with-open [ui (terminal/open (terminal/virtual 80 24) (constantly []) (constantly nil) (constantly nil)
+                                      {:inline? true :colors false :paint! (constantly nil) :print! #(.append printed (str % "\n"))})]
+          (let [app (assoc (interaction/begin ui {}) :bench {:efforts (constantly ["low" "max"])})]
+            (try
+              (console/submit! app "(effort :max)")
+              (is (await! #(str/includes? (str printed) "max")))
+              (console/submit! app "(effort :huge)")
+              (is (await! #(str/includes? (str printed) "low")))
+              (is (= 2 (count (remove str/blank? (str/split-lines (str printed))))))
+              (finally (interaction/close! app))))))
+      (finally (reset! client/current nil)))))
+
 (deftest a-suggestion-goes-into-the-line-and-none-returns-after-the-first-character
   (let [starters (fn [] (atom [["Explain this" nil {:open "Explain this"}] ["Show it live" "(live :undo) takes it back" {:open "Show it live"}]]))]
     (reset! client/current {:state (atom {}) :web-results (atom [])})

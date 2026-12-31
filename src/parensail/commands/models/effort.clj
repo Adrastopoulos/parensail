@@ -10,7 +10,7 @@
   (into ["default"] (or known ["low" "medium" "high" "xhigh" "max"])))
 
 (def command
-  {:args "[level]" :help "Show or set reasoning effort · Shift+Tab to cycle"
+  {:args "[level]" :help "Show or set reasoning effort · Shift+Tab to cycle" :echo-on-run? true
    :suggest (fn [{:keys [efforts]} part] (commands/matching part (map keyword (levels (when efforts (efforts))))))
    :run (fn ([{:keys [session]}] (or (:effort @(:state session)) "default"))
           ([{:keys [session bench]} level]

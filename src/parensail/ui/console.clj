@@ -230,7 +230,8 @@
         form? (or direct? (= :form kind))
         [name args] (when form? (controls/call line))
         command (when name ((registry direct?) name))]
-    (when-not (and (seq args) (:echo-on-run? command)) (term/echo! ui input))
+    ;; What such a command shows says it all, unless it has to wait for the turn.
+    (when-not (and (seq args) (:echo-on-run? command) (not (waits? (context app) name args))) (term/echo! ui input))
     (cond
       (:beside? command) (interaction/beside! app #(typed! app name args))
       ;; A whole call is the person's own request, so it needs neither the REPL,
