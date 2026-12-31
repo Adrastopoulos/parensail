@@ -22,7 +22,7 @@ The file is `~/.config/parensail/config.edn`. The first start writes it with a m
 | `:context-windows` | `{"model-id" 128000}`, for a model whose service does not tell its window |
 | `:prices` | `{"model-id" {:input 3 :output 15 :cache-read 0.3}}`, dollars for a million tokens. `(status)` then shows what a chat costs |
 | `:mcp` | MCP servers, see below |
-| `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. Entries in `:mcp` win |
+| `:mcp-file` | A JSON file with `mcpServers`, as other programs have it. `${NAME}` in it is a variable of the environment or of the `.env` file beside it. Entries in `:mcp` win |
 | `:web` | `{:search {:server :finder :tool "search"}}` names the MCP server for web searches. `true` allows reading pages only |
 | `:agents` | `{:limit 8}` sets how many helper agents run at a time |
 | `:full` | `true` starts each chat as `--full` does |
