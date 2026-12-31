@@ -894,9 +894,9 @@
   (when-let [text (re-find #"(?s)\S.{0,300}" (str text))] (str/replace text #"[\s\p{C}]+" " ")))
 
 (defn- condition
-  "What a chat does now, for a program that watches it from outside. :question is what
-  the person is asked, and :said the start of the last answer of a chat that rests."
-  [state meter signs background question]
+  "What a chat does now. Only a chat waiting for approval has a question.
+  The status line and the person's screen show different parts of it."
+  [state meter signs background question show-question]
   (let [{:keys [running]} @meter
         {:keys [messages] :as now} @state
         busy? (some? (:running-effort now))
@@ -904,7 +904,7 @@
     {:state (cond asks? "asks" busy? "works" :else "idle")
      :step (when busy? ({:provider "model" :tool "cell"} (peek running)))
      :title (history/title now)
-     :question (when asks? (opening (:text (question))))
+     :question (when asks? (show-question (question)))
      :said (when-not (or busy? asks?) (opening (:content (peek messages))))
      :quietSeconds (quot (- (System/nanoTime) @signs) 1000000000)
      :jobs (jobs/running background)}))
@@ -1134,7 +1134,10 @@
             operations (cond-> operations memory (into (merge (memory/search memory) (memory/operations memory id))))
             operations (merge (when-not read-only? (hooks/functions hooks-run)) operations)
             operations (hooks/around hooks-run #(= "agent" *lane*) (into (sorted-map) operations))
-            session {:id id :signs signs :condition #(condition state meter signs background question) :asking asking :question question :answer! answer! :refused refused :ledger ledger :goals goals :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
+            status (fn status
+                     ([] (status #(opening (:text %))))
+                     ([show-question] (condition state meter signs background question show-question)))
+            session {:id id :signs signs :condition status :asking asking :question question :answer! answer! :refused refused :ledger ledger :goals goals :left left :heard! heard! :memory memory :clients clients :state state :store store :meter meter
                      :measured (or (:measured previous) (atom (get-in snapshot [:context :measured]))) :compaction compaction
                      :owns-store? owns-store?
                      :settings settings :project project :location location :paths paths :dirs dirs :policy policy :worker worker :spare spare :temporary temporary
