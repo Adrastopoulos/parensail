@@ -184,13 +184,18 @@
   "What stands before the name in the tab of a terminal that cannot show a status."
   {"working" "● " "blocked" "? " "done" "✓ " "error" "✗ "})
 
+(def ^:private calls {"blocked" "Needs you" "done" "Done" "error" "Failed"})
+
+(defn- one-line ^String [text limit]
+  (let [text (str/trim (str/replace (str text) #"[\s\p{C}]+" " "))]
+    (subs text 0 (min limit (count text)))))
+
 (defn- base64 ^String [^bytes data] (.encodeToString (Base64/getEncoder) data))
 
 (defn- report
   "A report of the Program Status Protocol, revision 0.4, which allows 2048 bytes of text."
   [{:keys [state kind text]}]
-  (let [text (str/trim (str/replace (str text) #"[\s\p{C}]+" " "))
-        ^String text (subs text 0 (min 500 (count text)))]
+  (let [text (one-line text 500)]
     (str "\033]7501;state=" state (when kind (str ":kind=" kind)) ":app=parensail"
          (when (seq text) (str ":msg=" (base64 (.getBytes text StandardCharsets/UTF_8)))) "\033\\")))
 
@@ -209,10 +214,18 @@
 (defn status!
   "Names the terminal's tab or window with :title, and shows the :state of the program:
   idle, working, blocked with a :kind, done or error. :text says why. A terminal that
-  knows the Program Status Protocol gets them as they are, and others a mark in the name."
-  [{:keys [state] :as glass} status]
-  (swap! state assoc :status status)
-  (announce! glass))
+  knows the Program Status Protocol gets them as they are, and others a mark in the name.
+  A person who looks elsewhere gets a notification when the program starts to wait."
+  [{:keys [^Terminal terminal lock left? state] :as glass} status]
+  (let [[{before :status :keys [away?]}] (swap-vals! state assoc :status status)
+        call (calls (:state status))]
+    (announce! glass)
+    (when (and away? call (not= (:state before) (:state status)))
+      (locking lock
+        (when-not @left?
+          ;; Text that starts with a digit can be another command of OSC 9.
+          (.write (.writer terminal) (str "\033]9;" call ": " (one-line (:text status) 200) "\033\\"))
+          (.flush terminal))))))
 
 (defn copy!
   "Asks the terminal to put text on the clipboard. Returns what to tell the user.
@@ -362,8 +375,9 @@
   #"\u001b\](1[01]);rgb:(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}/(\p{XDigit}{2})\p{XDigit}{0,2}(?:\u0007|\u001b\\)")
 
 (def ^:private reply
-  "What the terminal answers to a question of the core. No key sends it."
-  #"\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)")
+  "What the terminal says by itself: an answer to the core, or that the person looks at
+  it (I) or elsewhere (O). No key sends it."
+  #"\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[[IO]")
 
 (def ^:private tokens
   #"(?s)\u001b\]\d+;[^\u0007\u001b]{0,1000}(?:\u0007|\u001b\\)|\u001b\[200~|\u001b\[201~|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[0-9;:]*[A-Za-z~]|\u001bO.|\u001b[^\u001b\[\]O]|.")
@@ -422,17 +436,18 @@
     (when (and on-colors (= 2 (count colors))) (on-colors colors))))
 
 (defn- answered! [{:keys [state] :as glass} reply]
-  (if (re-find #"\A\u001b\]7501;\s*\?" reply)
-    (do (swap! state assoc :reports? true)
-        (announce! glass))
-    (some->> (re-matches color-reply reply) (color! glass)))
+  (cond
+    (#{"\u001b[I" "\u001b[O"} reply) (swap! state assoc :away? (= "\u001b[O" reply))
+    (re-find #"\A\u001b\]7501;\s*\?" reply) (do (swap! state assoc :reports? true)
+                                                (announce! glass))
+    :else (some->> (re-matches color-reply reply) (color! glass)))
   nil)
 
 (defn- handle! [{:keys [state on-reset] :as glass} token]
   (let [{:keys [request choices decision] :as panel} (front @state)]
     (cond
       ;; An answer of the terminal, not a key. An odd one is dropped.
-      (re-find #"\A\u001b\]" token) (answered! glass token)
+      (re-matches reply token) (answered! glass token)
       (= "\u001c" token) (do (on-reset) nil)
       choices (do (case token
                     "r" (deliver decision :last)
@@ -594,8 +609,9 @@
   ;; would replace the draft with old prompts. Save that setting and stop it.
   (.trackMouse terminal (if (and mouse? (not inline?)) Terminal$MouseTracking/Button Terminal$MouseTracking/Off))
   ;; The terminal keeps the title of the shell until the end.
-  ;; The last mode tells Ctrl+Enter from Enter, where the terminal knows it.
-  (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h\033[>4;1m")
+  ;; The last modes tell Ctrl+Enter from Enter, and when the person looks elsewhere,
+  ;; where the terminal knows it.
+  (.write (.writer terminal) "\033[22;2t\033[?1007s\033[?1007l\033[?2004h\033[>4;1m\033[?1004h")
   ;; Ask whether the terminal shows a program status, and for the text color and
   ;; background. The answers come in as input, so nothing waits for a terminal that has none.
   (.write (.writer terminal) "\033]7501;?\033\\")
@@ -612,7 +628,7 @@
       (.trackMouse terminal Terminal$MouseTracking/Off)
       (when (:reports? @state) (.write (.writer terminal) "\033]7501;state=clear\033\\"))
       ;; Without support for saved modes, "on" is the default in such terminals.
-      (.write (.writer terminal) "\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
+      (.write (.writer terminal) "\033[?1004l\033[>4m\033[?2004l\033[?1007h\033[?1007r\033]2;\033\\\033[23;2t")
       (.puts terminal InfoCmp$Capability/keypad_local (object-array 0))
       (when-not inline? (.puts terminal InfoCmp$Capability/exit_ca_mode (object-array 0)))
       (.flush terminal))))
