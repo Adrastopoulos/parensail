@@ -5,7 +5,7 @@
 (def ^:private modes ["quiet" "compact" "full"])
 
 (def command
-  {:args "[:quiet|:compact|:full]" :help "Change live detail, or press Ctrl+T to cycle"
+  {:args "[:quiet|:compact|:full]" :help "Change live detail, or press Ctrl+T to cycle" :echo-on-run? true
    :suggest (fn [_ part] (commands/matching part (map keyword modes)))
    :run (fn ([{:keys [trace]}] @trace)
           ([{:keys [trace]} mode]
