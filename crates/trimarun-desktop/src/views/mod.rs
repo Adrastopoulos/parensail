@@ -1,0 +1,21 @@
+pub mod approval_card;
+pub mod aside_panel;
+pub mod code_panel;
+pub mod command_palette;
+pub mod commit_history;
+pub mod composer_box;
+pub mod diff_panel;
+pub mod mobile_modal;
+pub mod plugin_panel;
+pub mod shell;
+pub mod shell_updates;
+pub mod sidebar;
+pub mod status_bar;
+pub mod symbolic_panel;
+pub mod terminal_panel;
+pub mod thread_column;
+pub mod titlebar;
+pub mod tool_card;
+pub mod turn_timeline;
+
+pub use shell::Workbench;

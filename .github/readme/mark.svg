@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111927"/>
+      <stop offset="100%" stop-color="#090d14"/>
+    </linearGradient>
+    <linearGradient id="hull" x1="24" y1="22" x2="104" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#79c0ff"/>
+      <stop offset="55%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#a371f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <rect x="3" y="3" width="122" height="122" rx="27" stroke="#243248" stroke-width="2"/>
+  <!-- Three parallel catamaran/trimaran hulls converging into a unified helm -->
+  <path d="M64 24L74 96L64 106L54 96L64 24Z" fill="url(#hull)"/>
+  <path d="M34 44L41 90L34 98L27 90L34 44Z" fill="#e89a64"/>
+  <path d="M94 44L101 90L94 98L87 90L94 44Z" fill="#3fb950"/>
+  <path d="M34 68H94" stroke="#e6edf3" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="64" cy="68" r="7" fill="#0b0f17" stroke="#e6edf3" stroke-width="3.5"/>
+</svg>
